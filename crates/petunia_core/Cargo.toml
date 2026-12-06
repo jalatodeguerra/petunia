@@ -1,0 +1,30 @@
+[package]
+name = "petunia_core"
+description = "Engine-agnostic rigging and animation core for Petunia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["authoring"]
+# Document, Command, CommandHistory, DirtySet, IdGen, raster data, validate, compile_rig
+authoring = ["dep:getrandom"]
+# runtime_format::v1 JSON <-> CompiledRig / CompiledClip
+runtime-json = ["dep:serde_json"]
+# Compact binary runtime decoding (P2+)
+runtime-bin = []
+# sin/cos/atan2 from libm for cross-machine determinism
+libm = ["dep:libm"]
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+getrandom = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+libm = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+ron.workspace = true
