@@ -1,0 +1,5 @@
+/target
+/docs/
+.petunia/
+*.swp
+.DS_Store
