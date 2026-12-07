@@ -699,14 +699,120 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
     fs::rename(&tmp, path).map_err(|e| FormatError::io(path, e))
 }
 
+/// One skeleton/clip/image file found on disk during the save pre-flight.
+enum DiskFile {
+    /// Parses at the current schema; carries the ID stored inside.
+    Usable(u64),
+    /// Unreadable, fails to parse, or written by a newer schema. Never
+    /// overwritten and never deleted.
+    Unusable(String),
+}
+
+fn probe_disk_file(dir: &Path, rel: &str, kind: FileKind) -> DiskFile {
+    let Ok(text) = fs::read_to_string(dir.join(rel)) else {
+        return DiskFile::Unusable("unreadable".into());
+    };
+    fn go<T: serde::de::DeserializeOwned, F: Fn(&T) -> u64>(
+        kind: FileKind,
+        text: &str,
+        id: F,
+    ) -> DiskFile {
+        match parse_versioned::<T>(kind, text, SCHEMA_VERSION, MIGRATIONS) {
+            Ok(v) if v.newer => DiskFile::Unusable(format!("newer schema v{}", v.found)),
+            Ok(v) => DiskFile::Usable(id(&v.value)),
+            Err(e) => DiskFile::Unusable(format!("parse error: {e}")),
+        }
+    }
+    match kind {
+        FileKind::Skeleton => go::<SkeletonFile, _>(kind, &text, |f| f.id.raw().get()),
+        FileKind::Clip => go::<ClipFile, _>(kind, &text, |f| f.id.raw().get()),
+        FileKind::Image => go::<ImageFile, _>(kind, &text, |f| f.id.raw().get()),
+        FileKind::Project => DiskFile::Unusable("not an entity file".into()),
+    }
+}
+
+const ENTITY_DIRS: [(&str, FileKind); 3] = [
+    (SKELETON_DIR, FileKind::Skeleton),
+    (CLIP_DIR, FileKind::Clip),
+    (IMAGE_DIR, FileKind::Image),
+];
+
+/// Scan the entity folders: `(rel, probe result)` for every `.ron` file.
+fn scan_entity_files(dir: &Path) -> Vec<(String, DiskFile)> {
+    let mut out = Vec::new();
+    for (sub, kind) in ENTITY_DIRS {
+        for name in list_ron(&dir.join(sub)) {
+            let rel = format!("{sub}/{name}");
+            let d = probe_disk_file(dir, &rel, kind);
+            out.push((rel, d));
+        }
+    }
+    out
+}
+
+/// Files that share an ID, grouped: `(sub dir, id, files)`.
+fn duplicate_groups(scan: &[(String, DiskFile)]) -> Vec<Vec<String>> {
+    let mut by_id: BTreeMap<(String, u64), Vec<String>> = BTreeMap::new();
+    for (rel, d) in scan {
+        if let DiskFile::Usable(id) = d {
+            let sub = rel.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string();
+            by_id.entry((sub, *id)).or_default().push(rel.clone());
+        }
+    }
+    by_id.into_values().filter(|v| v.len() > 1).collect()
+}
+
+/// Resolve a duplicate-ID conflict by setting one of the files aside. The
+/// file `rel` (project-relative, e.g. `skeletons/hero-1a2b3c4d.ron`) must
+/// currently share its ID with at least one other file; it is renamed to
+/// `<name>.ron.discarded` (never deleted, so nothing is lost; the user can
+/// merge it by hand or delete it) and the remaining file keeps the ID.
+/// Returns the new project-relative path. Call this for every file the user
+/// does not want to keep, then `save_project` works again.
+pub fn discard_duplicate_file(dir: &Path, rel: &str) -> Result<String, FormatError> {
+    if rel.contains("..") || rel.contains('\\') || !rel.ends_with(".ron") {
+        return Err(FormatError::Refused(format!(
+            "{rel}: not a project entity file"
+        )));
+    }
+    let scan = scan_entity_files(dir);
+    let dup = duplicate_groups(&scan)
+        .into_iter()
+        .any(|g| g.iter().any(|r| r == rel));
+    if !dup {
+        return Err(FormatError::Refused(format!(
+            "{rel} does not share its ID with another file"
+        )));
+    }
+    let mut target = format!("{rel}.discarded");
+    let mut n = 1;
+    while dir.join(&target).exists() {
+        n += 1;
+        target = format!("{rel}.discarded{n}");
+    }
+    let (from, to) = (dir.join(rel), dir.join(&target));
+    fs::rename(&from, &to).map_err(|e| FormatError::io(&from, e))?;
+    Ok(target)
+}
+
 /// Write the whole project. Files that already hold the right bytes are not
-/// rewritten. Stale `skeletons/`, `clips/` and `assets/images/` `.ron` files
-/// are removed when they parse as the file kind they sit in (so an
-/// unreadable, hand-damaged file is never deleted). Any journal for this
-/// project is truncated, since it described the previous files.
+/// rewritten. Any journal for this project is truncated, since it described
+/// the previous files.
 ///
-/// Caveat: a skeleton/clip/image file skipped at load because of a duplicate
-/// ID parses fine and is therefore treated as stale and removed.
+/// Safety checks (all done before anything is written, based on what is on
+/// disk, so they hold whether or not the document came from a load):
+/// * `project.ron` exists but does not parse (e.g. Git conflict markers) or
+///   has a newer schema: refused, the file is never overwritten.
+/// * Two skeleton/clip/image files share an ID (a merge duplicate): refused
+///   until the user resolves it with [`discard_duplicate_file`].
+/// * A skeleton/clip/image file that would be overwritten fails to parse or
+///   has a newer schema: refused.
+///
+/// Stale files are removed only when they parse at the current schema, are
+/// the sole file holding their ID, and are not the target of this save. A
+/// file that fails to parse, has a newer schema, or is an unresolved
+/// duplicate is never deleted. A new project in an empty folder passes all
+/// checks.
 pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatError> {
     if doc.schema_version != SCHEMA_VERSION {
         return Err(FormatError::Refused(format!(
@@ -715,6 +821,47 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
         )));
     }
     let files = render_project(doc)?;
+
+    // Pre-flight.
+    if let Ok(text) = fs::read_to_string(dir.join(PROJECT_FILE)) {
+        match parse_versioned::<ProjectFile>(FileKind::Project, &text, SCHEMA_VERSION, MIGRATIONS) {
+            Ok(v) if v.newer => {
+                return Err(FormatError::Refused(format!(
+                    "{PROJECT_FILE} was written by a newer editor (schema v{}); not overwriting",
+                    v.found
+                )));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(FormatError::Refused(format!(
+                    "{PROJECT_FILE} does not parse ({e}); not overwriting. Fix or restore it first"
+                )));
+            }
+        }
+    } else if dir.join(PROJECT_FILE).exists() {
+        return Err(FormatError::Refused(format!(
+            "{PROJECT_FILE} is unreadable; not overwriting"
+        )));
+    }
+    let scan = scan_entity_files(dir);
+    let dups = duplicate_groups(&scan);
+    if !dups.is_empty() {
+        let list: Vec<String> = dups.iter().map(|g| g.join(" = ")).collect();
+        return Err(FormatError::Refused(format!(
+            "duplicate IDs must be resolved first (use discard_duplicate_file): {}",
+            list.join("; ")
+        )));
+    }
+    for (rel, d) in &scan {
+        if let DiskFile::Unusable(why) = d
+            && files.iter().any(|(r, _)| r == rel)
+        {
+            return Err(FormatError::Refused(format!(
+                "{rel} ({why}) would be overwritten; not overwriting"
+            )));
+        }
+    }
+
     fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
     let mut report = SaveReport::default();
     for (rel, text) in &files {
@@ -728,35 +875,28 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
         write_atomic(&path, text.as_bytes())?;
         report.written.push(rel.clone());
     }
-    for (sub, kind) in [
-        (SKELETON_DIR, FileKind::Skeleton),
-        (CLIP_DIR, FileKind::Clip),
-        (IMAGE_DIR, FileKind::Image),
-    ] {
-        for name in list_ron(&dir.join(sub)) {
-            let rel = format!("{sub}/{name}");
-            if files.iter().any(|(r, _)| *r == rel) {
-                continue;
-            }
-            let path = dir.join(&rel);
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let parses = match kind {
-                FileKind::Skeleton => parse_skeleton_file(&text).is_ok(),
-                FileKind::Clip => parse_clip_file(&text).is_ok(),
-                FileKind::Image => parse_image_file(&text).is_ok(),
-                FileKind::Project => false,
-            };
-            if parses {
-                fs::remove_file(&path).map_err(|e| FormatError::io(&path, e))?;
-                report.removed.push(rel);
-            }
+    for (rel, d) in &scan {
+        if matches!(d, DiskFile::Usable(_)) && !files.iter().any(|(r, _)| r == rel) {
+            let path = dir.join(rel);
+            fs::remove_file(&path).map_err(|e| FormatError::io(&path, e))?;
+            report.removed.push(rel.clone());
         }
     }
     crate::journal::discard_journal_files(dir)?;
     report.project_hash = hash_project_files(dir)?;
     Ok(report)
+}
+
+impl LoadedProject {
+    /// Save this loaded document, refusing while the load left the project
+    /// read-only (missing/unparseable `project.ron`, newer schema file).
+    /// `save_project` repeats the on-disk safety checks.
+    pub fn save(&self, dir: &Path) -> Result<SaveReport, FormatError> {
+        if let Some(why) = &self.report.read_only {
+            return Err(FormatError::Refused(format!("project is read-only: {why}")));
+        }
+        save_project(&self.doc, dir)
+    }
 }
 
 /// Fingerprint of the saved project files: FNV-1a 64 over the sorted
