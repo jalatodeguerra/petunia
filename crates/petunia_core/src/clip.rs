@@ -244,8 +244,50 @@ impl KeyValue {
 }
 
 /// Solve a cubic Bezier segment between two scalar keys at continuous tick `t`.
-/// Handles are relative to their key; `dt` is clamped inside the segment.
-/// The single solver every runtime uses.
+/// Handles are relative to their key; `dt` is clamped inside the segment
+/// (`k0.out_handle.dt` into `[0, T]`, `k1.in_handle.dt` into `[-T, 0]`, with
+/// `T` the segment length), so time stays monotonic and the curve is a function
+/// of time. The single solver every runtime uses.
 pub fn bezier_value(k0: &Keyframe<f32>, k1: &Keyframe<f32>, t: f64) -> f32 {
-    todo!("eval agent: bezier_value {k0:?} {k1:?} {t}")
+    let t0 = k0.time.0 as f64;
+    let t1 = k1.time.0 as f64;
+    let span = t1 - t0;
+    if span <= 0.0 || t <= t0 {
+        return k0.value;
+    }
+    if t >= t1 {
+        return k1.value;
+    }
+    let sane = |v: f32| if v.is_finite() { v as f64 } else { 0.0 };
+    let x1 = t0 + sane(k0.out_handle.dt).clamp(0.0, span);
+    let x2 = t1 + sane(k1.in_handle.dt).clamp(-span, 0.0);
+    let y0 = k0.value as f64;
+    let y1 = y0 + sane(k0.out_handle.dv);
+    let y3 = k1.value as f64;
+    let y2 = y3 + sane(k1.in_handle.dv);
+    let cubic = |p0: f64, p1: f64, p2: f64, p3: f64, s: f64| {
+        let u = 1.0 - s;
+        u * u * u * p0 + 3.0 * u * u * s * p1 + 3.0 * u * s * s * p2 + s * s * s * p3
+    };
+    let dcubic = |p0: f64, p1: f64, p2: f64, p3: f64, s: f64| {
+        let u = 1.0 - s;
+        3.0 * u * u * (p1 - p0) + 6.0 * u * s * (p2 - p1) + 3.0 * s * s * (p3 - p2)
+    };
+    // x(s) is monotonic (control x values are ordered). Newton with a bisection bracket.
+    let (mut lo, mut hi) = (0.0f64, 1.0f64);
+    let mut s = (t - t0) / span;
+    for _ in 0..40 {
+        let x = cubic(t0, x1, x2, t1, s) - t;
+        if x.abs() < 1e-9 {
+            break;
+        }
+        if x > 0.0 { hi = s } else { lo = s }
+        let dx = dcubic(t0, x1, x2, t1, s);
+        let mut next = if dx.abs() > 1e-12 { s - x / dx } else { f64::NAN };
+        if !(next > lo && next < hi) {
+            next = 0.5 * (lo + hi);
+        }
+        s = next;
+    }
+    cubic(y0, y1, y2, y3, s) as f32
 }
