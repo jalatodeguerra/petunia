@@ -1,0 +1,29 @@
+[package]
+name = "petunia_app"
+description = "Petunia editor shell: Tauri 2 window hosting the three.js viewport over the Rust editor core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.92"
+default-run = "petunia"
+
+[[bin]]
+name = "petunia"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+petunia_editor = { path = "../../../crates/petunia_editor" }
+serde.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[features]
+# Serve the built frontend (../dist) from inside the binary, so a plain
+# `cargo run -p petunia_app` works after `npm run build`. `tauri dev`
+# turns default features off and loads the Vite dev server instead.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
