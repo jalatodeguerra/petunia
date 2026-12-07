@@ -22,7 +22,7 @@ pub use journal::{
 };
 pub use project::{
     LoadIssue, LoadIssueKind, LoadOptions, LoadReport, LoadedProject, SaveReport,
-    hash_project_files, load_project, load_project_raw, load_project_with, normalize_asset_path,
-    save_project, slugify,
+    discard_duplicate_file, hash_project_files, load_project, load_project_raw, load_project_with,
+    normalize_asset_path, save_project, slugify,
 };
 pub use view_state::{Selection, ViewState, load_view_state, save_view_state};
