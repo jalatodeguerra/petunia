@@ -2,9 +2,16 @@ import type { LayerNodeView, ViewModel } from "../api";
 import { Memo, button, el } from "../dom";
 import { icon } from "../icons";
 import { boneNamesInTreeOrder, type Mode } from "../logic";
+import { Timeline, type TimelineActions } from "./timeline";
 
-const BONE_DOTS = ["#e6b84a", "#e6b84a", "#e6b84a", "#ff8fd0", "#7fd18b", "#5e9c67", "#6aa0ff", "#4a78c0"];
 const FRAMES = 6;
+
+export interface ConstraintActions {
+  removeIk(id: string): void;
+  setIk(id: string, field: "mix" | "bend", value: number): void;
+  addIk(): void;
+  bakeIk(): void;
+}
 
 function mono(text: string, cls = ""): HTMLElement {
   return el("span", `field-box mono ${cls}`.trim(), text);
@@ -18,6 +25,7 @@ function ib(name: Parameters<typeof icon>[0], title: string): HTMLButtonElement 
 /** Mode-dependent bottom panel. Everything that needs data the document does not have yet is drawn disabled. */
 export class BottomPanel {
   private readonly memo = new Memo();
+  private readonly timeline: Timeline;
   private readonly collapsed = new Set<string>();
   private mode: Mode = "setup";
   private view: ViewModel | null = null;
@@ -26,22 +34,27 @@ export class BottomPanel {
   constructor(
     private readonly head: HTMLElement,
     private readonly body: HTMLElement,
+    timelineActions: TimelineActions,
+    private readonly constraintActions: ConstraintActions,
   ) {
     this.body.classList.add("scroll");
+    this.timeline = new Timeline(timelineActions);
   }
 
   update(v: ViewModel, mode: Mode): void {
     this.view = v;
     this.mode = mode;
     this.render();
+    // The timeline updates in place (the playhead moves every frame while playing).
+    if (this.mode === "animate" && this.dopeTab === "dope") this.timeline.update(v);
   }
 
   private signature(v: ViewModel): string {
     switch (this.mode) {
       case "setup":
-        return "setup";
+        return JSON.stringify(["setup", v.constraints, v.mode]);
       case "animate":
-        return JSON.stringify(["animate", this.dopeTab, boneNamesInTreeOrder(v.outliner.bones), v.fps]);
+        return JSON.stringify(["animate", this.dopeTab]);
       case "paint":
         return JSON.stringify(["paint", v.outliner.layers, [...this.collapsed]]);
       case "weights":
@@ -57,7 +70,7 @@ export class BottomPanel {
     this.body.className = "bottom-body scroll";
     switch (this.mode) {
       case "setup":
-        return this.setup();
+        return this.setup(v);
       case "animate":
         return this.animate(v);
       case "paint":
@@ -67,20 +80,44 @@ export class BottomPanel {
     }
   }
 
-  private setup(): void {
+  private setup(v: ViewModel): void {
+    const a = this.constraintActions;
+    const add = button("sbtn wide", "Add IK ", { title: "Select two chained bones and a target bone, then add a two-bone IK constraint (Shift+I)" });
+    add.append(el("span", "dim", "Shift I"));
+    add.addEventListener("click", () => a.addIk());
     this.head.append(
       el("span", "strong", "Constraints"),
       el("span", "dim", "Setup mode edits the rest pose. Switch to Animate to key poses."),
+      el("span", "grow"),
+      add,
     );
     const t = el("div", "ctable");
-    for (const h of ["#", "Name", "Type", "Bones", "Mix", "Notes"]) t.append(el("span", "th", h));
-    this.body.append(t, el("div", "empty pad", "No constraints yet. IK and physics constraints arrive in P1/P3."));
+    for (const h of ["#", "Name", "Type", "Bones", "Mix", "Bend", ""]) t.append(el("span", "th", h));
+    v.constraints.forEach((c, i) => {
+      t.append(
+        el("span", "td dim", String(i + 1)),
+        el("span", `td${c.involvesSelected ? " sel" : ""}`, c.name),
+        el("span", "td", "Two-bone IK"),
+        el("span", "td", `${c.parent} \u2192 ${c.child} \u00b7 target ${c.target}`),
+        el("span", "td mono", c.mix.toFixed(2)),
+        el("span", "td", c.bendPositive ? "positive" : "negative"),
+      );
+      const rm = button("sbtn", "\u00d7", { title: "Remove constraint" });
+      rm.addEventListener("click", () => a.removeIk(c.id));
+      const cell = el("span", "td");
+      cell.append(rm);
+      t.append(cell);
+    });
+    this.body.append(t);
+    if (v.constraints.length === 0) {
+      this.body.append(el("div", "empty pad", "No constraints yet. Select two chained bones and a target bone, then press Shift+I in the viewport."));
+    }
   }
 
   private animate(v: ViewModel): void {
     const h = this.head;
     const tabs = el("div", "btabs");
-    for (const [id, label] of [["dope", "Dope sheet"], ["graph", "Graph editor"]] as const) {
+    for (const [id, label] of [["dope", "Timeline"], ["graph", "Graph editor"]] as const) {
       const b = button(`btab${this.dopeTab === id ? " on" : ""}`, label);
       b.addEventListener("click", () => {
         this.dopeTab = id;
@@ -88,78 +125,14 @@ export class BottomPanel {
       });
       tabs.append(b);
     }
-    const play = button("play", "", { title: "Animation arrives in P1", disabled: true });
-    play.append(icon("play", 13));
-    const clip = el("span", "field-box clip off");
-    clip.append(el("span", "", "No clip"), icon("chevronDown", 13));
-    h.append(
-      tabs,
-      el("span", "vdiv"),
-      ib("first", "Animation arrives in P1"),
-      ib("prev", "Animation arrives in P1"),
-      play,
-      ib("next", "Animation arrives in P1"),
-      ib("last", "Animation arrives in P1"),
-      icon("loop", 13, "dim"),
-      mono("00 / 24", "off"),
-      el("span", "dim", `${Number(v.fps.toFixed(2))} fps`),
-      clip,
-      el("span", "dim ml", "Start"),
-      mono("0", "off"),
-      el("span", "dim", "End"),
-      mono("24", "off"),
-      el("span", "dim grow right", "Animation arrives in P1"),
-      button("sbtn", "−", { disabled: true, title: "Animation arrives in P1" }),
-      button("sbtn", "+", { disabled: true, title: "Animation arrives in P1" }),
-    );
-    const fa = button("sbtn wide", "Frame all ", { disabled: true, title: "Animation arrives in P1" });
-    fa.append(el("span", "dim", "Home"));
-    h.append(fa);
-
-    const tl = el("div", "tl");
-    const ruler = el("div", "tl-ruler");
-    const filt = el("div", "tl-left dim");
-    filt.append(icon("search", 13), el("span", "", "Filter channels"));
-    const rt = el("div", "tl-track");
-    for (let f = 0; f <= 24; f += 2) {
-      const tick = el("div", "tick major");
-      tick.style.left = `${(f / 24) * 100}%`;
-      tick.append(el("span", "mono", String(f)));
-      rt.append(tick);
-    }
-    ruler.append(filt, rt);
-    const rows = el("div", "tl-rows scroll");
-    const row = (label: string, summary: boolean, dot?: string) => {
-      const r = el("div", `tl-row${summary ? " sum" : ""}`);
-      const l = el("div", "tl-left");
-      if (dot) {
-        const d = el("span", "bdot");
-        d.style.background = dot;
-        l.append(d);
-      }
-      l.append(el("span", "", label));
-      const track = el("div", "tl-track");
-      for (let f = 0; f <= 24; f += 4) {
-        const g = el("div", "gridline");
-        g.style.left = `${(f / 24) * 100}%`;
-        track.append(g);
-      }
-      r.append(l, track);
-      return r;
-    };
-    if (this.dopeTab === "graph") {
-      rows.append(el("div", "empty pad", "Graph editor arrives in P1."));
-    } else {
-      rows.append(row("Summary", true));
-      boneNamesInTreeOrder(v.outliner.bones).forEach((n, i) => rows.append(row(n, false, BONE_DOTS[i % BONE_DOTS.length])));
-    }
-    const ph = el("div", "playhead");
-    ph.append(el("span", "mono", "0"));
-    const marks = el("div", "tl-markers");
-    marks.append(el("div", "tl-left dim small", "Markers"), el("div", "tl-track"));
-    tl.append(ruler, rows, marks, ph);
+    h.append(tabs);
     this.body.className = "bottom-body";
-    this.body.append(tl);
+    if (this.dopeTab === "graph") {
+      this.body.append(el("div", "empty pad", "The graph editor arrives in P2. The full dope sheet with layer rows and cels arrives in a later P1 step."));
+      return;
+    }
+    this.timeline.mount(h, this.body);
+    this.timeline.update(v);
   }
 
   private paint(v: ViewModel): void {

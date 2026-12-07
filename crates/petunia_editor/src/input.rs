@@ -12,9 +12,9 @@
 //!    `-`, Backspace, X/Y, Enter, Esc). All other hotkeys, undo included, are
 //!    blocked. Left click confirms and right click cancels wherever the
 //!    pointer is.
-//! 3. Otherwise Ctrl shortcuts (undo/redo/save) work anywhere; single-key
-//!    hotkeys (G R S A Alt+A Home) and pointer actions need the pointer to be
-//!    over the viewport.
+//! 3. Otherwise Ctrl shortcuts (undo/redo/save) and the transport keys (Space,
+//!    arrows) work anywhere; single-key hotkeys (G R S A Alt+A I Alt+I
+//!    Shift+I Home) and pointer actions need the pointer to be over the viewport.
 
 use glam::Vec2;
 
@@ -37,6 +37,11 @@ pub enum Key {
     Backspace,
     Delete,
     Home,
+    Space,
+    Left,
+    Right,
+    Up,
+    Down,
     Other,
 }
 
@@ -95,6 +100,21 @@ pub enum Action {
     DeselectAll,
     FrameAll,
     StartModal(Op),
+    /// Space: play or pause.
+    TogglePlay,
+    /// Left / Right arrow: step the playhead by whole frames.
+    StepFrame(i32),
+    /// Shift+Left / Shift+Right: first or last frame.
+    JumpStart,
+    JumpEnd,
+    /// Down / Up arrow: previous or next key.
+    JumpKey(i32),
+    /// I: insert keys for the selected bones at the playhead.
+    InsertKey,
+    /// Alt+I: delete the selected bones' keys at the playhead.
+    DeleteKey,
+    /// Shift+I: add an IK constraint from the selection.
+    AddIk,
     ModalAxis(Axis),
     ModalChar(char),
     ModalBackspace,
@@ -155,10 +175,24 @@ impl InputRouter {
                         _ => None,
                     };
                 }
+                // Transport keys work wherever the pointer is (not while typing).
+                match key {
+                    Key::Space => return Some(Action::TogglePlay),
+                    Key::Left if mods.shift => return Some(Action::JumpStart),
+                    Key::Right if mods.shift => return Some(Action::JumpEnd),
+                    Key::Left => return Some(Action::StepFrame(-1)),
+                    Key::Right => return Some(Action::StepFrame(1)),
+                    Key::Down => return Some(Action::JumpKey(-1)),
+                    Key::Up => return Some(Action::JumpKey(1)),
+                    _ => {}
+                }
                 if !ctx.pointer_in_viewport {
                     return None;
                 }
                 match key {
+                    Key::Char('i') if mods.alt => Some(Action::DeleteKey),
+                    Key::Char('i') if mods.shift => Some(Action::AddIk),
+                    Key::Char('i') => Some(Action::InsertKey),
                     Key::Char('g') if !mods.alt => Some(Action::StartModal(Op::Grab)),
                     Key::Char('r') if !mods.alt => Some(Action::StartModal(Op::Rotate)),
                     Key::Char('s') if !mods.alt => Some(Action::StartModal(Op::Scale)),
@@ -457,5 +491,79 @@ mod tests {
                 shift: true
             })
         );
+    }
+
+    #[test]
+    fn transport_and_key_hotkeys() {
+        let mut r = InputRouter::new();
+        let k = |key: Key, shift: bool, alt: bool| InputEvent::Key {
+            key,
+            mods: Mods {
+                ctrl: false,
+                shift,
+                alt,
+            },
+        };
+        let outside = RouterCtx {
+            pointer_in_viewport: false,
+            ..VIEW
+        };
+        // Transport keys work anywhere except while typing.
+        for ctx in [VIEW, outside] {
+            assert_eq!(
+                r.route(&k(Key::Space, false, false), &ctx),
+                Some(Action::TogglePlay)
+            );
+            assert_eq!(
+                r.route(&k(Key::Left, false, false), &ctx),
+                Some(Action::StepFrame(-1))
+            );
+            assert_eq!(
+                r.route(&k(Key::Right, false, false), &ctx),
+                Some(Action::StepFrame(1))
+            );
+            assert_eq!(
+                r.route(&k(Key::Left, true, false), &ctx),
+                Some(Action::JumpStart)
+            );
+            assert_eq!(
+                r.route(&k(Key::Right, true, false), &ctx),
+                Some(Action::JumpEnd)
+            );
+            assert_eq!(
+                r.route(&k(Key::Up, false, false), &ctx),
+                Some(Action::JumpKey(1))
+            );
+            assert_eq!(
+                r.route(&k(Key::Down, false, false), &ctx),
+                Some(Action::JumpKey(-1))
+            );
+        }
+        let typing = RouterCtx {
+            text_focus: true,
+            ..VIEW
+        };
+        assert_eq!(r.route(&k(Key::Space, false, false), &typing), None);
+        // Key hotkeys need the pointer over the viewport.
+        assert_eq!(
+            r.route(&k(Key::Char('i'), false, false), &VIEW),
+            Some(Action::InsertKey)
+        );
+        assert_eq!(
+            r.route(&k(Key::Char('i'), false, true), &VIEW),
+            Some(Action::DeleteKey)
+        );
+        assert_eq!(
+            r.route(&k(Key::Char('i'), true, false), &VIEW),
+            Some(Action::AddIk)
+        );
+        assert_eq!(r.route(&k(Key::Char('i'), false, false), &outside), None);
+        // A running operator swallows them.
+        let modal = RouterCtx {
+            modal: Some(Op::Grab),
+            ..VIEW
+        };
+        assert_eq!(r.route(&k(Key::Space, false, false), &modal), None);
+        assert_eq!(r.route(&k(Key::Char('i'), false, false), &modal), None);
     }
 }

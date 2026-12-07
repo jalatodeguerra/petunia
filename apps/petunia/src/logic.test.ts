@@ -10,6 +10,9 @@ const actions: Actions = {
   newProject: noop, open: noop, save: noop, saveAs: noop, quit: noop, undo: noop, redo: noop,
   addBone: noop, selectAll: noop, deselectAll: noop, frameAll: noop, togglePixelMode: noop,
   openPalette: noop, setMode: noop, setProjectType: noop,
+  togglePlay: noop, insertKey: noop, deleteKey: noop, newClip: noop, toggleAutoKey: noop, addIk: noop, bakeIk: noop, toggleFlip: noop, toggleOnion: noop,
+  importAseprite: noop, importPng: noop, importAsepriteAsNewProject: noop, liveReloadSources: noop,
+  exportSheet: noop, exportGif: noop, exportRuntime: noop,
 };
 
 describe("mode cycling", () => {
@@ -139,7 +142,7 @@ describe("command palette", () => {
     const find = (l: string) => all.find((c) => c.label === l)!;
     expect(isEnabled(find("Undo"), ctx)).toBe(true);
     expect(isEnabled(find("Redo"), ctx)).toBe(false);
-    expect(isEnabled(find("Insert key (P1)"), ctx)).toBe(false);
+    expect(isEnabled(find("Insert key"), ctx)).toBe(false);
     expect(isEnabled(find("Project type: 2D"), ctx)).toBe(false);
     expect(isEnabled(find("Project type: Mixed"), ctx)).toBe(true);
     expect(filterCommands(all, "pixel").some((c) => c.label === "Pixel mode")).toBe(true);
