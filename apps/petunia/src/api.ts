@@ -150,6 +150,69 @@ export interface SpriteView {
   color: [number, number, number];
   blend: "normal" | "additive" | "multiply" | "screen";
 }
+export interface ThumbView {
+  /** Asset ID; the pixels come from the `petunia` URI scheme. */
+  image: string;
+  /** [u0, v0, u1, v1] into the image, V from the top. */
+  uv: [number, number, number, number];
+  w: number;
+  h: number;
+}
+export interface DopeKeyView {
+  /** Exact time in ticks. */
+  t: number;
+  sel: boolean;
+  kind: "key" | "cel";
+  cel: string | null;
+  label: string;
+  empty: boolean;
+  linked: boolean;
+  /** Implied first cel of a layer with no cel keys; not selectable. */
+  synthetic: boolean;
+}
+export type DopeRowKind = "summary" | "group" | "layer" | "section" | "bone" | "channel";
+export interface DopeRowView {
+  /** "sum", "g:<id>", "l:<id>", "b:<id>" or "c:<bone>:<channel>". */
+  id: string;
+  kind: DopeRowKind;
+  depth: number;
+  name: string;
+  detail: string;
+  expandable: boolean;
+  expanded: boolean;
+  hidden: boolean;
+  hiddenInherited: boolean;
+  locked: boolean;
+  lockedInherited: boolean;
+  selected: boolean;
+  opacity: number;
+  blend: string;
+  thumb: ThumbView | null;
+  keys: DopeKeyView[];
+  cels: { id: string; label: string }[];
+  canKeyCels: boolean;
+}
+export interface DopeSheetView {
+  hasClip: boolean;
+  frameTicks: number;
+  duration: number;
+  rows: DopeRowView[];
+  frameSpan: [number, number] | null;
+  frameMs: number | null;
+  selectedKeys: number;
+  canUnlink: boolean;
+}
+export interface OnionView {
+  on: boolean;
+  before: number;
+  after: number;
+  opacity: number;
+}
+export interface OnionFrame {
+  /** Frames from the playhead; negative = before. */
+  offset: number;
+  sprites: SpriteView[];
+}
 export type EditorMode = "setup" | "animate";
 export type JumpTarget = "start" | "end" | "prev_key" | "next_key";
 export interface ModalView {
@@ -183,6 +246,9 @@ export interface ViewModel {
   mode: EditorMode;
   animation: AnimationView;
   sprites: SpriteView[];
+  dope: DopeSheetView;
+  onion: OnionView;
+  onionFrames: OnionFrame[];
   constraints: ConstraintView[];
   flip: [boolean, boolean];
   imageEpoch: number;
@@ -255,6 +321,29 @@ export const api = {
   setIk: (id: string, field: "mix" | "bend", value: number) => call<ViewModel>("set_ik", { id, field, value }),
   bakeIk: () => call<ViewModel>("bake_ik"),
   setFlip: (x: boolean, y: boolean) => call<ViewModel>("set_flip", { x, y }),
+  dopeSelect: (keys: [string, number][], mode: "set" | "add" | "toggle") => call<ViewModel>("dope_select", { keys, mode }),
+  dopeSelectAll: () => call<ViewModel>("dope_select_all"),
+  dopeClearSelection: () => call<ViewModel>("dope_clear_selection"),
+  dopeMove: (deltaFrames: number) => call<ViewModel>("dope_move", { deltaFrames }),
+  dopeDuplicate: (deltaFrames: number) => call<ViewModel>("dope_duplicate", { deltaFrames }),
+  dopeDelete: () => call<ViewModel>("dope_delete"),
+  /** `choice`: "empty", "copy" (a new cel copied from the one shown) or a cel id. */
+  dopeSetCel: (layer: string, frame: number, choice: string) => call<ViewModel>("dope_set_cel", { layer, frame, choice }),
+  dopeUnlink: () => call<ViewModel>("dope_unlink"),
+  dopeFrameDuration: (ms: number) => call<ViewModel>("dope_frame_duration", { ms }),
+  dopeAddFrame: () => call<ViewModel>("dope_add_frame"),
+  dopeRemoveFrame: () => call<ViewModel>("dope_remove_frame"),
+  layerToggle: (row: string, what: "hidden" | "locked" | "collapsed" | "expanded") =>
+    call<ViewModel>("layer_toggle", { row, what }),
+  selectLayer: (row: string) => call<ViewModel>("select_layer", { row }),
+  setLayerOpacity: (row: string, percent: number) => call<ViewModel>("set_layer_opacity", { row, percent }),
+  setLayerBlend: (row: string, blend: string) => call<ViewModel>("set_layer_blend", { row, blend }),
+  renameLayer: (row: string, name: string) => call<ViewModel>("rename_layer", { row, name }),
+  moveLayer: (row: string, parent: string | null, index: number) => call<ViewModel>("move_layer", { row, parent, index }),
+  newGroup: (wrap: string | null) => call<ViewModel>("new_group", { wrap }),
+  ungroup: (row: string) => call<ViewModel>("ungroup", { row }),
+  setOnion: (on: boolean, before: number, after: number, opacity: number) =>
+    call<ViewModel>("set_onion", { on, before, after, opacity }),
   newProject: () => call<ViewModel>("new_project"),
   openProject: () => call<ViewModel>("open_project"),
   save: () => call<SaveResult>("save"),

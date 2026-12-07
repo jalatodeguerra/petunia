@@ -1,15 +1,12 @@
 // Sprite quads for the viewport. The Rust ViewModel lists them back to front with a world matrix
-// and a rect in attachment space; this layer keeps one mesh per slot, loads each image once from
-// the `petunia` URI scheme (raw PNG bytes, never base64 JSON) and samples it with NearestFilter.
-import { convertFileSrc } from "@tauri-apps/api/core";
+// and a rect in attachment space; this layer keeps one mesh per slot, takes each image from the
+// shared cache (raw PNG bytes from the `petunia` URI scheme, never base64 JSON) and samples it with
+// NearestFilter. A layer can be tinted and faded (onion skin ghosts) and can snap every
+// attachment origin to the art pixel grid (pixel-perfect mode).
 import * as THREE from "three";
 import type { SpriteView } from "../api";
-
-interface Entry {
-  texture: THREE.Texture | null;
-  /** Failed or not an image: draw nothing and do not retry until the epoch changes. */
-  failed: boolean;
-}
+import { imageCache } from "./imagecache";
+import { snapMatrix } from "./pixel";
 
 interface Item {
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
@@ -17,7 +14,7 @@ interface Item {
 }
 
 /** Sprites sit above the grid (z 0) and below the bones (z >= 0.1). */
-const SPRITE_Z = 0.05;
+export const SPRITE_Z = 0.05;
 
 export function blendingOf(b: SpriteView["blend"]): { blending: THREE.Blending; custom?: boolean } {
   switch (b) {
@@ -32,31 +29,40 @@ export function blendingOf(b: SpriteView["blend"]): { blending: THREE.Blending; 
   }
 }
 
+export interface LayerStyle {
+  /** Replaces the sprite tint (onion ghosts). */
+  tint?: [number, number, number];
+  /** Multiplies every sprite's opacity. */
+  opacity?: number;
+  /** Mesh render order of the first sprite (ghosts draw before the pose). */
+  renderBase?: number;
+  /** Snap each attachment origin to the art pixel grid. */
+  snap?: boolean;
+}
+
+/** Ghost sprites keep their silhouette and shading but lean toward the tint colour. */
+const GHOST_MIX = 0.7;
+
 export class SpriteLayer {
   readonly group = new THREE.Group();
-  private readonly textures = new Map<string, Entry>();
   private readonly items = new Map<string, Item>();
-  private epoch = -1;
+  private readonly tintUniform = { value: new THREE.Color(1, 1, 1) };
 
-  /** `onLoad` is called when a texture arrives, so the renderer can draw again. */
-  constructor(private readonly onLoad: () => void) {
+  constructor() {
     this.group.position.z = SPRITE_Z;
   }
 
-  update(sprites: SpriteView[], epoch: number): void {
-    if (epoch !== this.epoch) {
-      this.epoch = epoch;
-      for (const e of this.textures.values()) e.texture?.dispose();
-      this.textures.clear();
-    }
+  update(sprites: SpriteView[], style: LayerStyle = {}): void {
     const seen = new Set<string>();
+    const base = style.renderBase ?? 0;
     sprites.forEach((s, i) => {
-      const tex = this.texture(s.image);
-      if (!tex?.texture) return;
+      const tex = imageCache.texture(s.image);
+      if (!tex) return;
       seen.add(s.slot);
       let item = this.items.get(s.slot);
       if (!item) {
         const mat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide });
+        if (style.tint) this.makeGhost(mat);
         item = { mesh: new THREE.Mesh(new THREE.BufferGeometry(), mat), geomSig: "" };
         item.mesh.matrixAutoUpdate = false;
         item.mesh.frustumCulled = false;
@@ -71,12 +77,17 @@ export class SpriteLayer {
         mesh.geometry = quad(s.rect, s.uv);
       }
       const m = mesh.material;
-      if (m.map !== tex.texture) {
-        m.map = tex.texture;
+      if (m.map !== tex) {
+        m.map = tex;
         m.needsUpdate = true;
       }
-      m.color.setRGB(s.color[0], s.color[1], s.color[2], THREE.SRGBColorSpace);
-      m.opacity = s.opacity;
+      if (style.tint) {
+        this.tintUniform.value.setRGB(style.tint[0], style.tint[1], style.tint[2], THREE.SRGBColorSpace);
+        m.color.setRGB(1, 1, 1);
+      } else {
+        m.color.setRGB(s.color[0], s.color[1], s.color[2], THREE.SRGBColorSpace);
+      }
+      m.opacity = s.opacity * (style.opacity ?? 1);
       const b = blendingOf(s.blend);
       if (m.blending !== b.blending) {
         m.blending = b.blending;
@@ -87,10 +98,10 @@ export class SpriteLayer {
         }
         m.needsUpdate = true;
       }
-      const [a, bb, c, d, tx, ty] = s.matrix;
-      mesh.matrix.set(a, c, 0, tx, bb, d, 0, ty, 0, 0, 1, i * 1e-4, 0, 0, 0, 1);
+      const [a, bb, cc, d, tx, ty] = style.snap ? snapMatrix(s.matrix) : s.matrix;
+      mesh.matrix.set(a, cc, 0, tx, bb, d, 0, ty, 0, 0, 1, i * 1e-4, 0, 0, 0, 1);
       mesh.matrixWorldNeedsUpdate = true;
-      mesh.renderOrder = i;
+      mesh.renderOrder = base + i;
     });
     for (const [slot, item] of this.items) {
       if (seen.has(slot)) continue;
@@ -101,38 +112,15 @@ export class SpriteLayer {
     }
   }
 
-  private texture(image: string): Entry | null {
-    let e = this.textures.get(image);
-    if (e) return e.failed ? null : e;
-    e = { texture: null, failed: false };
-    this.textures.set(image, e);
-    const entry = e;
-    const url = `${convertFileSrc(image, "petunia")}?e=${this.epoch}`;
-    void fetch(url)
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      // Straight alpha, no colour conversion: the pixels are the art.
-      .then((b) => createImageBitmap(b, { premultiplyAlpha: "none", colorSpaceConversion: "none" }))
-      .then((bmp) => {
-        if (this.textures.get(image) !== entry) {
-          bmp.close();
-          return;
-        }
-        const t = new THREE.Texture(bmp);
-        t.flipY = false; // ImageBitmap cannot be flipped; V runs from the top of the image
-        t.magFilter = THREE.NearestFilter;
-        t.minFilter = THREE.NearestFilter;
-        t.generateMipmaps = false;
-        t.colorSpace = THREE.SRGBColorSpace;
-        t.premultiplyAlpha = false;
-        t.needsUpdate = true;
-        entry.texture = t;
-        this.onLoad();
-      })
-      .catch((err) => {
-        entry.failed = true;
-        console.warn(`image ${image} failed to load`, err);
-      });
-    return e.failed ? null : e;
+  private makeGhost(mat: THREE.MeshBasicMaterial): void {
+    const uniform = this.tintUniform;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGhostTint = uniform;
+      shader.fragmentShader = shader.fragmentShader
+        .replace("void main() {", "uniform vec3 uGhostTint;\nvoid main() {")
+        .replace("#include <map_fragment>", `#include <map_fragment>\n  diffuseColor.rgb = mix(diffuseColor.rgb, uGhostTint, ${GHOST_MIX.toFixed(2)});`);
+    };
+    mat.customProgramCacheKey = () => "petunia-ghost";
   }
 
   dispose(): void {
@@ -141,8 +129,6 @@ export class SpriteLayer {
       item.mesh.material.dispose();
     }
     this.items.clear();
-    for (const e of this.textures.values()) e.texture?.dispose();
-    this.textures.clear();
   }
 }
 

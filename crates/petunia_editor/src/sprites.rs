@@ -62,7 +62,12 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
     };
     let dir = ed.path.as_deref();
     let mut out = Vec::new();
+    // Layers hidden in the layers list (per-user view state) are not drawn in the viewport.
+    let hidden = crate::layers::layer_flags(sk, &ed.view_state).hidden;
     for (slot_id, group_alpha) in sk.flatten_layers() {
+        if hidden.contains(&slot_id) {
+            continue;
+        }
         let Some(slot) = sk.slots.get(&slot_id) else {
             continue;
         };

@@ -153,6 +153,10 @@ function start(): void {
     toggleAutoKey: () => void run(api.setAutoKey(!view?.animation.autoKey)),
     addIk: () => void run(api.addIk()),
     bakeIk: () => void run(api.bakeIk()),
+    toggleOnion: () => {
+      const o = view?.onion;
+      void run(api.setOnion(!o?.on, o?.before ?? 2, o?.after ?? 2, o?.opacity ?? 0.35));
+    },
     toggleFlip: (axis) => {
       const f = view?.flip ?? [false, false];
       void run(api.setFlip(axis === "x" ? !f[0] : f[0], axis === "y" ? !f[1] : f[1]));
@@ -172,6 +176,7 @@ function start(): void {
     setMode,
     openPalette: () => palette.open(),
     toggleAutoKey: actions.toggleAutoKey,
+    toggleOnion: actions.toggleOnion,
   });
   const outliner = new Outliner(areas.outliner, {
     select: (id, shift) => void run(api.selectBone(id, shift)),
@@ -201,6 +206,26 @@ function start(): void {
       deleteClip: () => void run(api.deleteClip()),
       renameClip: (n) => void run(api.renameClip(n)),
       setLength: (n) => void run(api.setClipLength(n)),
+      select: (keys, mode) => void run(api.dopeSelect(keys, mode)),
+      selectAll: () => void run(api.dopeSelectAll()),
+      clearSelection: () => void run(api.dopeClearSelection()),
+      move: (d) => void run(api.dopeMove(d)),
+      duplicate: (d) => void run(api.dopeDuplicate(d)),
+      deleteKeys: () => void run(api.dopeDelete()),
+      setCel: (layer, frame, choice) => void run(api.dopeSetCel(layer, frame, choice)),
+      unlink: () => void run(api.dopeUnlink()),
+      frameDuration: (ms) => void run(api.dopeFrameDuration(ms)),
+      addFrame: () => void run(api.dopeAddFrame()),
+      removeFrame: () => void run(api.dopeRemoveFrame()),
+      toggle: (row, what) => void run(api.layerToggle(row, what)),
+      selectLayer: (row) => void run(api.selectLayer(row)),
+      setOpacity: (row, p) => void run(api.setLayerOpacity(row, p)),
+      setBlend: (row, b) => void run(api.setLayerBlend(row, b)),
+      rename: (row, n) => void run(api.renameLayer(row, n)),
+      moveLayer: (row, parent, index) => void run(api.moveLayer(row, parent, index)),
+      newGroup: (wrap) => void run(api.newGroup(wrap)),
+      ungroup: (row) => void run(api.ungroup(row)),
+      setOnion: (on, before, after, opacity) => void run(api.setOnion(on, before, after, opacity)),
     },
     ikActions,
   );

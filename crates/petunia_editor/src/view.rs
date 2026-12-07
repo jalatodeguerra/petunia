@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::anim::{Channel, EditorMode, clip_frames, relative_of, scalar_key_at};
 use crate::animate::PoseFrame;
 use crate::camera::grid_step;
+use crate::dope_view::{DopeSheetView, OnionView, dope_view, onion_view};
 use crate::editor::Editor;
 use crate::modal::Op;
+use crate::onion::{OnionFrame, onion_frames};
 use crate::pose::{bone_segment, rest_2d};
 use crate::sprites::{SpriteView, build_sprites};
 use petunia_core::skeleton::Constraint;
@@ -303,6 +305,12 @@ pub struct ViewModel {
     pub mode: EditorMode,
     pub animation: AnimationView,
     pub sprites: Vec<SpriteView>,
+    /// Dope sheet rows, keys and cels (layers in draw order, then bones).
+    pub dope: DopeSheetView,
+    /// Onion skin settings.
+    pub onion: OnionView,
+    /// Ghost frames around the playhead; empty unless onion skinning is on in Animate mode.
+    pub onion_frames: Vec<OnionFrame>,
     pub constraints: Vec<ConstraintView>,
     /// Skeleton flip preview `[x, y]`.
     pub flip: [bool; 2],
@@ -593,6 +601,9 @@ pub fn build_view(editor: &Editor) -> ViewModel {
         mode: editor.mode,
         animation: animation_view(editor),
         sprites,
+        dope: dope_view(editor, &frame),
+        onion: onion_view(editor),
+        onion_frames: onion_frames(editor),
         constraints,
         flip: editor.flip,
         image_epoch: editor.image_epoch,

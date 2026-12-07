@@ -4,10 +4,10 @@
 use petunia_core::clip::{AnimationClip, KeyValue, Keyframe};
 use petunia_core::doc::{AssetRef, Command, Document, ProjectSettings};
 use petunia_core::id::{
-    AssetId, AttachmentId, BoneId, IdGen, LayerGroupId, SkeletonId, SkinId, SlotId,
+    AssetId, AttachmentId, BoneId, CelId, IdGen, LayerGroupId, SkeletonId, SkinId, SlotId,
 };
 use petunia_core::math::Transform2D;
-use petunia_core::skeleton::{Attachment, Bone, LocalTransform, Skeleton, Slot};
+use petunia_core::skeleton::{Attachment, Bone, Cel, CelSource, LocalTransform, Skeleton, Slot};
 use petunia_core::time::Ticks;
 
 use crate::images::{GeneratedImage, encode_png};
@@ -322,6 +322,116 @@ pub fn demo_project_with(ids: &mut IdGen) -> DemoProject {
         images.push(canvas.finish(asset, &path));
     }
 
+    // Two frame-by-frame layers on the head: blinking eyes and a talking mouth, each a
+    // Sequence of cels (the mouth's first cel is shown again later, a linked cel).
+    let mut cel_layer = |doc: &mut Document,
+                         images: &mut Vec<GeneratedImage>,
+                         name: &str,
+                         index: u32,
+                         // (x, y) of the cel's top-left in head-image pixels, relative to the head's centre
+                         offset: (f32, f32),
+                         cels: Vec<Canvas>|
+     -> (SlotId, AttachmentId, Vec<CelId>) {
+        let slot: SlotId = ids.mint();
+        doc.apply(Command::AddSlot {
+            skeleton: sk_id,
+            id: slot,
+            slot: Slot::new(name, head_bone),
+            parent: Some(group),
+            index,
+        })
+        .expect("add cel slot");
+        let att: AttachmentId = ids.mint();
+        let mut map = std::collections::BTreeMap::new();
+        let mut order = Vec::new();
+        for (i, canvas) in cels.into_iter().enumerate() {
+            let asset: AssetId = ids.mint();
+            let path = format!("assets/demo/{name}_{}.png", i + 1);
+            doc.apply(Command::SetAsset {
+                id: asset,
+                asset: Some(AssetRef { path: path.clone() }),
+            })
+            .expect("add cel asset");
+            let cel: CelId = ids.mint();
+            map.insert(
+                cel,
+                Cel {
+                    source: CelSource::Asset {
+                        asset,
+                        region: None,
+                        frame: None,
+                    },
+                    offset: glam::Vec2::new(offset.0, offset.1),
+                },
+            );
+            order.push(cel);
+            images.push(canvas.finish(asset, &path));
+        }
+        doc.apply(Command::SetAttachment {
+            skeleton: sk_id,
+            skin,
+            slot,
+            attachment: att,
+            payload: Some(Attachment::Sequence {
+                cels: map,
+                local_transform: Transform2D {
+                    x: 15.0,
+                    rotation: quarter,
+                    ..Transform2D::IDENTITY
+                },
+                import: None,
+            }),
+        })
+        .expect("add cel attachment");
+        doc.apply(Command::SetSlotDefaultAttachment {
+            skeleton: sk_id,
+            slot,
+            attachment: Some(att),
+        })
+        .expect("default cel attachment");
+        (slot, att, order)
+    };
+    let eye = |lid: u32, pupil: bool| {
+        let mut c = Canvas::new(14, 4);
+        for x0 in [0u32, 10] {
+            c.fill(x0, 0, 4, 4, [0xf4, 0xf4, 0xff, 255]);
+            if pupil {
+                c.fill(x0 + 1, 1, 2, 2, OUTLINE);
+            }
+            if lid > 0 {
+                c.fill(x0, 0, 4, lid, SKIN);
+            }
+            if lid >= 4 {
+                c.fill(x0, 2, 4, 1, OUTLINE);
+            }
+        }
+        c
+    };
+    let (eyes_slot, eyes_att, eyes) = cel_layer(
+        &mut doc,
+        &mut images,
+        "eyes",
+        9,
+        (-7.0, 0.0),
+        vec![eye(4, false), eye(2, true), eye(0, true)],
+    );
+    let mouth = |h: u32| {
+        let mut c = Canvas::new(6, 3);
+        c.fill(0, 0, 6, h, OUTLINE);
+        if h > 1 {
+            c.fill(1, 1, 4, h - 1, [0xc2, 0x3b, 0x4a, 255]);
+        }
+        c
+    };
+    let (mouth_slot, mouth_att, mouth) = cel_layer(
+        &mut doc,
+        &mut images,
+        "mouth",
+        10,
+        (-3.0, 8.0),
+        vec![mouth(1), mouth(3)],
+    );
+
     // One looping clip so Animate mode has something to play.
     let fps = doc.settings.default_fps;
     let clip_id = ids.mint();
@@ -347,6 +457,21 @@ pub fn demo_project_with(ids: &mut IdGen) -> DemoProject {
         key(TrackTarget::BoneRotation(arm_l), f, v);
         key(TrackTarget::BoneRotation(arm_r), f, -v);
     }
+    // Frame-by-frame keys: eyes closed, half open, open; the mouth opens and closes (cel 1 again).
+    let mut cel_key = |slot: SlotId, att: AttachmentId, frame: i64, cel: CelId| {
+        doc.apply(Command::SetKeyframe {
+            clip: clip_id,
+            target: TrackTarget::Cel(slot, att),
+            key: KeyValue::Cel(Keyframe::stepped(Ticks(frame * 250), Some(cel))),
+        })
+        .expect("cel key");
+    };
+    for (f, i) in [(0, 0), (3, 1), (6, 2)] {
+        cel_key(eyes_slot, eyes_att, f, eyes[i]);
+    }
+    for (f, i) in [(0, 0), (4, 1), (8, 0)] {
+        cel_key(mouth_slot, mouth_att, f, mouth[i]);
+    }
     DemoProject {
         doc,
         skeleton: sk_id,
@@ -369,6 +494,6 @@ mod tests {
         );
         let sk = &doc.skeletons[&sk_id];
         assert_eq!(sk.bones.len(), 10);
-        assert_eq!(sk.draw_order().len(), 9);
+        assert_eq!(sk.draw_order().len(), 11);
     }
 }

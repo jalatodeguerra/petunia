@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import type { ViewModel } from "../api";
-import { SpriteLayer } from "./sprites";
+import { SPRITE_Z, SpriteLayer } from "./sprites";
+import { imageCache } from "./imagecache";
+import { pixelTarget } from "./pixel";
 import { boneOutline, circlePoints, gridLines, orthoBounds, worldToScreen, type Vec2 } from "./geometry";
 
 // Palette from the UI mockup: near-black canvas, faint grid, red X / green Y axes, light bones, orange selection.
@@ -16,6 +18,15 @@ const COL = {
   guide: 0xffb347,
 };
 
+/** Onion skin ghost tints: frames before the playhead are warm, frames after are cool. */
+export const ONION_TINT = { before: [1.0, 0.42, 0.38], after: [0.38, 0.78, 0.55] } as const;
+
+/** Opacity of the ghost `offset` frames away: the nearest is the strongest. */
+export function ghostOpacity(base: number, offset: number, count: number): number {
+  const k = Math.max(0, Math.abs(offset) - 1);
+  return base * (1 - (0.65 * k) / Math.max(1, count));
+}
+
 /** three.js viewport. Renders on demand; scene content is rebuilt from the ViewModel. */
 export class ViewportRenderer {
   readonly canvas: HTMLCanvasElement;
@@ -23,7 +34,15 @@ export class ViewportRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
   private readonly content = new THREE.Group();
-  private readonly sprites = new SpriteLayer(() => this.requestRender());
+  /** Sprites (the pose and the onion ghosts). In pixel-perfect mode they render into `pixelRt`. */
+  private readonly spriteRoot = new THREE.Group();
+  private readonly sprites = new SpriteLayer();
+  private readonly ghosts = new Map<number, SpriteLayer>();
+  private readonly pixelScene = new THREE.Scene();
+  private readonly pixelCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
+  private pixelRt: THREE.WebGLRenderTarget | null = null;
+  private readonly pixelQuad: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
+  private readonly unsubscribe: () => void;
   private readonly labels: HTMLElement;
   private view: ViewModel | null = null;
   private width = 1;
@@ -39,8 +58,20 @@ export class ViewportRenderer {
     this.labels = document.createElement("div");
     this.labels.className = "vp-labels";
     host.append(this.canvas, this.labels);
-    this.scene.add(this.content, this.sprites.group);
+    this.spriteRoot.add(this.sprites.group);
+    this.scene.add(this.content, this.spriteRoot);
     this.camera.position.z = 5;
+    this.pixelCam.position.z = 5;
+    // The 1x target holds premultiplied colour (blended over transparent black), so it composes with
+    // premultiplied alpha. Nearest filtering upscales it by the integer zoom.
+    this.pixelQuad = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ transparent: true, premultipliedAlpha: true, depthWrite: false }),
+    );
+    this.pixelQuad.position.z = SPRITE_Z;
+    this.pixelQuad.visible = false;
+    this.scene.add(this.pixelQuad);
+    this.unsubscribe = imageCache.onLoad(() => this.requestRender());
   }
 
   get size(): [number, number] {
@@ -80,9 +111,76 @@ export class ViewportRenderer {
     this.camera.top = b.top;
     this.camera.bottom = b.bottom;
     this.camera.updateProjectionMatrix();
-    this.sprites.update(v.sprites, v.imageEpoch);
+    imageCache.setEpoch(v.imageEpoch);
+    this.updateSprites(v);
     this.rebuild(v);
+    const target = v.pixelMode ? pixelTarget(v.camera, this.width, this.height) : null;
+    // In pixel-perfect mode the sprites render 1:1 into a target; otherwise straight into the scene.
+    this.spriteRoot.removeFromParent();
+    (target ? this.pixelScene : this.scene).add(this.spriteRoot);
+    if (target) this.renderPixelTarget(target);
+    this.pixelQuad.visible = target !== null;
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private updateSprites(v: ViewModel): void {
+    const snap = v.pixelMode;
+    this.sprites.update(v.sprites, { snap, renderBase: 0 });
+    // Ghosts: the list is farthest first, and they draw behind the pose.
+    const live = new Set<number>();
+    v.onionFrames.forEach((f, i) => {
+      live.add(f.offset);
+      let layer = this.ghosts.get(f.offset);
+      if (!layer) {
+        layer = new SpriteLayer();
+        this.ghosts.set(f.offset, layer);
+        this.spriteRoot.add(layer.group);
+      }
+      const count = f.offset < 0 ? v.onion.before : v.onion.after;
+      layer.update(f.sprites, {
+        snap,
+        tint: [...(f.offset < 0 ? ONION_TINT.before : ONION_TINT.after)],
+        opacity: ghostOpacity(v.onion.opacity, f.offset, count),
+        renderBase: -100000 + i * 1000,
+      });
+    });
+    for (const [offset, layer] of this.ghosts) {
+      if (live.has(offset)) continue;
+      this.spriteRoot.remove(layer.group);
+      layer.dispose();
+      this.ghosts.delete(offset);
+    }
+  }
+
+  /** Pixel-perfect mode: draw the sprites 1:1 into a render target of whole art pixels and show it
+   *  upscaled with nearest filtering. Bones, grid and labels stay at screen resolution. */
+  private renderPixelTarget(t: NonNullable<ReturnType<typeof pixelTarget>>): void {
+    if (!this.pixelRt || this.pixelRt.width !== t.width || this.pixelRt.height !== t.height) {
+      this.pixelRt?.dispose();
+      this.pixelRt = new THREE.WebGLRenderTarget(t.width, t.height, {
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthBuffer: false,
+        colorSpace: THREE.SRGBColorSpace,
+      });
+      this.pixelQuad.material.map = this.pixelRt.texture;
+      this.pixelQuad.material.needsUpdate = true;
+    }
+    const c = this.pixelCam;
+    c.left = t.x0;
+    c.right = t.x1;
+    c.top = t.y1;
+    c.bottom = t.y0;
+    c.updateProjectionMatrix();
+    this.pixelQuad.position.set((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2, SPRITE_Z);
+    this.pixelQuad.scale.set(t.width, t.height, 1);
+    const r = this.renderer;
+    r.setRenderTarget(this.pixelRt);
+    r.setClearAlpha(0);
+    r.clear();
+    r.render(this.pixelScene, c);
+    r.setRenderTarget(null);
+    r.setClearAlpha(1);
   }
 
   private clearContent(): void {
@@ -197,7 +295,13 @@ export class ViewportRenderer {
   dispose(): void {
     cancelAnimationFrame(this.raf);
     this.clearContent();
+    this.unsubscribe();
     this.sprites.dispose();
+    for (const g of this.ghosts.values()) g.dispose();
+    this.ghosts.clear();
+    this.pixelRt?.dispose();
+    this.pixelQuad.geometry.dispose();
+    this.pixelQuad.material.dispose();
     this.renderer.dispose();
     this.canvas.remove();
     this.labels.remove();

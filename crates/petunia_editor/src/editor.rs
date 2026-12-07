@@ -77,6 +77,11 @@ pub struct Editor {
     /// Bumped whenever the set of image files may have changed (New / Open), so the
     /// webview drops its texture cache.
     pub image_epoch: u32,
+    /// Per-user view state (layer visibility, lock, collapse). Saved in `.petunia/view.ron`,
+    /// never in the document, so toggling it does not dirty the project.
+    pub view_state: petunia_format::ViewState,
+    /// Dope sheet selection, active layer and onion skin settings (view-level, not saved).
+    pub dope: crate::dopesheet::DopeState,
 }
 
 /// Where a running G / R / S writes its result.
@@ -122,6 +127,8 @@ impl Editor {
             images: ImageStore::default(),
             modal_kind: ModalKind::Rest,
             image_epoch: 0,
+            view_state: petunia_format::ViewState::default(),
+            dope: crate::dopesheet::DopeState::default(),
         };
         // Nothing drains the crash-recovery journal yet; do not queue events forever.
         ed.history.set_journal_events(false);
@@ -158,6 +165,7 @@ impl Editor {
         };
         let mut ed = Self::from_document(doc, skeleton, Some(dir.to_path_buf()));
         ed.read_only = read_only;
+        ed.view_state = petunia_format::load_view_state(dir).0;
         if fresh {
             // A project without a skeleton gets an empty one as an undoable step.
             let mut ids = IdGen::from_entropy();
@@ -274,6 +282,8 @@ impl Editor {
         save_project(&self.doc, dir).map_err(|e| e.to_string())?;
         self.images.clear_cache();
         self.history.mark_saved();
+        // Per-user view state; a failure to write it never fails the save.
+        let _ = petunia_format::save_view_state(dir, &self.view_state);
         self.path = Some(dir.to_path_buf());
         // A copy written to a new folder is a normal project.
         self.read_only = None;

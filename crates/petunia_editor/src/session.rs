@@ -211,6 +211,7 @@ impl EditorSession {
         // The mode, auto-key and flip are view state of the session, not of a project.
         editor.anim.auto_key = self.editor.anim.auto_key;
         editor.flip = self.editor.flip;
+        editor.dope.onion = self.editor.dope.onion;
         editor.image_epoch = self.editor.image_epoch.wrapping_add(1);
         let mode = self.editor.mode;
         self.editor = editor;

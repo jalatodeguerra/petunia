@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod dope_commands;
 
 use std::sync::Mutex;
 
@@ -92,6 +93,26 @@ fn main() {
             commands::save_as,
             commands::save_as_overwrite,
             commands::quit,
+            dope_commands::dope_select,
+            dope_commands::dope_select_all,
+            dope_commands::dope_clear_selection,
+            dope_commands::dope_move,
+            dope_commands::dope_duplicate,
+            dope_commands::dope_delete,
+            dope_commands::dope_set_cel,
+            dope_commands::dope_unlink,
+            dope_commands::dope_frame_duration,
+            dope_commands::dope_add_frame,
+            dope_commands::dope_remove_frame,
+            dope_commands::layer_toggle,
+            dope_commands::select_layer,
+            dope_commands::set_layer_opacity,
+            dope_commands::set_layer_blend,
+            dope_commands::rename_layer,
+            dope_commands::move_layer,
+            dope_commands::new_group,
+            dope_commands::ungroup,
+            dope_commands::set_onion,
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

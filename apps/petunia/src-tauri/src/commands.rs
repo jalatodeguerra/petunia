@@ -21,7 +21,7 @@ pub fn lock<'a>(state: &'a State<'_, AppState>) -> MutexGuard<'a, EditorSession>
 }
 
 /// Snapshot the session and put its title on the native window.
-fn finish(app: &AppHandle, s: &EditorSession) -> ViewModel {
+pub(crate) fn finish(app: &AppHandle, s: &EditorSession) -> ViewModel {
     let view = s.view();
     if let Some(w) = app.get_webview_window("main")
         && w.title().map_or(true, |t| t != view.title)

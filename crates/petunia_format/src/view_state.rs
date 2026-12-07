@@ -50,6 +50,9 @@ pub struct ViewState {
     pub locked_layer_groups: BTreeSet<LayerGroupId>,
     #[serde(default)]
     pub collapsed_layer_groups: BTreeSet<LayerGroupId>,
+    /// Bones whose channel rows are open in the dope sheet (rows start folded).
+    #[serde(default)]
+    pub expanded_timeline_bones: BTreeSet<BoneId>,
     #[serde(default)]
     pub selection: Selection,
 }
@@ -66,6 +69,7 @@ impl Default for ViewState {
             hidden_layer_groups: BTreeSet::new(),
             locked_layer_groups: BTreeSet::new(),
             collapsed_layer_groups: BTreeSet::new(),
+            expanded_timeline_bones: BTreeSet::new(),
             selection: Selection::default(),
         }
     }

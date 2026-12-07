@@ -10,7 +10,7 @@ const actions: Actions = {
   newProject: noop, open: noop, save: noop, saveAs: noop, quit: noop, undo: noop, redo: noop,
   addBone: noop, selectAll: noop, deselectAll: noop, frameAll: noop, togglePixelMode: noop,
   openPalette: noop, setMode: noop, setProjectType: noop,
-  togglePlay: noop, insertKey: noop, deleteKey: noop, newClip: noop, toggleAutoKey: noop, addIk: noop, bakeIk: noop, toggleFlip: noop,
+  togglePlay: noop, insertKey: noop, deleteKey: noop, newClip: noop, toggleAutoKey: noop, addIk: noop, bakeIk: noop, toggleFlip: noop, toggleOnion: noop,
 };
 
 describe("mode cycling", () => {

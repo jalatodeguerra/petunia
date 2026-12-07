@@ -7,6 +7,7 @@ export interface ModebarActions {
   setMode(m: Mode): void;
   openPalette(): void;
   toggleAutoKey(): void;
+  toggleOnion(): void;
 }
 
 /** A control that is drawn but not wired yet. */
@@ -31,6 +32,7 @@ export class Modebar {
   private readonly btn3d = button("seg-btn", "3D view", { disabled: true });
   private shown: Mode | null = null;
   private autoKey: HTMLButtonElement | null = null;
+  private onion: HTMLButtonElement | null = null;
 
   constructor(
     root: HTMLElement,
@@ -64,6 +66,10 @@ export class Modebar {
       this.autoKey.classList.toggle("on", v.animation.autoKey);
       this.autoKey.setAttribute("aria-pressed", String(v.animation.autoKey));
     }
+    if (this.onion) {
+      this.onion.classList.toggle("on", v.onion.on);
+      this.onion.setAttribute("aria-pressed", String(v.onion.on));
+    }
     this.viewSeg.hidden = mode === "paint";
     this.btn3d.title = view3dTooltip(v.projectType);
     if (this.shown === mode) return;
@@ -71,6 +77,7 @@ export class Modebar {
     const c = this.modeSpecific;
     c.replaceChildren();
     this.autoKey = null;
+    this.onion = null;
     if (mode === "animate") {
       const auto = button("tgl auto-key", "", {
         title: "Auto-key: a finished pose edit writes keys at the playhead. Off: the pose is temporary until you insert a key (I).",
@@ -82,8 +89,16 @@ export class Modebar {
       });
       this.autoKey = auto;
       auto.classList.toggle("on", v.animation.autoKey);
+      const onion = button("tgl", "", { title: "Onion skin: ghosts of the poses before and after the playhead (set the frame counts in the timeline)" });
+      onion.append(icon("onion", 14), el("span", "", "Onion skin"));
+      onion.addEventListener("click", () => {
+        this.a.toggleOnion();
+        onion.blur();
+      });
+      this.onion = onion;
+      onion.classList.toggle("on", v.onion.on);
       c.append(
-        stub("", "Onion skin", "P1", "onion"),
+        onion,
         stub("", "Center of mass", "P1", "com"),
         stub("", "Motion trail", "P1", "trail"),
         auto,

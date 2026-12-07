@@ -1388,7 +1388,7 @@ mod tests {
             .map(|(s, _)| sk.slots[s].name.clone())
             .collect();
         let v = crate::view::build_view(&e);
-        assert_eq!(v.sprites.len(), 9);
+        assert_eq!(v.sprites.len(), 11);
         let slot_names: Vec<String> = v
             .sprites
             .iter()
@@ -1472,7 +1472,7 @@ mod tests {
             opened.message
         );
         let v = crate::view::build_view(&opened);
-        assert_eq!(v.sprites.len(), 9, "sprites load from the project folder");
+        assert_eq!(v.sprites.len(), 11, "sprites load from the project folder");
         let png = opened
             .images
             .png(&opened.doc, opened.path.as_deref(), first_asset)

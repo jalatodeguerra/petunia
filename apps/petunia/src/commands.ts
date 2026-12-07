@@ -31,6 +31,7 @@ export interface Actions {
   addIk(): void;
   bakeIk(): void;
   toggleFlip(axis: "x" | "y"): void;
+  toggleOnion(): void;
 }
 
 export interface Entry extends Cmd {
@@ -88,7 +89,7 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       real("View", "Flip Y", () => a.toggleFlip("y"), { checked: (c) => !!c.view?.flip[1], enabled: idle }),
       "sep",
       later("View", "3D view", "P4"),
-      later("View", "Toggle onion skin", "P1"),
+      real("View", "Toggle onion skin", a.toggleOnion, { enabled: animating, checked: (c) => !!c.view?.onion.on }),
     ],
     Select: [
       real("Select", "Select All", a.selectAll, { key: "A", enabled: idle }),
