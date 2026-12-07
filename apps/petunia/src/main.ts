@@ -1,5 +1,5 @@
 import "./styles.css";
-import { api, inTauri, type ProjectKind, type ViewModel } from "./api";
+import { api, inTauri, type ExportKind, type ImportKind, type ImportTarget, type ProjectKind, type ViewModel } from "./api";
 import { buildCommands, type Actions } from "./commands";
 import { button, el } from "./dom";
 import { buildLayout } from "./layout";
@@ -22,6 +22,8 @@ import { StatusBar } from "./panels/statusbar";
 import { BottomPanel } from "./panels/bottom";
 import { ToolShelf } from "./panels/toolshelf";
 import { confirmOverwrite, confirmUnsaved } from "./panels/dialogs";
+import { SourcesDialog, exportDialog, importReportDialog, messageDialog, recoveryDialog } from "./panels/io-dialogs";
+import { EXPORT_TITLE, reportNeedsDialog } from "./io-logic";
 import { ViewportRenderer } from "./viewport/renderer";
 import { attachInput, isTextFocus } from "./viewport/input";
 
@@ -64,9 +66,20 @@ function start(): void {
   banner.hidden = true;
   areas.vpFrame.append(placeholder, banner);
 
+  let askingRecovery = false;
   const apply = (v: ViewModel) => {
     view = v;
     refresh();
+    sources.update(v);
+    // A crash left something behind: ask once, then apply the answer.
+    if (v.recovery && !askingRecovery) {
+      askingRecovery = true;
+      void recoveryDialog(v.recovery)
+        .then((c) => api.resolveRecovery(c === "recover", c === "keep"))
+        .then(apply)
+        .catch(report)
+        .finally(() => (askingRecovery = false));
+    }
   };
   const refresh = () => {
     const v = view;
@@ -130,6 +143,27 @@ function start(): void {
   };
   const quit = () => guarded("quitting", () => api.quit());
 
+  const runImport = async (kind: ImportKind, target: ImportTarget): Promise<void> => {
+    const r = await api.importFile(kind, target);
+    apply(r.view);
+    if (r.error) await messageDialog("Import failed", r.error);
+    else if (reportNeedsDialog(r.report) && r.report) await importReportDialog(r.report);
+  };
+  const runExport = async (kind: ExportKind): Promise<void> => {
+    const v = view;
+    if (!v) return;
+    const chosen = await exportDialog(kind, v.animation.clips, await api.exportSettings());
+    if (!chosen) return;
+    apply({ ...v, status: `${EXPORT_TITLE[kind]}...` });
+    const r = await api.runExport(kind, chosen);
+    apply(r.view);
+    if (!r.ok && !r.cancelled) await messageDialog("Export failed", r.message);
+  };
+  const sources = new SourcesDialog({
+    setLive: (path, live) => void run(api.setSourceLive(path, live)),
+    reload: (path) => void run(api.reloadSource(path)),
+  });
+
   const actions: Actions = {
     newProject: () => void guarded("creating a new project", async () => apply(await api.newProject())),
     open: () => void guarded("opening another project", async () => apply(await api.openProject())),
@@ -157,6 +191,13 @@ function start(): void {
       const o = view?.onion;
       void run(api.setOnion(!o?.on, o?.before ?? 2, o?.after ?? 2, o?.opacity ?? 0.35));
     },
+    importAseprite: () => void runImport("aseprite", "current").catch(report),
+    importPng: () => void runImport("png", "current").catch(report),
+    importAsepriteAsNewProject: () => void guarded("importing into a new project", () => runImport("aseprite", "new")),
+    liveReloadSources: () => view && sources.open(view),
+    exportSheet: () => void runExport("sheet").catch(report),
+    exportGif: () => void runExport("gif").catch(report),
+    exportRuntime: () => void runExport("runtime").catch(report),
     toggleFlip: (axis) => {
       const f = view?.flip ?? [false, false];
       void run(api.setFlip(axis === "x" ? !f[0] : f[0], axis === "y" ? !f[1] : f[1]));
@@ -297,6 +338,10 @@ function start(): void {
   ro.observe(areas.viewport);
 
   void api.onCloseRequested(() => void quit()).catch(report);
+  // Live reload, autosave and recovery run in the background; the shell pushes what changed.
+  void api.onViewUpdated(apply).catch(report);
+  // Fallback for file events the OS did not deliver: look at every source when the window is focused again.
+  window.addEventListener("focus", () => void run(api.rescanSources()));
   areas.root.style.setProperty("--mode", MODE_ACCENT.setup);
   areas.root.dataset.mode = "setup";
   void run(api.getView());

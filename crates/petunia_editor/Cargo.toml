@@ -6,15 +6,19 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 # Let chains (used in editor.rs) need 1.88.
-rust-version = "1.88"
+rust-version = "1.89"
 
 [dependencies]
 petunia_core = { workspace = true, features = ["authoring"] }
 petunia_format = { path = "../petunia_format" }
+petunia_import = { path = "../petunia_import" }
+petunia_bake = { path = "../petunia_bake" }
+notify = "8"
 glam.workspace = true
 png = "0.18"
 serde.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde_json.workspace = true

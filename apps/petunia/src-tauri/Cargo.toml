@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 petunia_editor = { path = "../../../crates/petunia_editor" }
+petunia_format = { path = "../../../crates/petunia_format" }
 serde.workspace = true
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

@@ -252,6 +252,66 @@ export interface ViewModel {
   constraints: ConstraintView[];
   flip: [boolean, boolean];
   imageEpoch: number;
+  /** An unanswered "recover unsaved changes?" question. */
+  recovery: RecoveryView | null;
+  /** Imported source files (live reload). */
+  sources: SourceView[];
+}
+
+export interface RecoveryView {
+  kind: "journal" | "untitled";
+  name: string;
+  detail: string;
+  /** False when only discarding is possible (the journal was refused). */
+  canRecover: boolean;
+}
+export interface SourceView {
+  /** Project-relative path of the copy in the project. */
+  path: string;
+  name: string;
+  /** Where the file is watched. */
+  origin: string;
+  live: boolean;
+  missing: boolean;
+  error: string | null;
+}
+export type ImportKind = "aseprite" | "png";
+export type ImportTarget = "current" | "new";
+export interface ImportSummary {
+  source: string;
+  fileName: string;
+  layers: string[];
+  clips: string[];
+  warnings: string[];
+  reloaded: boolean;
+}
+export interface ImportResult {
+  view: ViewModel;
+  report: ImportSummary | null;
+  error: string | null;
+}
+export type ExportKind = "sheet" | "gif" | "runtime";
+/** Last-used export options of the project (field names are the Rust ones). */
+export interface ExportSettings {
+  /** Clip IDs to export; empty means every clip. */
+  clips: string[];
+  layout: "packed" | "grid";
+  columns: number;
+  scale: number;
+  padding: number;
+  trim: boolean;
+  /** Clip ID of the GIF export; empty means every clip. */
+  gif_clip: string;
+  gif_scale: number;
+  runtime_name: string;
+  runtime_bone_ids: boolean;
+  last_dir: string;
+}
+export interface ExportResult {
+  view: ViewModel;
+  ok: boolean;
+  cancelled: boolean;
+  message: string;
 }
 
 export type SaveRequest = "save_as" | null;
@@ -350,5 +410,14 @@ export const api = {
   saveAs: () => call<SaveAsResult>("save_as"),
   saveAsOverwrite: (path: string) => call<ViewModel>("save_as_overwrite", { path }),
   quit: () => call<void>("quit"),
+  importFile: (kind: ImportKind, target: ImportTarget) => call<ImportResult>("import_file", { kind, target }),
+  exportSettings: () => call<ExportSettings>("export_settings"),
+  runExport: (kind: ExportKind, settings: ExportSettings) => call<ExportResult>("run_export", { kind, settings }),
+  setSourceLive: (path: string, live: boolean) => call<ViewModel>("set_source_live", { path, live }),
+  reloadSource: (path: string) => call<ViewModel>("reload_source", { path }),
+  rescanSources: () => call<ViewModel>("rescan_sources"),
+  resolveRecovery: (accept: boolean, keep: boolean) => call<ViewModel>("resolve_recovery", { accept, keep }),
+  /** The shell pushes a new view when a live reload, autosave or other background work changed it. */
+  onViewUpdated: (handler: (v: ViewModel) => void) => listen<ViewModel>("view-updated", (e) => handler(e.payload)),
   onCloseRequested: (handler: () => void) => listen("close-requested", () => handler()),
 };

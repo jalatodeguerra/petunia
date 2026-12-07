@@ -113,7 +113,49 @@ fn main() {
             dope_commands::new_group,
             dope_commands::ungroup,
             dope_commands::set_onion,
+            commands::import_file,
+            commands::export_settings,
+            commands::run_export,
+            commands::set_source_live,
+            commands::reload_source,
+            commands::rescan_sources,
+            commands::resolve_recovery,
         ])
+        .setup(|app| {
+            use tauri::Manager;
+            // Untitled projects are snapshotted here; a crash leaves them for the next start.
+            let root = app.path().app_data_dir().ok().map(|d| d.join("autosave"));
+            {
+                let state = app.state::<AppState>();
+                let mut s = commands::lock(&state);
+                if let Some(root) = root {
+                    s.set_autosave_root(root);
+                    s.check_startup_recovery();
+                }
+            }
+            // The pump: due live reloads, journal flushes, snapshots. Pushes the new view to
+            // the webview only when something it shows changed.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    let state = handle.state::<AppState>();
+                    let view = {
+                        let mut s = match state.0.try_lock() {
+                            Ok(s) => s,
+                            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                            Err(std::sync::TryLockError::WouldBlock) => continue,
+                        };
+                        if !s.poll() {
+                            continue;
+                        }
+                        commands::finish(&handle, &s)
+                    };
+                    let _ = handle.emit("view-updated", view);
+                }
+            });
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 use tauri::Manager;
@@ -125,6 +167,8 @@ fn main() {
                     if s.editor.modal.is_some() {
                         s.editor.cancel_modal();
                     }
+                    // Whatever happens next, the journal must hold everything up to now.
+                    s.flush_pending();
                     s.editor.is_dirty()
                 };
                 if dirty {
