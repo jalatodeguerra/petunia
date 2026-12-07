@@ -68,6 +68,10 @@ pub enum InputEvent {
         amount: f32,
         pos: Vec2,
     },
+    /// The pointer left the window (button releases will not be seen).
+    PointerGone,
+    /// The window lost focus.
+    FocusLost,
 }
 
 /// What the UI layer knows about this frame.
@@ -212,6 +216,11 @@ impl InputRouter {
                 }
                 None
             }
+            InputEvent::PointerGone | InputEvent::FocusLost => {
+                self.panning = false;
+                self.last_pos = None;
+                None
+            }
             InputEvent::Wheel { amount, pos } => (ctx.pointer_in_viewport && ctx.modal.is_none())
                 .then_some(Action::Zoom { amount, pos }),
         }
@@ -245,6 +254,34 @@ mod tests {
         pointer_in_viewport: true,
         modal: None,
     };
+
+    #[test]
+    fn pointer_gone_and_focus_loss_end_panning() {
+        for gone in [InputEvent::PointerGone, InputEvent::FocusLost] {
+            let mut r = InputRouter::new();
+            let down = InputEvent::Button {
+                button: Button::Middle,
+                pressed: true,
+                pos: Vec2::ZERO,
+                mods: Mods::default(),
+            };
+            r.route(&down, &VIEW);
+            assert!(matches!(
+                r.route(&InputEvent::PointerMoved(Vec2::new(5.0, 0.0)), &VIEW),
+                Some(Action::Pan(_))
+            ));
+            assert_eq!(r.route(&gone, &VIEW), None);
+            // The release was never seen; moving again must not pan.
+            assert_eq!(
+                r.route(&InputEvent::PointerMoved(Vec2::new(9.0, 0.0)), &VIEW),
+                None
+            );
+            assert_eq!(
+                r.route(&InputEvent::PointerMoved(Vec2::new(12.0, 0.0)), &VIEW),
+                None
+            );
+        }
+    }
 
     #[test]
     fn hotkeys_in_viewport() {

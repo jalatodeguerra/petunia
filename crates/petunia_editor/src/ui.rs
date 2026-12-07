@@ -3,6 +3,7 @@
 //! Everything here is a thin layer over [`Editor`]. All document edits go
 //! through `Editor` methods (commands); drawing only reads the document.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use bevy_egui::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui};
@@ -14,6 +15,7 @@ use petunia_core::skeleton::{LayerNode, Skeleton};
 
 use crate::camera::grid_step;
 use crate::editor::{Editor, Request, ViewRect};
+use crate::gesture::{Gesture, Step};
 use crate::input::{Button, InputEvent, InputRouter, Key, Mods, RouterCtx};
 use crate::pose::{WorldPoses, bone_segment};
 
@@ -41,6 +43,10 @@ impl Tab {
 enum Pending {
     New,
     Open,
+    /// Close the window.
+    Quit,
+    /// Save As into a folder that already holds files (deletes stale project files there).
+    Overwrite(PathBuf, String),
 }
 
 /// UI-only state (never part of the document).
@@ -50,9 +56,11 @@ pub struct UiState {
     last_cursor: Vec2,
     viewport_hovered: bool,
     frame_pending: bool,
-    /// A Properties edit transaction is open (drag or text edit in progress).
-    editing: bool,
+    /// Owner of the open Properties edit transaction (drag or text edit in progress).
+    gesture: Gesture<egui::Id>,
     confirm: Option<Pending>,
+    /// Set once the user agreed to close the window; the app then exits.
+    pub quit: bool,
 }
 
 impl Default for UiState {
@@ -68,8 +76,9 @@ impl Default for UiState {
             last_cursor: Vec2::ZERO,
             viewport_hovered: false,
             frame_pending: true,
-            editing: false,
+            gesture: Gesture::default(),
             confirm: None,
+            quit: false,
         }
     }
 }
@@ -77,7 +86,7 @@ impl Default for UiState {
 struct Viewer<'a> {
     editor: &'a mut Editor,
     hovered: &'a mut bool,
-    editing: &'a mut bool,
+    editing: &'a mut Gesture<egui::Id>,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -106,7 +115,7 @@ impl TabViewer for Viewer<'_> {
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         match tab {
             Tab::Viewport => *self.hovered = viewport_ui(ui, self.editor),
-            Tab::Outliner => outliner_ui(ui, self.editor),
+            Tab::Outliner => outliner_ui(ui, self.editor, self.editing),
             Tab::Properties => properties_ui(ui, self.editor, self.editing),
             Tab::Timeline => {
                 ui.add_space(6.0);
@@ -114,6 +123,23 @@ impl TabViewer for Viewer<'_> {
             }
         }
     }
+}
+
+/// Commit an open Properties transaction (so a later command does not join it).
+fn end_gesture(editor: &mut Editor, gesture: &mut Gesture<egui::Id>) {
+    if gesture.force_end() {
+        editor.end_edit();
+    }
+}
+
+/// The window was asked to close: finish any running operation and ask
+/// before discarding unsaved changes.
+pub fn request_close(editor: &mut Editor, state: &mut UiState) {
+    end_gesture(editor, &mut state.gesture);
+    if editor.modal.is_some() {
+        editor.cancel_modal();
+    }
+    ask_or_do(editor, state, Pending::Quit);
 }
 
 /// Run one frame of UI. Returns nothing; the editor is mutated through commands.
@@ -137,6 +163,12 @@ pub fn draw(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState) {
                 ui.colored_label(Color32::from_rgb(255, 190, 90), text);
             } else {
                 ui.label(text);
+            }
+            if let Some(why) = &editor.read_only {
+                ui.colored_label(
+                    Color32::from_rgb(235, 90, 90),
+                    format!("READ-ONLY ({why}): Save As to write a copy"),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(format!(
@@ -163,7 +195,7 @@ pub fn draw(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState) {
             let mut viewer = Viewer {
                 editor,
                 hovered: &mut hovered,
-                editing: &mut state.editing,
+                editing: &mut state.gesture,
             };
             let style = Style::from_egui(ui.style().as_ref());
             DockArea::new(&mut state.dock)
@@ -171,6 +203,14 @@ pub fn draw(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState) {
                 .show_inside(ui, &mut viewer);
         });
     state.viewport_hovered = hovered;
+    // A field that stopped being drawn (tab switched) loses focus silently.
+    let (focused, dragged) = (ctx.memory(|m| m.focused()), ctx.dragged_id());
+    if state
+        .gesture
+        .sweep(|id| focused == Some(id) || dragged == Some(id))
+    {
+        editor.end_edit();
+    }
 
     if state.frame_pending {
         editor.frame_all();
@@ -184,7 +224,7 @@ pub fn draw(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState) {
         request = Some(r);
     }
     if let Some(Request::SaveAs) = request {
-        save_as_dialog(editor);
+        save_as_dialog(editor, state);
     }
 }
 
@@ -195,18 +235,22 @@ fn menu_bar(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) -> Option<Req
         ui.menu_button("File", |ui| {
             ui.add_enabled_ui(idle, |ui| {
                 if ui.button("New").clicked() {
+                    end_gesture(editor, &mut state.gesture);
                     ui.close();
                     ask_or_do(editor, state, Pending::New);
                 }
                 if ui.button("Open Folder...").clicked() {
+                    end_gesture(editor, &mut state.gesture);
                     ui.close();
                     ask_or_do(editor, state, Pending::Open);
                 }
                 if ui.button("Save    Ctrl+S").clicked() {
+                    end_gesture(editor, &mut state.gesture);
                     ui.close();
                     request = editor.apply_action(crate::input::Action::Save, state.last_cursor);
                 }
                 if ui.button("Save As...    Ctrl+Shift+S").clicked() {
+                    end_gesture(editor, &mut state.gesture);
                     ui.close();
                     request = Some(Request::SaveAs);
                 }
@@ -220,6 +264,7 @@ fn menu_bar(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) -> Option<Req
                 )
                 .clicked()
             {
+                end_gesture(editor, &mut state.gesture);
                 editor.undo();
                 ui.close();
             }
@@ -230,6 +275,7 @@ fn menu_bar(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) -> Option<Req
                 )
                 .clicked()
             {
+                end_gesture(editor, &mut state.gesture);
                 editor.redo();
                 ui.close();
             }
@@ -238,10 +284,12 @@ fn menu_bar(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) -> Option<Req
                 .add_enabled(idle, egui::Button::new("Add Bone"))
                 .clicked()
             {
+                end_gesture(editor, &mut state.gesture);
                 editor.add_bone();
                 ui.close();
             }
             if ui.button("Select All    A").clicked() {
+                end_gesture(editor, &mut state.gesture);
                 editor.select_all();
                 ui.close();
             }
@@ -253,6 +301,7 @@ fn menu_bar(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) -> Option<Req
             }
             let mut pixel = editor.doc.settings.pixel_mode;
             if ui.checkbox(&mut pixel, "Pixel mode").changed() && idle {
+                end_gesture(editor, &mut state.gesture);
                 editor.set_pixel_mode(pixel);
             }
         });
@@ -264,7 +313,7 @@ fn menu_bar(ui: &mut Ui, editor: &mut Editor, state: &mut UiState) -> Option<Req
 }
 
 fn ask_or_do(editor: &mut Editor, state: &mut UiState, what: Pending) {
-    if editor.is_dirty() {
+    if editor.is_dirty() && !matches!(what, Pending::Overwrite(..)) {
         state.confirm = Some(what);
     } else {
         perform(editor, state, what);
@@ -273,6 +322,12 @@ fn ask_or_do(editor: &mut Editor, state: &mut UiState, what: Pending) {
 
 fn perform(editor: &mut Editor, state: &mut UiState, what: Pending) {
     match what {
+        Pending::Quit => state.quit = true,
+        Pending::Overwrite(dir, _) => {
+            if let Err(e) = editor.save_to_overwriting(&dir) {
+                editor.message = format!("Save failed: {e}");
+            }
+        }
         Pending::New => {
             *editor = Editor::new_project();
             state.frame_pending = true;
@@ -298,15 +353,32 @@ fn confirm_dialog(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState)
     let Some(what) = state.confirm.clone() else {
         return;
     };
+    let (title, text, yes) = match &what {
+        Pending::Overwrite(_, why) => (
+            "Overwrite folder?",
+            format!("{why}. Overwrite it?"),
+            "Overwrite",
+        ),
+        Pending::Quit => (
+            "Unsaved changes",
+            "Discard the changes to the current project and quit?".to_string(),
+            "Discard",
+        ),
+        _ => (
+            "Unsaved changes",
+            "Discard the changes to the current project?".to_string(),
+            "Discard",
+        ),
+    };
     let mut choice = None;
-    egui::Window::new("Unsaved changes")
+    egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.label("Discard the changes to the current project?");
+            ui.label(text);
             ui.horizontal(|ui| {
-                if ui.button("Discard").clicked() {
+                if ui.button(yes).clicked() {
                     choice = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -324,13 +396,16 @@ fn confirm_dialog(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState)
     }
 }
 
-fn save_as_dialog(editor: &mut Editor) {
+fn save_as_dialog(editor: &mut Editor, state: &mut UiState) {
     let dir: Option<PathBuf> = rfd::FileDialog::new()
         .set_title("Save Petunia project folder")
         .pick_folder();
-    if let Some(dir) = dir
-        && let Err(e) = editor.save_to(&dir)
-    {
+    let Some(dir) = dir else { return };
+    if let Some(why) = editor.save_conflict(&dir) {
+        state.confirm = Some(Pending::Overwrite(dir, why));
+        return;
+    }
+    if let Err(e) = editor.save_to(&dir) {
         editor.message = format!("Save failed: {e}");
     }
 }
@@ -385,6 +460,8 @@ fn translate(ev: &egui::Event, ctx: &egui::Context) -> Vec<InputEvent> {
                 mods: mods_from(modifiers),
             }]
         }
+        egui::Event::PointerGone => vec![InputEvent::PointerGone],
+        egui::Event::WindowFocused(false) => vec![InputEvent::FocusLost],
         egui::Event::Text(t) => t.chars().map(InputEvent::Text).collect(),
         egui::Event::PointerMoved(p) => vec![InputEvent::PointerMoved(to_vec(*p))],
         egui::Event::PointerButton {
@@ -434,7 +511,11 @@ fn route_input(ctx: &egui::Context, editor: &mut Editor, state: &mut UiState) ->
                 pointer_in_viewport: state.viewport_hovered,
                 modal: editor.modal_op(),
             };
-            if let Some(action) = state.router.route(&ie, &rctx)
+            let action = state.router.route(&ie, &rctx);
+            if action.is_some() {
+                end_gesture(editor, &mut state.gesture);
+            }
+            if let Some(action) = action
                 && let Some(r) = editor.apply_action(action, state.last_cursor)
             {
                 request = Some(r);
@@ -575,7 +656,7 @@ fn draw_bones(painter: &egui::Painter, editor: &Editor) {
                 painter.text(
                     p2(hs) + egui::vec2(6.0, -6.0),
                     egui::Align2::LEFT_BOTTOM,
-                    &sk.bones[&id].name,
+                    sk.bones.get(&id).map_or("?", |b| b.name.as_str()),
                     egui::FontId::proportional(11.0),
                     Color32::WHITE,
                 );
@@ -597,17 +678,18 @@ fn draw_modal_guides(painter: &egui::Painter, editor: &Editor) {
 
 // ---------------------------------------------------------------- outliner
 
-fn outliner_ui(ui: &mut Ui, editor: &mut Editor) {
+fn outliner_ui(ui: &mut Ui, editor: &mut Editor, gesture: &mut Gesture<egui::Id>) {
     let Some(sk) = editor.skeleton().cloned() else {
         return;
     };
     let shift = ui.input(|i| i.modifiers.shift);
     let idle = editor.modal.is_none();
     let mut clicked: Option<BoneId> = None;
+    let tree = bone_tree(&sk);
     egui::CollapsingHeader::new("Bones")
         .default_open(true)
         .show(ui, |ui| {
-            bone_node(ui, &sk, sk.root_bone, editor, &mut clicked);
+            bone_node(ui, &sk, &tree, sk.root_bone, editor, &mut clicked);
         });
     egui::CollapsingHeader::new("Layers")
         .default_open(true)
@@ -622,9 +704,11 @@ fn outliner_ui(ui: &mut Ui, editor: &mut Editor) {
         .add_enabled(idle, egui::Button::new("+ Add Bone"))
         .clicked()
     {
+        end_gesture(editor, gesture);
         editor.add_bone();
     }
     if let Some(b) = clicked {
+        end_gesture(editor, gesture);
         if shift {
             editor.selection.toggle(b);
         } else {
@@ -633,9 +717,30 @@ fn outliner_ui(ui: &mut Ui, editor: &mut Editor) {
     }
 }
 
+/// Children of every bone reachable from the root, each bone listed once.
+/// Damaged data (a parent cycle through the root) cannot make the outliner
+/// recurse forever: a bone that was already reached is not listed again.
+pub fn bone_tree(sk: &Skeleton) -> BTreeMap<BoneId, Vec<BoneId>> {
+    let mut tree = BTreeMap::new();
+    let mut seen = BTreeSet::from([sk.root_bone]);
+    let mut stack = vec![sk.root_bone];
+    while let Some(id) = stack.pop() {
+        let mut kids = Vec::new();
+        for c in sk.children(id) {
+            if seen.insert(c) {
+                kids.push(c);
+                stack.push(c);
+            }
+        }
+        tree.insert(id, kids);
+    }
+    tree
+}
+
 fn bone_node(
     ui: &mut Ui,
     sk: &Skeleton,
+    tree: &BTreeMap<BoneId, Vec<BoneId>>,
     id: BoneId,
     editor: &Editor,
     clicked: &mut Option<BoneId>,
@@ -644,7 +749,7 @@ fn bone_node(
         return;
     };
     let selected = editor.selection.contains(id);
-    let children = sk.children(id);
+    let children = tree.get(&id).cloned().unwrap_or_default();
     if children.is_empty() {
         if ui.selectable_label(selected, &bone.name).clicked() {
             *clicked = Some(id);
@@ -663,7 +768,7 @@ fn bone_node(
             })
             .body(|ui| {
                 for c in children {
-                    bone_node(ui, sk, c, editor, clicked);
+                    bone_node(ui, sk, tree, c, editor, clicked);
                 }
             });
     }
@@ -708,24 +813,30 @@ fn layer_nodes(
 // ---------------------------------------------------------------- properties
 
 /// Drags and text edits of a Properties field are wrapped in one transaction,
-/// so a whole gesture is a single undo step.
-fn gesture(editing: &mut bool, editor: &mut Editor, resp: &egui::Response) {
-    if (resp.drag_started() || resp.gained_focus()) && !*editing {
-        editor.begin_edit("Edit bone");
-        *editing = true;
+/// so a whole gesture is a single undo step. The widget that started it owns
+/// it (see [`Gesture`]); other fields and menu commands cannot join.
+fn gesture(editing: &mut Gesture<egui::Id>, editor: &mut Editor, resp: &egui::Response) {
+    if resp.drag_started() || resp.gained_focus() {
+        match editing.start(resp.id) {
+            Step::Begin => editor.begin_edit("Edit bone"),
+            Step::Switch => {
+                editor.end_edit();
+                editor.begin_edit("Edit bone");
+            }
+            Step::Keep => {}
+        }
     }
     // Callers apply `changed()` after this returns; the transaction stays open
     // until the gesture ends, which is handled by `finish_gesture`.
 }
 
-fn finish_gesture(editing: &mut bool, editor: &mut Editor, resp: &egui::Response) {
-    if *editing && (resp.drag_stopped() || resp.lost_focus()) {
+fn finish_gesture(editing: &mut Gesture<egui::Id>, editor: &mut Editor, resp: &egui::Response) {
+    if (resp.drag_stopped() || resp.lost_focus()) && editing.stop(resp.id) {
         editor.end_edit();
-        *editing = false;
     }
 }
 
-fn properties_ui(ui: &mut Ui, editor: &mut Editor, editing: &mut bool) {
+fn properties_ui(ui: &mut Ui, editor: &mut Editor, editing: &mut Gesture<egui::Id>) {
     let Some(sk) = editor.skeleton().cloned() else {
         return;
     };
@@ -741,7 +852,9 @@ fn properties_ui(ui: &mut Ui, editor: &mut Editor, editing: &mut bool) {
     let Some((_, rest)) = editor.active_rest() else {
         return;
     };
-    let bone = sk.bones[&active].clone();
+    let Some(bone) = sk.bones.get(&active).cloned() else {
+        return;
+    };
     let enabled = editor.modal.is_none();
     ui.add_enabled_ui(enabled, |ui| {
         egui::CollapsingHeader::new("Bone")
@@ -852,5 +965,27 @@ fn inherit_name(m: InheritMode) -> &'static str {
         InheritMode::NoRotationOrReflection => "No rotation or reflection",
         InheritMode::NoScale => "No scale",
         InheritMode::NoScaleOrReflection => "No scale or reflection",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bone_tree_terminates_on_parent_cycle() {
+        let (doc, _) = crate::demo::demo_document();
+        let mut sk = doc.skeletons.values().next().unwrap().clone();
+        let root = sk.root_bone;
+        let n = sk.bones.len();
+        let tree = bone_tree(&sk);
+        assert_eq!(tree.len(), n);
+        // Make the root a child of one of its own descendants.
+        let leaf = *tree[&root].first().unwrap();
+        sk.bones.get_mut(&root).unwrap().parent = Some(leaf);
+        let tree = bone_tree(&sk);
+        let listed: usize = tree.values().map(Vec::len).sum();
+        assert!(listed < n, "each bone appears once, root never as a child");
+        assert!(tree.keys().all(|k| sk.bones.contains_key(k)));
     }
 }

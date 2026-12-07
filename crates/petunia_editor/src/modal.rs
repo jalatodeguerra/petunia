@@ -11,9 +11,10 @@
 //! * Pivot is the median of the targets' world origins.
 //! * Grab: world-space cursor delta. Rotate: angle swept around the pivot.
 //!   Scale: distance ratio to the pivot, applied to the bones' local scale.
-//! * Axis keys cycle: first press locks the global axis, second press locks the
+//! * Axis keys (Grab and Scale only) cycle: first press locks the global axis, second press locks the
 //!   bone's local axis, third press clears the lock. Pressing the other axis
-//!   key switches to it (global). Rotate ignores axes (2D).
+//!   key switches to it (global). Rotate ignores axes (2D). A global scale
+//!   lock stretches along the world axis; a local one along the bone's axis.
 //! * Typed numbers replace the mouse value on the active axis (X when no lock,
 //!   for Grab). Rotate takes degrees, Scale a factor. `-` toggles the sign,
 //!   Backspace deletes.
@@ -200,8 +201,13 @@ impl ModalSession {
             let (Some(orig), Some(world)) = (rest_2d(sk, b), world_pose(sk, b)) else {
                 continue;
             };
+            // A bone whose parent has no world pose (damaged data) is skipped,
+            // not allowed to fail the whole selection.
             let parent = match bone.parent {
-                Some(p) => Some(world_pose(sk, p)?),
+                Some(p) => match world_pose(sk, p) {
+                    Some(w) => Some(w),
+                    None => continue,
+                },
                 None => None,
             };
             targets.push(Target {
@@ -234,6 +240,8 @@ impl ModalSession {
                 self.numeric.push(c);
             }
             ModalEvent::Backspace => self.numeric.backspace(),
+            // 2D rotation has no axis; ignore the keys (and show no lock).
+            ModalEvent::Axis(_) if self.op == Op::Rotate => {}
             ModalEvent::Axis(a) => {
                 self.lock = match self.lock {
                     Some(l) if l.axis == a => match l.space {
@@ -365,10 +373,57 @@ impl ModalSession {
         })
     }
 
+    /// World-space matrix that scales along the locked axis (global axis, or
+    /// the bone's own axis for a local lock) and is the identity otherwise.
+    fn lock_matrix(&self, t: &Target) -> Mat2 {
+        let f = self.scale_factors();
+        let (dir, k) = match self.lock {
+            None => return Mat2::from_diagonal(f),
+            Some(AxisLock {
+                axis,
+                space: AxisSpace::Global,
+            }) => (if axis == Axis::X { Vec2::X } else { Vec2::Y }, f),
+            Some(AxisLock {
+                axis,
+                space: AxisSpace::Local,
+            }) => (t.local_axis(axis), f),
+        };
+        let k = if self.lock.is_some_and(|l| l.axis == Axis::X) {
+            k.x
+        } else {
+            k.y
+        };
+        Mat2::IDENTITY + Mat2::from_cols(dir * dir.x, dir * dir.y) * (k - 1.0)
+    }
+
     fn apply_scale(&self, t: &Target) -> Option<Transform2D> {
         let f = self.scale_factors();
+        let m = self.lock_matrix(t);
         let origin = t.origin();
-        let new_origin = self.pivot + (origin - self.pivot) * f;
+        let new_origin = self.pivot + m * (origin - self.pivot);
+        let global = matches!(
+            self.lock,
+            Some(AxisLock {
+                space: AxisSpace::Global,
+                ..
+            })
+        );
+        if global {
+            // Stretch the bone's world linear part along the world axis, then
+            // decompose back into the local transform.
+            let lin = petunia_core::math::linear_2d(&t.world);
+            let desired = petunia_core::math::affine_from_2d(m * lin, new_origin);
+            let l = t.to_local(&desired)?;
+            return Some(Transform2D {
+                x: if new_origin != origin { l.x } else { t.orig.x },
+                y: if new_origin != origin { l.y } else { t.orig.y },
+                rotation: t.orig.rotation + wrap_angle(l.rotation - t.orig.rotation),
+                scale_x: l.scale_x,
+                scale_y: l.scale_y,
+                shear_x: l.shear_x,
+                shear_y: l.shear_y,
+            });
+        }
         let mut out = Transform2D {
             scale_x: t.orig.scale_x * f.x,
             scale_y: t.orig.scale_y * f.y,
@@ -460,5 +515,60 @@ mod tests {
         m.handle(ModalEvent::Axis(Axis::Y));
         m.handle(ModalEvent::Axis(Axis::Y));
         assert_eq!(m.lock, None);
+    }
+
+    fn rotated_root_session(op: Op, rot: f32) -> (Skeleton, ModalSession) {
+        let (doc, _) = crate::demo::demo_document();
+        let mut sk = doc.skeletons.values().next().unwrap().clone();
+        let root = sk.root_bone;
+        let mut t = rest_2d(&sk, root).unwrap();
+        t.rotation = rot;
+        sk.bones.get_mut(&root).unwrap().rest = petunia_core::skeleton::LocalTransform::D2(t);
+        let sel: BTreeSet<_> = [root].into();
+        let m = ModalSession::begin(&sk, &sel, op, Vec2::ZERO).unwrap();
+        (sk, m)
+    }
+
+    #[test]
+    fn global_scale_lock_stretches_along_world_axis() {
+        let (sk, mut m) = rotated_root_session(Op::Scale, std::f32::consts::FRAC_PI_2);
+        let root = sk.root_bone;
+        let t0 = rest_2d(&sk, root).unwrap();
+        m.handle(ModalEvent::Axis(Axis::X));
+        m.handle(ModalEvent::Char('2'));
+        let (_, t) = m.results()[0];
+        // The root's local Y axis points along world -X, so world-X stretch is local Y.
+        assert!((t.scale_y - 2.0 * t0.scale_y).abs() < 1e-4, "{t:?}");
+        assert!((t.scale_x - t0.scale_x).abs() < 1e-4, "{t:?}");
+        assert!((t.rotation - t0.rotation).abs() < 1e-4, "{t:?}");
+        // Local lock stretches the bone's own X instead.
+        m.handle(ModalEvent::Axis(Axis::X));
+        let (_, t) = m.results()[0];
+        assert!((t.scale_x - 2.0 * t0.scale_x).abs() < 1e-4, "{t:?}");
+        assert!((t.scale_y - t0.scale_y).abs() < 1e-4, "{t:?}");
+    }
+
+    #[test]
+    fn rotate_ignores_axis_keys() {
+        let (_, mut m) = rotated_root_session(Op::Rotate, 0.0);
+        m.handle(ModalEvent::Axis(Axis::X));
+        assert_eq!(m.lock, None);
+        assert!(!m.status().contains("global"));
+    }
+
+    #[test]
+    fn bone_with_unposeable_parent_is_skipped() {
+        let (doc, _) = crate::demo::demo_document();
+        let mut sk = doc.skeletons.values().next().unwrap().clone();
+        let ids: Vec<BoneId> = sk.bones.keys().copied().collect();
+        let broken = ids.iter().copied().find(|b| *b != sk.root_bone).unwrap();
+        let missing: BoneId = petunia_core::id::IdGen::from_entropy().mint();
+        sk.bones.get_mut(&broken).unwrap().parent = Some(missing);
+        let sel: BTreeSet<_> = [broken, sk.root_bone].into();
+        let m = ModalSession::begin(&sk, &sel, Op::Grab, Vec2::ZERO).unwrap();
+        assert_eq!(m.targets.len(), 1);
+        assert_eq!(m.targets[0].bone, sk.root_bone);
+        let only: BTreeSet<_> = [broken].into();
+        assert!(ModalSession::begin(&sk, &only, Op::Grab, Vec2::ZERO).is_none());
     }
 }

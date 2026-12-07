@@ -13,7 +13,7 @@ use petunia_core::math::{InheritMode, Transform2D};
 use petunia_core::skeleton::{Bone, LocalTransform, Skeleton};
 use petunia_format::{load_project, save_project};
 
-use crate::camera::Camera2D;
+use crate::camera::{Camera2D, take_notches};
 use crate::demo::demo_document;
 use crate::input::Action;
 use crate::modal::{ModalEvent, ModalSession, Op};
@@ -58,6 +58,11 @@ pub struct Editor {
     pub ids: IdGen,
     /// Last message for the status bar (save errors, load notes).
     pub message: String,
+    /// Why saving to the opened path is refused (the loader flagged the
+    /// project read-only). Saving to a different folder is still allowed.
+    pub read_only: Option<String>,
+    /// Wheel notches not yet applied to the pixel-mode zoom.
+    wheel_accum: f32,
 }
 
 impl Editor {
@@ -82,7 +87,11 @@ impl Editor {
             modal: None,
             ids: IdGen::from_entropy(),
             message: String::new(),
+            read_only: None,
+            wheel_accum: 0.0,
         };
+        // Nothing drains the crash-recovery journal yet; do not queue events forever.
+        ed.history.set_journal_events(false);
         let root = ed.skeleton().map(|s| s.root_bone);
         if let Some(r) = root {
             ed.selection.set_only(r);
@@ -95,7 +104,8 @@ impl Editor {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let loaded = load_project(dir).map_err(|e| e.to_string())?;
         let mut notes = Vec::new();
-        if let Some(r) = &loaded.report.read_only {
+        let read_only = loaded.report.read_only.clone();
+        if let Some(r) = &read_only {
             notes.push(format!("read-only: {r}"));
         }
         if !loaded.report.issues.is_empty() {
@@ -114,6 +124,7 @@ impl Editor {
             None => (doc, IdGen::from_entropy().mint::<SkeletonId>(), true),
         };
         let mut ed = Self::from_document(doc, skeleton, Some(dir.to_path_buf()));
+        ed.read_only = read_only;
         if fresh {
             // A project without a skeleton gets an empty one as an undoable step.
             let mut ids = IdGen::from_entropy();
@@ -174,13 +185,61 @@ impl Editor {
         Ok(true)
     }
 
+    fn same_dir(a: &Path, b: &Path) -> bool {
+        match (a.canonicalize(), b.canonicalize()) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => a == b,
+        }
+    }
+
+    /// Whether saving to `dir` would write over another project's folder:
+    /// `dir` is not the current path and is not empty. Returns the reason.
+    pub fn save_conflict(&self, dir: &Path) -> Option<String> {
+        if self.path.as_deref().is_some_and(|p| Self::same_dir(p, dir)) {
+            return None;
+        }
+        let has_project = dir.join("project.ron").exists();
+        let non_empty = std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
+        if has_project {
+            Some(format!(
+                "{} already contains a Petunia project; saving here would delete its skeletons and clips that are not in this one",
+                dir.display()
+            ))
+        } else if non_empty {
+            Some(format!("{} is not empty", dir.display()))
+        } else {
+            None
+        }
+    }
+
+    /// Save to `dir`. Refuses when the project was opened read-only (and
+    /// `dir` is the opened folder) or when `dir` holds other files; use
+    /// [`Self::save_to_overwriting`] after the user confirmed the latter.
     pub fn save_to(&mut self, dir: &Path) -> Result<(), String> {
+        if let Some(why) = self.save_conflict(dir) {
+            return Err(format!(
+                "{why}. Choose an empty folder or confirm overwriting"
+            ));
+        }
+        self.save_to_overwriting(dir)
+    }
+
+    /// Like [`Self::save_to`] but without the folder-contents check.
+    pub fn save_to_overwriting(&mut self, dir: &Path) -> Result<(), String> {
         if self.history.in_transaction() {
             return Err("Finish the running operation before saving".into());
+        }
+        let is_current = self.path.as_deref().is_some_and(|p| Self::same_dir(p, dir));
+        if is_current && let Some(why) = &self.read_only {
+            return Err(format!(
+                "this project was opened read-only ({why}); use Save As to write a copy elsewhere"
+            ));
         }
         save_project(&self.doc, dir).map_err(|e| e.to_string())?;
         self.history.mark_saved();
         self.path = Some(dir.to_path_buf());
+        // A copy written to a new folder is a normal project.
+        self.read_only = None;
         self.message = format!("Saved {}", dir.display());
         Ok(())
     }
@@ -282,7 +341,10 @@ impl Editor {
             .active
             .filter(|b| sk.bones.contains_key(b))
             .unwrap_or(sk.root_bone);
-        let parent_len = sk.bones[&parent].length;
+        let Some(parent_len) = sk.bones.get(&parent).map(|b| b.length) else {
+            self.message = "Add bone failed: the skeleton has no root bone".into();
+            return None;
+        };
         let mut n = sk.bones.len();
         let name = loop {
             let cand = format!("bone{n}");
@@ -393,6 +455,15 @@ impl Editor {
         let Some(m) = &mut self.modal else { return };
         m.handle(ev);
         let results = m.results();
+        // Absolute results are recomputed from the start state on every event, so
+        // replace the previous ones instead of stacking (coalescing only merges
+        // consecutive ops on the same bone, which would grow with bones x moves).
+        let label = m.op.name();
+        if let Err(e) = self.history.cancel_transaction(&mut self.doc) {
+            self.message = format!("Transform failed: {e}");
+            return;
+        }
+        self.history.begin_transaction(label);
         for (bone, t) in results {
             let cmd = Command::SetBoneRest {
                 skeleton: self.skeleton,
@@ -457,8 +528,13 @@ impl Editor {
             Action::Pan(d) => self.camera.pan_by_screen(d),
             Action::Zoom { amount, pos } => {
                 if self.doc.settings.pixel_mode {
-                    self.camera.zoom_step_pixel(amount, pos, self.view.center);
+                    let notches = take_notches(&mut self.wheel_accum, amount);
+                    let dir = notches.signum() as f32;
+                    for _ in 0..notches.unsigned_abs().min(20) {
+                        self.camera.zoom_step_pixel(dir, pos, self.view.center);
+                    }
                 } else {
+                    self.wheel_accum = 0.0;
                     self.camera.zoom_at(amount, pos, self.view.center);
                 }
             }
@@ -630,6 +706,8 @@ mod tests {
         e.selection.set_only(head);
         let t0 = rest(&e, head);
         e.start_modal(Op::Scale, Vec2::new(10.0, 10.0));
+        // Second press = the bone's own X axis (the global lock is tested in `modal`).
+        e.modal_event(ModalEvent::Axis(Axis::X));
         e.modal_event(ModalEvent::Axis(Axis::X));
         e.modal_event(ModalEvent::Char('2'));
         e.confirm_modal();
@@ -902,5 +980,106 @@ mod tests {
         assert_eq!(e.camera.scale, 3.0);
         assert!(e.undo(), "pixel mode toggle is a command");
         assert!(!e.doc.settings.pixel_mode);
+    }
+
+    fn saved_project_dir() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("proj");
+        let mut e = editor();
+        e.save_to(&dir).unwrap();
+        (tmp, dir)
+    }
+
+    #[test]
+    fn read_only_project_refuses_save_to_its_own_path() {
+        let (_tmp, dir) = saved_project_dir();
+        let mut e = Editor::open(&dir).unwrap();
+        e.read_only = Some("newer schema".into());
+        let before = std::fs::read(dir.join("project.ron")).unwrap();
+        let err = e.save().unwrap_err();
+        assert!(
+            err.contains("read-only") && err.contains("newer schema"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(dir.join("project.ron")).unwrap(), before);
+        // Save As to an empty folder works and clears the flag.
+        let other = dir.parent().unwrap().join("copy");
+        e.save_to(&other).unwrap();
+        assert!(e.read_only.is_none());
+        assert!(e.save().unwrap());
+    }
+
+    #[test]
+    fn save_as_into_existing_project_needs_confirmation() {
+        let (tmp, dir) = saved_project_dir();
+        let mut e = editor();
+        let err = e.save_to(&dir).unwrap_err();
+        assert!(err.contains("already contains a Petunia project"), "{err}");
+        assert!(e.path.is_none() && e.is_dirty() == e.history.is_dirty());
+        assert!(e.save_conflict(&dir).is_some());
+        // A non-empty folder without a project also asks.
+        let junk = tmp.path().join("junk");
+        std::fs::create_dir(&junk).unwrap();
+        std::fs::write(junk.join("a.txt"), "x").unwrap();
+        assert!(e.save_to(&junk).is_err());
+        // Confirmed overwrite goes through.
+        e.save_to_overwriting(&dir).unwrap();
+        assert_eq!(e.path.as_deref(), Some(dir.as_path()));
+        // The current path itself never conflicts.
+        assert!(e.save_conflict(&dir).is_none());
+        assert!(e.save().unwrap());
+    }
+
+    #[test]
+    fn add_bone_without_root_does_not_panic() {
+        let mut e = editor();
+        let root = e.skeleton().unwrap().root_bone;
+        let sk = e.doc.skeletons.get_mut(&e.skeleton).unwrap();
+        sk.bones.remove(&root);
+        e.selection.clear();
+        assert!(e.add_bone().is_none());
+        assert!(e.message.contains("no root"));
+    }
+
+    #[test]
+    fn multi_bone_modal_has_bounded_ops_and_one_undo_step() {
+        let mut e = editor();
+        let ids: Vec<BoneId> = ["head", "arm_l", "arm_r"]
+            .iter()
+            .map(|n| bone_named(&e, n))
+            .collect();
+        e.selection.select_all(ids);
+        let before = e.doc.clone();
+        assert!(e.start_modal(Op::Rotate, Vec2::new(100.0, 0.0)));
+        let n_targets = e.modal.as_ref().unwrap().targets.len();
+        assert_eq!(n_targets, 3);
+        for i in 0..100 {
+            e.modal_cursor(Vec2::new(100.0 - i as f32, i as f32));
+        }
+        assert_ne!(e.doc, before);
+        e.confirm_modal();
+        // The undo entry holds forward + inverse ops: bounded by the target count,
+        // not by targets x moves.
+        let ops = format!("{:?}", e.history).matches("SetBoneRest").count();
+        assert!(ops <= 2 * n_targets, "{ops} ops recorded");
+        assert!(e.undo());
+        assert_eq!(e.doc, before);
+        assert!(!e.undo());
+        // Esc after many moves restores exactly.
+        e.start_modal(Op::Grab, Vec2::ZERO);
+        for i in 0..100 {
+            e.modal_cursor(Vec2::new(i as f32, 2.0 * i as f32));
+        }
+        e.cancel_modal();
+        assert_eq!(e.doc, before);
+        assert!(!e.undo());
+    }
+
+    #[test]
+    fn journal_events_are_not_queued() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        e.set_rest(head, Transform2D::from_xy(1.0, 2.0));
+        assert!(e.history.take_journal_events().is_empty());
     }
 }

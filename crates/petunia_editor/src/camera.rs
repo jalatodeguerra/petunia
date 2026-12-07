@@ -85,6 +85,18 @@ impl Camera2D {
     }
 }
 
+/// Add `amount` wheel notches to `acc` and return the whole notches to apply
+/// (trackpads send many small deltas; one zoom level per full notch).
+pub fn take_notches(acc: &mut f32, amount: f32) -> i32 {
+    if !amount.is_finite() {
+        return 0;
+    }
+    *acc += amount;
+    let whole = acc.trunc();
+    *acc -= whole;
+    whole as i32
+}
+
 /// Grid spacing in world units: the smallest 1/2/5 x 10^n step that is at
 /// least `min_px` pixels wide on screen.
 pub fn grid_step(scale: f32, min_px: f32) -> f32 {
@@ -159,6 +171,16 @@ mod tests {
         cam.pan_by_screen(Vec2::new(30.0, -10.0));
         let s1 = cam.world_to_screen(w, C);
         assert!((s1 - s0 - Vec2::new(30.0, -10.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn wheel_notches_accumulate() {
+        let mut acc = 0.0;
+        assert_eq!(take_notches(&mut acc, 0.4), 0);
+        assert_eq!(take_notches(&mut acc, 0.4), 0);
+        assert_eq!(take_notches(&mut acc, 0.4), 1);
+        assert_eq!(take_notches(&mut acc, -2.5), -2);
+        assert_eq!(take_notches(&mut acc, f32::NAN), 0);
     }
 
     #[test]

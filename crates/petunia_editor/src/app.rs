@@ -1,7 +1,7 @@
 //! Bevy glue: window, egui plugin and the one UI system.
 
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{PrimaryWindow, WindowCloseRequested};
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 
 use crate::editor::Editor;
@@ -18,6 +18,8 @@ pub fn run() {
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.12, 0.12, 0.13)))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
+            // Closing goes through the unsaved-changes dialog (see `ui_system`).
+            close_when_requested: false,
             primary_window: Some(Window {
                 title: "Petunia".into(),
                 resolution: (1400, 860).into(),
@@ -38,10 +40,21 @@ pub fn run() {
         .run();
 }
 
-fn ui_system(mut contexts: EguiContexts, mut app: NonSendMut<EditorApp>) -> Result {
+fn ui_system(
+    mut contexts: EguiContexts,
+    mut app: NonSendMut<EditorApp>,
+    mut close: MessageReader<WindowCloseRequested>,
+    mut exit: MessageWriter<AppExit>,
+) -> Result {
     let ctx = contexts.ctx_mut()?;
     let app = &mut *app;
+    if close.read().count() > 0 {
+        ui::request_close(&mut app.editor, &mut app.ui);
+    }
     ui::draw(ctx, &mut app.editor, &mut app.ui);
+    if app.ui.quit {
+        exit.write(AppExit::Success);
+    }
     Ok(())
 }
 

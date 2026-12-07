@@ -11,6 +11,7 @@ pub mod app;
 pub mod camera;
 pub mod demo;
 pub mod editor;
+pub mod gesture;
 pub mod input;
 pub mod modal;
 pub mod picking;
