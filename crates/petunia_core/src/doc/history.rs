@@ -316,6 +316,11 @@ impl CommandHistory {
         self.tx.as_ref().is_some_and(|t| !t.ops.is_empty()) || self.saved != Some(self.undo.len())
     }
 
+    /// Forget the save point: the document differs from the files on disk (after recovery).
+    pub fn mark_unsaved(&mut self) {
+        self.saved = None;
+    }
+
     /// Remember the current position as the saved state.
     pub fn mark_saved(&mut self) {
         // Uncommitted drag ops are part of the saved bytes but not of any stack position.

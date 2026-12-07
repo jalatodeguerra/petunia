@@ -136,6 +136,11 @@ pub(crate) fn discard_journal_files(dir: &Path) -> Result<(), FormatError> {
     }
 }
 
+/// Delete the journal and its blobs (the user chose to discard unsaved changes).
+pub fn discard_journal(project_dir: &Path) -> Result<(), FormatError> {
+    discard_journal_files(project_dir)
+}
+
 /// Visit every `TileData` carried by a command, in a fixed order.
 fn visit_tiles(cmd: &mut Command, mut f: &mut dyn FnMut(&mut TileData) -> bool) -> bool {
     match cmd {

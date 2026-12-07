@@ -155,7 +155,7 @@ export function buildLayout(root: HTMLElement): Areas {
   const bottomHead = el("div", "bottom-head");
   const bottomBody = el("div", "bottom-body");
   bottom.append(bottomHead, bottomBody);
-  bottom.style.height = px(saved.bottomH, 236);
+  bottom.style.height = px(saved.bottomH, 300);
   const splitH = el("div", "splitter h");
 
   splitter(splitV, rcol, "x", -1, 220, () => main.clientWidth - 360, (w) => save({ rcolW: w }));

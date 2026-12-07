@@ -28,7 +28,7 @@ use petunia_core::math::{
 };
 use petunia_core::skeleton::Skeleton;
 
-use crate::pose::{SKELETON_SCALE, rest_2d, world_pose};
+use crate::pose::{SKELETON_SCALE, rest_2d, world_pose_scaled};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -121,6 +121,8 @@ pub struct Target {
     pub parent: Option<WorldBonePose>,
     pub mode: InheritMode,
     pub world: Affine3A,
+    /// Instance-level flip the poses were computed under.
+    pub skeleton_scale: Vec2,
 }
 
 impl Target {
@@ -131,8 +133,8 @@ impl Target {
     /// Local transform for a desired world affine.
     fn to_local(&self, desired: &Affine3A) -> Option<Transform2D> {
         match &self.parent {
-            Some(p) => world_to_local(p, desired, self.mode, SKELETON_SCALE),
-            None => world_to_local_root(desired, SKELETON_SCALE),
+            Some(p) => world_to_local(p, desired, self.mode, self.skeleton_scale),
+            None => world_to_local_root(desired, self.skeleton_scale),
         }
     }
 
@@ -175,6 +177,29 @@ pub struct ModalSession {
 impl ModalSession {
     /// Start an operator on `selected` bones of `sk`. `None` if nothing can be transformed.
     pub fn begin(sk: &Skeleton, selected: &BTreeSet<BoneId>, op: Op, cursor: Vec2) -> Option<Self> {
+        Self::begin_with(
+            sk,
+            selected,
+            op,
+            cursor,
+            SKELETON_SCALE,
+            &|b| rest_2d(sk, b),
+            &|b| world_pose_scaled(sk, b, SKELETON_SCALE),
+        )
+    }
+
+    /// Like [`Self::begin`] with the pose supplied by the caller: `local` is a bone's
+    /// current local transform and `world` its current world pose (rest pose in Setup
+    /// mode, the evaluated pose in Animate mode), both under `skeleton_scale`.
+    pub fn begin_with(
+        sk: &Skeleton,
+        selected: &BTreeSet<BoneId>,
+        op: Op,
+        cursor: Vec2,
+        skeleton_scale: Vec2,
+        local: &dyn Fn(BoneId) -> Option<Transform2D>,
+        world: &dyn Fn(BoneId) -> Option<WorldBonePose>,
+    ) -> Option<Self> {
         let mut targets = Vec::new();
         for &b in selected {
             let Some(bone) = sk.bones.get(&b) else {
@@ -198,13 +223,13 @@ impl ModalSession {
             if covered {
                 continue;
             }
-            let (Some(orig), Some(world)) = (rest_2d(sk, b), world_pose(sk, b)) else {
+            let (Some(orig), Some(world_b)) = (local(b), world(b)) else {
                 continue;
             };
             // A bone whose parent has no world pose (damaged data) is skipped,
             // not allowed to fail the whole selection.
             let parent = match bone.parent {
-                Some(p) => match world_pose(sk, p) {
+                Some(p) => match world(p) {
                     Some(w) => Some(w),
                     None => continue,
                 },
@@ -215,7 +240,8 @@ impl ModalSession {
                 orig,
                 parent,
                 mode: bone.inherit_mode,
-                world: world.affine,
+                world: world_b.affine,
+                skeleton_scale,
             });
         }
         if targets.is_empty() {
@@ -361,7 +387,7 @@ impl ModalSession {
         let old_l = t.to_local(&t.world)?;
         let mut delta = wrap_angle(new_l.rotation - old_l.rotation);
         // Keep multi-turn typed values (720 degrees) when the local sweep matches.
-        if (wrap_angle(ang) - delta).abs() < 1e-3 {
+        if wrap_angle(ang - delta).abs() < 1e-3 {
             delta = ang;
         }
         let moved = new_origin != origin;

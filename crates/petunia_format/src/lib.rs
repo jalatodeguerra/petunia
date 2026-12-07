@@ -17,12 +17,14 @@ pub mod view_state;
 
 pub use error::{FormatError, RecoveryError};
 pub use journal::{
-    Journal, JournalHeader, JournalRead, JournalRecord, RecordKind, Recovered, read_journal,
-    recover, recover_with,
+    Journal, JournalHeader, JournalRead, JournalRecord, RecordKind, Recovered, discard_journal,
+    read_journal, recover, recover_with,
 };
 pub use project::{
     LoadIssue, LoadIssueKind, LoadOptions, LoadReport, LoadedProject, SaveReport,
     discard_duplicate_file, hash_project_files, load_project, load_project_raw, load_project_with,
     normalize_asset_path, save_project, slugify,
 };
-pub use view_state::{Selection, ViewState, load_view_state, save_view_state};
+pub use view_state::{
+    ExportSettings, Selection, SourceLink, ViewState, load_view_state, save_view_state,
+};

@@ -74,7 +74,7 @@ export function viewportLabel(mode: Mode, pixelMode: boolean): string {
 
 export const STATUS_HINT: Record<Mode, string> = {
   setup: "G move · R rotate · S scale · A select all · Home frame",
-  animate: "G move · R rotate · S scale · A select all · Home frame",
+  animate: "G R S pose · I key · Alt+I delete key · Space play · \u2190 \u2192 step · Shift+I add IK",
   weights: "Weight painting arrives in P2",
   paint: "Pixel tools arrive in P2",
 };
