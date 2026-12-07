@@ -10,7 +10,7 @@
 //!
 //! `base_hash` fingerprints the saved project files the journal builds on
 //! (see [`crate::project::hash_project_files`]). Tile pixels never go into
-//! the log: each `TileData` in a `SetTiles` / `SetImage` payload is stored
+//! the log: each `TileData` in a `SetTiles` / `SetImage` / `RestoreTiles` / `RestoreImage` payload is stored
 //! once under `.petunia/blobs/<fnv64 hex>`, the command carries an empty
 //! placeholder, and `blobs` lists the hashes in traversal order.
 //!
@@ -141,10 +141,13 @@ pub(crate) fn discard_journal_files(dir: &Path) -> Result<(), FormatError> {
 fn visit_tiles(cmd: &mut Command, mut f: &mut dyn FnMut(&mut TileData) -> bool) -> bool {
     match cmd {
         Command::Transaction { ops, .. } => ops.iter_mut().all(|op| visit_tiles(op, f)),
-        Command::SetTiles { tiles, .. } => {
+        Command::SetTiles { tiles, .. } | Command::RestoreTiles { tiles, .. } => {
             tiles.iter_mut().filter_map(|(_, d)| d.as_mut()).all(&mut f)
         }
         Command::SetImage {
+            payload: Some(img), ..
+        }
+        | Command::RestoreImage {
             payload: Some(img), ..
         } => img.tiles.values_mut().all(f),
         _ => true,
