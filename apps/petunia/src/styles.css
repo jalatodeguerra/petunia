@@ -306,3 +306,13 @@ button:focus-visible, input:focus-visible { outline: 2px solid #8cc4ff; outline-
 .btn:disabled { color: #666; }
 
 .pal-input:focus-visible, .pname-in:focus-visible, .ol-search-in:focus-visible, .finput:focus-visible { outline: none; }
+
+/* Collapsible right-column panes (Outliner / Properties). */
+.rhead { flex: none; height: 22px; display: flex; align-items: center; gap: 4px; padding: 0 6px; border: 0; border-bottom: 1px solid #1a1a1a;
+  background: var(--header, #232323); color: var(--dim, #8a8a8a); font: inherit; font-size: 11px; font-weight: 600; letter-spacing: .02em; text-align: left; cursor: pointer; }
+.rhead:hover { color: var(--text, #d0d0d0); }
+.rhead .arrow { display: inline-flex; transition: transform .12s; }
+.rhead .arrow.open { transform: rotate(90deg); }
+.pane.collapsed { flex: none !important; height: auto !important; }
+.pane.collapsed > .pane-fill { display: none; }
+.outliner-pane.fill { flex: 1; height: auto !important; }
