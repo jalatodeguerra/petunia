@@ -2,3 +2,5 @@
 *.ron text eol=lf
 *.json text eol=lf
 *.rs text eol=lf
+# Fixtures are compared byte-for-byte: never convert line endings.
+crates/*/tests/fixtures/** -text

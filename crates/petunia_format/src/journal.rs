@@ -122,12 +122,11 @@ fn blob_dir(dir: &Path) -> PathBuf {
 
 /// Remove the journal and its blobs (what saving does).
 pub(crate) fn discard_journal_files(dir: &Path) -> Result<(), FormatError> {
-    for p in [journal_path(dir)] {
-        match fs::remove_file(&p) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(FormatError::io(&p, e)),
-        }
+    let p = journal_path(dir);
+    match fs::remove_file(&p) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(FormatError::io(&p, e)),
     }
     let b = blob_dir(dir);
     match fs::remove_dir_all(&b) {
