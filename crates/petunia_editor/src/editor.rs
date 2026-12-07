@@ -1,0 +1,906 @@
+//! Editor state and operations, independent of Bevy and egui.
+//!
+//! [`Editor`] owns the `Document` and its `CommandHistory`. Every mutation of
+//! the document goes through the history (execute / transactions / undo /
+//! redo); the UI and the viewport only call methods here.
+
+use std::path::{Path, PathBuf};
+
+use glam::Vec2;
+use petunia_core::doc::{Command, CommandHistory, Document};
+use petunia_core::id::{BoneId, IdGen, SkeletonId};
+use petunia_core::math::{InheritMode, Transform2D};
+use petunia_core::skeleton::{Bone, LocalTransform, Skeleton};
+use petunia_format::{load_project, save_project};
+
+use crate::camera::Camera2D;
+use crate::demo::demo_document;
+use crate::input::Action;
+use crate::modal::{ModalEvent, ModalSession, Op};
+use crate::picking::pick_bone;
+use crate::pose::{WorldPoses, bone_segment, rest_2d, rest_world_poses};
+use crate::selection::Selection;
+
+/// Click tolerance for picking, in screen pixels.
+pub const PICK_TOLERANCE_PX: f32 = 8.0;
+
+/// Where the viewport is on screen (egui points).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewRect {
+    pub center: Vec2,
+    pub size: Vec2,
+}
+
+impl Default for ViewRect {
+    fn default() -> Self {
+        Self {
+            center: Vec2::new(400.0, 300.0),
+            size: Vec2::new(800.0, 600.0),
+        }
+    }
+}
+
+/// Something the UI layer must do after an action (needs a dialog).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    SaveAs,
+}
+
+pub struct Editor {
+    pub doc: Document,
+    pub history: CommandHistory,
+    pub selection: Selection,
+    pub skeleton: SkeletonId,
+    pub path: Option<PathBuf>,
+    pub camera: Camera2D,
+    pub view: ViewRect,
+    pub modal: Option<ModalSession>,
+    pub ids: IdGen,
+    /// Last message for the status bar (save errors, load notes).
+    pub message: String,
+}
+
+impl Editor {
+    /// A new project with the demo skeleton.
+    pub fn new_project() -> Self {
+        let (doc, skeleton) = demo_document();
+        let mut ed = Self::from_document(doc, skeleton, None);
+        ed.message = "New project".into();
+        ed.frame_all();
+        ed
+    }
+
+    fn from_document(doc: Document, skeleton: SkeletonId, path: Option<PathBuf>) -> Self {
+        let mut ed = Self {
+            doc,
+            history: CommandHistory::new(),
+            selection: Selection::default(),
+            skeleton,
+            path,
+            camera: Camera2D::default(),
+            view: ViewRect::default(),
+            modal: None,
+            ids: IdGen::from_entropy(),
+            message: String::new(),
+        };
+        let root = ed.skeleton().map(|s| s.root_bone);
+        if let Some(r) = root {
+            ed.selection.set_only(r);
+        }
+        ed
+    }
+
+    /// Open a project folder. Problems found on load are reported in `message`
+    /// (the loader never refuses damaged content).
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let loaded = load_project(dir).map_err(|e| e.to_string())?;
+        let mut notes = Vec::new();
+        if let Some(r) = &loaded.report.read_only {
+            notes.push(format!("read-only: {r}"));
+        }
+        if !loaded.report.issues.is_empty() {
+            notes.push(format!("{} load issue(s)", loaded.report.issues.len()));
+        }
+        if !loaded.report.validation.is_empty() {
+            notes.push(format!(
+                "{} validation problem(s)",
+                loaded.report.validation.len()
+            ));
+        }
+        let doc = loaded.doc;
+        let first = doc.skeletons.keys().next().copied();
+        let (doc, skeleton, fresh) = match first {
+            Some(s) => (doc, s, false),
+            None => (doc, IdGen::from_entropy().mint::<SkeletonId>(), true),
+        };
+        let mut ed = Self::from_document(doc, skeleton, Some(dir.to_path_buf()));
+        if fresh {
+            // A project without a skeleton gets an empty one as an undoable step.
+            let mut ids = IdGen::from_entropy();
+            let sk = Skeleton::new_2d("Skeleton", ids.mint(), ids.mint());
+            let root = sk.root_bone;
+            let id = ed.skeleton;
+            let _ = ed
+                .history
+                .execute(&mut ed.doc, Command::AddSkeleton { id, skeleton: sk });
+            ed.selection.set_only(root);
+        }
+        ed.message = if notes.is_empty() {
+            format!("Opened {}", dir.display())
+        } else {
+            format!("Opened {} ({})", dir.display(), notes.join(", "))
+        };
+        ed.frame_all();
+        Ok(ed)
+    }
+
+    pub fn skeleton(&self) -> Option<&Skeleton> {
+        self.doc.skeletons.get(&self.skeleton)
+    }
+
+    pub fn poses(&self) -> WorldPoses {
+        self.skeleton().map(rest_world_poses).unwrap_or_default()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+
+    /// `name* - Petunia` (the star marks unsaved changes).
+    pub fn title(&self) -> String {
+        format!(
+            "{}{} - Petunia",
+            self.doc.settings.name,
+            if self.is_dirty() { "*" } else { "" }
+        )
+    }
+
+    /// Status bar text: the modal operator state, else the last message.
+    pub fn status_text(&self) -> String {
+        match &self.modal {
+            Some(m) => m.status(),
+            None => self.message.clone(),
+        }
+    }
+
+    // ----- save / load -----
+
+    /// Save to the current path. `Err` carries a message; `Ok(false)` means there is no path yet.
+    pub fn save(&mut self) -> Result<bool, String> {
+        let Some(dir) = self.path.clone() else {
+            return Ok(false);
+        };
+        self.save_to(&dir)?;
+        Ok(true)
+    }
+
+    pub fn save_to(&mut self, dir: &Path) -> Result<(), String> {
+        if self.history.in_transaction() {
+            return Err("Finish the running operation before saving".into());
+        }
+        save_project(&self.doc, dir).map_err(|e| e.to_string())?;
+        self.history.mark_saved();
+        self.path = Some(dir.to_path_buf());
+        self.message = format!("Saved {}", dir.display());
+        Ok(())
+    }
+
+    // ----- undo / redo -----
+
+    pub fn undo(&mut self) -> bool {
+        let ok = self.history.undo(&mut self.doc).is_some();
+        self.after_history_change();
+        ok
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let ok = self.history.redo(&mut self.doc).is_some();
+        self.after_history_change();
+        ok
+    }
+
+    fn after_history_change(&mut self) {
+        let exists: std::collections::BTreeSet<BoneId> = self
+            .skeleton()
+            .map(|s| s.bones.keys().copied().collect())
+            .unwrap_or_default();
+        self.selection.retain_existing(|b| exists.contains(&b));
+    }
+
+    // ----- editing through commands -----
+
+    /// Set a bone's rest transform (one undo step, or part of the open transaction).
+    pub fn set_rest(&mut self, bone: BoneId, t: Transform2D) {
+        let cmd = Command::SetBoneRest {
+            skeleton: self.skeleton,
+            bone,
+            rest: LocalTransform::D2(t),
+        };
+        self.run(cmd);
+    }
+
+    pub fn set_length(&mut self, bone: BoneId, length: f32) {
+        let cmd = Command::SetBoneLength {
+            skeleton: self.skeleton,
+            bone,
+            length,
+        };
+        self.run(cmd);
+    }
+
+    pub fn set_inherit(&mut self, bone: BoneId, mode: InheritMode) {
+        let cmd = Command::SetInheritMode {
+            skeleton: self.skeleton,
+            bone,
+            mode,
+        };
+        self.run(cmd);
+    }
+
+    pub fn rename_bone(&mut self, bone: BoneId, name: String) {
+        let cmd = Command::RenameBone {
+            skeleton: self.skeleton,
+            bone,
+            name,
+        };
+        self.run(cmd);
+    }
+
+    pub fn set_pixel_mode(&mut self, on: bool) {
+        let mut settings = self.doc.settings.clone();
+        settings.pixel_mode = on;
+        self.run(Command::SetProjectSettings { settings });
+        if on {
+            self.camera.snap_to_integer(self.view.center);
+        }
+    }
+
+    fn run(&mut self, cmd: Command) {
+        if let Err(e) = self.history.execute(&mut self.doc, cmd) {
+            self.message = format!("Edit failed: {e}");
+        }
+    }
+
+    /// Open a drag-edit transaction (Properties drag values). Pair with [`Self::end_edit`].
+    pub fn begin_edit(&mut self, label: &str) {
+        if self.modal.is_none() {
+            self.history.begin_transaction(label);
+        }
+    }
+
+    pub fn end_edit(&mut self) {
+        if self.modal.is_none() {
+            self.history.commit_transaction();
+        }
+    }
+
+    /// Add a bone as a child of the active bone (or the root) and select it.
+    pub fn add_bone(&mut self) -> Option<BoneId> {
+        let sk = self.skeleton()?;
+        let parent = self
+            .selection
+            .active
+            .filter(|b| sk.bones.contains_key(b))
+            .unwrap_or(sk.root_bone);
+        let parent_len = sk.bones[&parent].length;
+        let mut n = sk.bones.len();
+        let name = loop {
+            let cand = format!("bone{n}");
+            if sk.bones.values().all(|b| b.name != cand) {
+                break cand;
+            }
+            n += 1;
+        };
+        let id: BoneId = self.ids.mint();
+        let bone = Bone::new_2d(
+            name,
+            Some(parent),
+            Transform2D::from_xy(parent_len, 0.0),
+            40.0,
+        );
+        let cmd = Command::AddBone {
+            skeleton: self.skeleton,
+            id,
+            bone,
+        };
+        match self.history.execute(&mut self.doc, cmd) {
+            Ok(_) => {
+                self.selection.set_only(id);
+                Some(id)
+            }
+            Err(e) => {
+                self.message = format!("Add bone failed: {e}");
+                None
+            }
+        }
+    }
+
+    // ----- selection / camera -----
+
+    pub fn select_all(&mut self) {
+        if let Some(sk) = self.skeleton() {
+            let all: Vec<_> = sk.bones.keys().copied().collect();
+            self.selection.select_all(all);
+        }
+    }
+
+    pub fn cursor_world(&self, screen: Vec2) -> Vec2 {
+        self.camera.screen_to_world(screen, self.view.center)
+    }
+
+    pub fn click(&mut self, screen: Vec2, shift: bool) {
+        let world = self.cursor_world(screen);
+        let tol = PICK_TOLERANCE_PX / self.camera.scale;
+        let picked = self
+            .skeleton()
+            .and_then(|sk| pick_bone(sk, &self.poses(), world, tol));
+        match (picked, shift) {
+            (Some(b), false) => self.selection.set_only(b),
+            (Some(b), true) => self.selection.toggle(b),
+            (None, false) => self.selection.clear(),
+            (None, true) => {}
+        }
+    }
+
+    /// Frame every bone in the viewport.
+    pub fn frame_all(&mut self) {
+        let Some(sk) = self.skeleton() else { return };
+        let poses = self.poses();
+        let mut min = Vec2::splat(f32::MAX);
+        let mut max = Vec2::splat(f32::MIN);
+        for (&id, pose) in &poses {
+            if let Some((h, t)) = bone_segment(sk, pose, id) {
+                for p in [h, t] {
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+            }
+        }
+        if min.x > max.x {
+            return;
+        }
+        let pixel = self.doc.settings.pixel_mode;
+        self.camera.frame(min, max, self.view.size, pixel);
+    }
+
+    // ----- modal operators -----
+
+    pub fn modal_op(&self) -> Option<Op> {
+        self.modal.as_ref().map(|m| m.op)
+    }
+
+    /// Start G / R / S on the selection. Opens one history transaction.
+    pub fn start_modal(&mut self, op: Op, cursor_screen: Vec2) -> bool {
+        if self.modal.is_some() || self.history.in_transaction() {
+            return false;
+        }
+        let cursor = self.cursor_world(cursor_screen);
+        let Some(sk) = self.skeleton() else {
+            return false;
+        };
+        let Some(session) = ModalSession::begin(sk, &self.selection.bones, op, cursor) else {
+            self.message = "Select a bone first".into();
+            return false;
+        };
+        self.history.begin_transaction(op.name());
+        self.modal = Some(session);
+        true
+    }
+
+    /// Feed an event to the running operator and push the new absolute rests
+    /// into the open transaction (coalesced into one undo step).
+    pub fn modal_event(&mut self, ev: ModalEvent) {
+        let Some(m) = &mut self.modal else { return };
+        m.handle(ev);
+        let results = m.results();
+        for (bone, t) in results {
+            let cmd = Command::SetBoneRest {
+                skeleton: self.skeleton,
+                bone,
+                rest: LocalTransform::D2(t),
+            };
+            if let Err(e) = self.history.push_to_transaction(&mut self.doc, cmd) {
+                self.message = format!("Transform failed: {e}");
+            }
+        }
+    }
+
+    pub fn modal_cursor(&mut self, screen: Vec2) {
+        let w = self.cursor_world(screen);
+        self.modal_event(ModalEvent::Cursor(w));
+    }
+
+    pub fn confirm_modal(&mut self) {
+        if self.modal.take().is_some() {
+            self.history.commit_transaction();
+        }
+    }
+
+    pub fn cancel_modal(&mut self) {
+        if self.modal.take().is_some()
+            && let Err(e) = self.history.cancel_transaction(&mut self.doc)
+        {
+            self.message = format!("Cancel failed: {e}");
+        }
+    }
+
+    // ----- routed actions -----
+
+    /// Apply a routed input action. `cursor` is the last known pointer position (screen).
+    pub fn apply_action(&mut self, action: Action, cursor: Vec2) -> Option<Request> {
+        match action {
+            Action::Undo => {
+                self.undo();
+            }
+            Action::Redo => {
+                self.redo();
+            }
+            Action::Save => match self.save() {
+                Ok(true) => {}
+                Ok(false) => return Some(Request::SaveAs),
+                Err(e) => self.message = format!("Save failed: {e}"),
+            },
+            Action::SaveAs => return Some(Request::SaveAs),
+            Action::SelectAll => self.select_all(),
+            Action::DeselectAll => self.selection.clear(),
+            Action::FrameAll => self.frame_all(),
+            Action::StartModal(op) => {
+                self.start_modal(op, cursor);
+            }
+            Action::ModalAxis(a) => self.modal_event(ModalEvent::Axis(a)),
+            Action::ModalChar(c) => self.modal_event(ModalEvent::Char(c)),
+            Action::ModalBackspace => self.modal_event(ModalEvent::Backspace),
+            Action::ModalConfirm => self.confirm_modal(),
+            Action::ModalCancel => self.cancel_modal(),
+            Action::ModalCursor(p) => self.modal_cursor(p),
+            Action::Click { pos, shift } => self.click(pos, shift),
+            Action::Pan(d) => self.camera.pan_by_screen(d),
+            Action::Zoom { amount, pos } => {
+                if self.doc.settings.pixel_mode {
+                    self.camera.zoom_step_pixel(amount, pos, self.view.center);
+                } else {
+                    self.camera.zoom_at(amount, pos, self.view.center);
+                }
+            }
+        }
+        None
+    }
+
+    /// Rest transform of the active bone, for the Properties panel.
+    pub fn active_rest(&self) -> Option<(BoneId, Transform2D)> {
+        let b = self.selection.active?;
+        Some((b, rest_2d(self.skeleton()?, b)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{InputEvent, InputRouter, Key, Mods, RouterCtx};
+    use crate::modal::Axis;
+    use petunia_format::project::render_project;
+
+    fn editor() -> Editor {
+        let mut e = Editor::new_project();
+        e.view = ViewRect::default();
+        e.camera = Camera2D {
+            center: Vec2::ZERO,
+            scale: 1.0,
+        };
+        e
+    }
+
+    fn rest(e: &Editor, b: BoneId) -> Transform2D {
+        rest_2d(e.skeleton().unwrap(), b).unwrap()
+    }
+
+    fn bone_named(e: &Editor, name: &str) -> BoneId {
+        e.skeleton()
+            .unwrap()
+            .bones
+            .iter()
+            .find(|(_, b)| b.name == name)
+            .map(|(id, _)| *id)
+            .unwrap()
+    }
+
+    fn origin(e: &Editor, b: BoneId) -> Vec2 {
+        let p = e.poses()[&b];
+        Vec2::new(p.affine.translation.x, p.affine.translation.y)
+    }
+
+    #[test]
+    fn grab_x_typed_10_is_one_exact_undo_step() {
+        let mut e = editor();
+        let root = e.skeleton().unwrap().root_bone;
+        e.selection.set_only(root);
+        let before = e.doc.clone();
+        let x0 = rest(&e, root).x;
+        assert!(e.start_modal(Op::Grab, Vec2::new(400.0, 300.0)));
+        e.modal_cursor(Vec2::new(450.0, 280.0));
+        e.modal_event(ModalEvent::Axis(Axis::X));
+        e.modal_event(ModalEvent::Char('1'));
+        e.modal_event(ModalEvent::Char('0'));
+        assert!(
+            e.status_text().starts_with("Grab  X: 10.0  Y: 0.0"),
+            "{}",
+            e.status_text()
+        );
+        e.confirm_modal();
+        assert_eq!(rest(&e, root).x, x0 + 10.0);
+        assert_eq!(
+            rest(&e, root).y,
+            rest_2d(before.skeletons.values().next().unwrap(), root)
+                .unwrap()
+                .y
+        );
+        assert!(e.is_dirty());
+        // Exactly one undo step restores the original document.
+        assert!(e.undo());
+        assert_eq!(e.doc, before);
+        assert!(!e.undo(), "only one step was recorded");
+        assert!(!e.is_dirty());
+        assert!(e.redo());
+        assert_eq!(rest(&e, root).x, x0 + 10.0);
+    }
+
+    #[test]
+    fn escape_restores_byte_identical() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        e.selection.set_only(head);
+        let bytes = render_project(&e.doc).unwrap();
+        let before = e.doc.clone();
+        e.start_modal(Op::Grab, Vec2::ZERO);
+        for i in 0..20 {
+            e.modal_cursor(Vec2::new(i as f32 * 3.0, -(i as f32)));
+        }
+        assert_ne!(e.doc, before);
+        e.cancel_modal();
+        assert_eq!(e.doc, before);
+        assert_eq!(render_project(&e.doc).unwrap(), bytes);
+        assert!(!e.undo(), "cancel leaves no undo step");
+        assert!(!e.is_dirty());
+        assert!(e.modal.is_none());
+    }
+
+    #[test]
+    fn mouse_drag_coalesces_into_one_step() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        e.selection.set_only(head);
+        let before = e.doc.clone();
+        e.start_modal(Op::Grab, Vec2::ZERO);
+        for i in 1..=50 {
+            e.modal_cursor(Vec2::new(i as f32, i as f32 * 0.5));
+        }
+        e.confirm_modal();
+        assert!(e.undo());
+        assert_eq!(e.doc, before);
+        assert!(!e.undo());
+    }
+
+    #[test]
+    fn rotate_typed_degrees() {
+        let mut e = editor();
+        let root = e.skeleton().unwrap().root_bone;
+        e.selection.set_only(root);
+        let r0 = rest(&e, root).rotation;
+        e.start_modal(Op::Rotate, Vec2::new(500.0, 300.0));
+        for c in "90".chars() {
+            e.modal_event(ModalEvent::Char(c));
+        }
+        assert!(e.status_text().starts_with("Rotate  90.0"));
+        e.confirm_modal();
+        assert!((rest(&e, root).rotation - (r0 + std::f32::consts::FRAC_PI_2)).abs() < 1e-5);
+        // Position of the bone origin is unchanged (pivot is its own origin).
+        assert_eq!(rest(&e, root).y, -60.0);
+        // Negative and multi-turn values.
+        e.start_modal(Op::Rotate, Vec2::ZERO);
+        for c in "-720".chars() {
+            e.modal_event(ModalEvent::Char(c));
+        }
+        e.confirm_modal();
+        assert!(
+            (rest(&e, root).rotation
+                - (r0 + std::f32::consts::FRAC_PI_2 - 4.0 * std::f32::consts::PI))
+                .abs()
+                < 1e-4
+        );
+    }
+
+    #[test]
+    fn rotate_by_mouse_sweeps_angle() {
+        let mut e = editor();
+        let root = e.skeleton().unwrap().root_bone;
+        e.selection.set_only(root);
+        let r0 = rest(&e, root).rotation;
+        let pivot_screen = e.camera.world_to_screen(origin(&e, root), e.view.center);
+        e.start_modal(Op::Rotate, pivot_screen + Vec2::new(100.0, 0.0));
+        // Move to straight above the pivot on screen = +90 degrees CCW in Y-up.
+        e.modal_cursor(pivot_screen + Vec2::new(0.0, -100.0));
+        e.confirm_modal();
+        assert!((rest(&e, root).rotation - (r0 + std::f32::consts::FRAC_PI_2)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scale_with_axis_lock() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        e.selection.set_only(head);
+        let t0 = rest(&e, head);
+        e.start_modal(Op::Scale, Vec2::new(10.0, 10.0));
+        e.modal_event(ModalEvent::Axis(Axis::X));
+        e.modal_event(ModalEvent::Char('2'));
+        e.confirm_modal();
+        let t = rest(&e, head);
+        assert_eq!(t.scale_x, t0.scale_x * 2.0);
+        assert_eq!(t.scale_y, t0.scale_y);
+        assert_eq!((t.x, t.y), (t0.x, t0.y));
+        // Uniform by mouse: double the distance from the pivot.
+        let o = e.camera.world_to_screen(origin(&e, head), e.view.center);
+        e.start_modal(Op::Scale, o + Vec2::new(50.0, 0.0));
+        e.modal_cursor(o + Vec2::new(100.0, 0.0));
+        e.confirm_modal();
+        assert!((rest(&e, head).scale_y - 2.0 * t0.scale_y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn grab_under_rotated_scaled_parent_matches_cursor() {
+        let mut e = editor();
+        let root = e.skeleton().unwrap().root_bone;
+        let head = bone_named(&e, "head");
+        // Make the ancestors non-trivial: non-uniform scale and a shear on the spine.
+        let t = rest(&e, root);
+        e.set_rest(
+            root,
+            Transform2D {
+                scale_x: 2.0,
+                scale_y: 0.5,
+                rotation: 0.7,
+                ..t
+            },
+        );
+        let spine = bone_named(&e, "spine");
+        let s = rest(&e, spine);
+        e.set_rest(
+            spine,
+            Transform2D {
+                rotation: -0.4,
+                ..s
+            },
+        );
+        e.selection.set_only(head);
+        let start_world = origin(&e, head);
+        let start_screen = e.camera.world_to_screen(start_world, e.view.center);
+        e.start_modal(Op::Grab, start_screen);
+        let target_screen = start_screen + Vec2::new(37.0, -21.0);
+        e.modal_cursor(target_screen);
+        let want = e.cursor_world(target_screen);
+        let got = origin(&e, head);
+        assert!((got - want).length() < 1e-3, "{got:?} vs {want:?}");
+        // Axis lock X: world X moves by the mouse, world Y stays.
+        e.modal_event(ModalEvent::Axis(Axis::X));
+        let got = origin(&e, head);
+        assert!((got.y - start_world.y).abs() < 1e-3);
+        assert!((got.x - want.x).abs() < 1e-3);
+        // Local X lock: motion is along the bone's own (original) X axis.
+        let axis = {
+            let p = e.poses()[&head];
+            Vec2::new(p.affine.matrix3.x_axis.x, p.affine.matrix3.x_axis.y).normalize()
+        };
+        let before_local = origin(&e, head);
+        e.modal_event(ModalEvent::Axis(Axis::X));
+        let moved = origin(&e, head) - start_world;
+        assert!(moved.length() > 1.0);
+        assert!(
+            moved.perp_dot(axis).abs() < 1e-2 * moved.length(),
+            "{moved:?} vs {axis:?}"
+        );
+        let _ = before_local;
+        e.cancel_modal();
+        assert!((origin(&e, head) - start_world).length() < 1e-4);
+    }
+
+    #[test]
+    fn child_of_selected_parent_is_not_double_moved() {
+        let mut e = editor();
+        let spine = bone_named(&e, "spine");
+        let head = bone_named(&e, "head");
+        e.selection.select_all([spine, head]);
+        let head_local = rest(&e, head);
+        let head_world = origin(&e, head);
+        e.start_modal(Op::Grab, Vec2::ZERO);
+        e.modal_cursor(Vec2::new(30.0, 0.0));
+        e.confirm_modal();
+        assert_eq!(
+            rest(&e, head),
+            head_local,
+            "descendant keeps its local rest"
+        );
+        // ...and follows the parent in world space by exactly the cursor delta.
+        let moved = origin(&e, head) - head_world;
+        assert!((moved - Vec2::new(30.0, 0.0)).length() < 1e-3, "{moved:?}");
+    }
+
+    #[test]
+    fn routed_keys_drive_the_operator() {
+        // End to end through the router: G, X, "10", Enter.
+        let mut e = editor();
+        let root = e.skeleton().unwrap().root_bone;
+        e.selection.set_only(root);
+        let before = e.doc.clone();
+        let mut router = InputRouter::new();
+        let cursor = Vec2::new(400.0, 300.0);
+        let mut feed = |e: &mut Editor, ev: InputEvent, text_focus: bool| {
+            let ctx = RouterCtx {
+                text_focus,
+                pointer_in_viewport: true,
+                modal: e.modal_op(),
+            };
+            if let Some(a) = router.route(&ev, &ctx) {
+                e.apply_action(a, cursor);
+            }
+        };
+        let k = |c| InputEvent::Key {
+            key: Key::Char(c),
+            mods: Mods::default(),
+        };
+        // Typing in a text field: G is ignored.
+        feed(&mut e, k('g'), true);
+        assert!(e.modal.is_none());
+        feed(&mut e, k('g'), false);
+        assert_eq!(e.modal_op(), Some(Op::Grab));
+        feed(&mut e, k('x'), false);
+        feed(&mut e, InputEvent::Text('1'), false);
+        feed(&mut e, InputEvent::Text('0'), false);
+        // Undo is blocked while the operator runs.
+        feed(
+            &mut e,
+            InputEvent::Key {
+                key: Key::Char('z'),
+                mods: Mods {
+                    ctrl: true,
+                    ..Mods::default()
+                },
+            },
+            false,
+        );
+        feed(
+            &mut e,
+            InputEvent::Key {
+                key: Key::Enter,
+                mods: Mods::default(),
+            },
+            false,
+        );
+        assert!(e.modal.is_none());
+        assert_eq!(rest(&e, root).x, 10.0);
+        e.undo();
+        assert_eq!(e.doc, before);
+    }
+
+    #[test]
+    fn click_selects_and_shift_toggles() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        let arm = bone_named(&e, "arm_l");
+        let p = |e: &Editor, b: BoneId| {
+            let sk = e.skeleton().unwrap();
+            let (h, t) = bone_segment(sk, &e.poses()[&b], b).unwrap();
+            e.camera.world_to_screen((h + t) * 0.5, e.view.center)
+        };
+        let sh = p(&e, head);
+        e.click(sh, false);
+        assert_eq!(e.selection.bones.len(), 1);
+        assert!(e.selection.contains(head));
+        let sa = p(&e, arm);
+        e.click(sa, true);
+        assert!(e.selection.contains(head) && e.selection.contains(arm));
+        e.click(sa, true);
+        assert!(!e.selection.contains(arm));
+        e.click(Vec2::new(-5000.0, -5000.0), false);
+        assert!(e.selection.is_empty());
+    }
+
+    #[test]
+    fn add_bone_is_undoable_and_selects() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        e.selection.set_only(head);
+        let n = e.skeleton().unwrap().bones.len();
+        let before = e.doc.clone();
+        let id = e.add_bone().unwrap();
+        assert_eq!(e.skeleton().unwrap().bones.len(), n + 1);
+        assert_eq!(e.skeleton().unwrap().bones[&id].parent, Some(head));
+        assert_eq!(e.selection.active, Some(id));
+        e.undo();
+        assert_eq!(e.doc, before);
+        assert!(!e.selection.contains(id), "selection drops removed bones");
+    }
+
+    #[test]
+    fn property_drag_is_one_step_and_dirty_tracks_save() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        let before = e.doc.clone();
+        let t0 = rest(&e, head);
+        e.begin_edit("Edit bone");
+        for i in 1..=10 {
+            e.set_rest(
+                head,
+                Transform2D {
+                    x: t0.x + i as f32,
+                    ..t0
+                },
+            );
+        }
+        e.end_edit();
+        assert_eq!(rest(&e, head).x, t0.x + 10.0);
+        assert!(e.undo());
+        assert_eq!(e.doc, before);
+        assert!(!e.undo());
+
+        // Dirty marker: save clears it, edit sets it, undo back to the saved state clears it.
+        let dir = tempfile::tempdir().unwrap();
+        e.set_rest(head, Transform2D { x: 1.0, ..t0 });
+        assert!(e.is_dirty() && e.title().contains('*'));
+        e.save_to(dir.path()).unwrap();
+        assert!(!e.is_dirty() && !e.title().contains('*'));
+        e.set_length(head, 77.0);
+        assert!(e.is_dirty());
+        e.undo();
+        assert!(!e.is_dirty());
+    }
+
+    #[test]
+    fn save_load_save_roundtrip() {
+        let mut e = editor();
+        let head = bone_named(&e, "head");
+        e.set_rest(head, Transform2D::from_xy(3.0, 4.0));
+        e.add_bone();
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        e.save_to(d1.path()).unwrap();
+        let mut loaded = Editor::open(d1.path()).unwrap();
+        assert_eq!(loaded.doc, e.doc);
+        assert!(!loaded.is_dirty());
+        assert!(!loaded.history.can_undo());
+        loaded.save_to(d2.path()).unwrap();
+        assert_eq!(
+            petunia_format::hash_project_files(d1.path()).unwrap(),
+            petunia_format::hash_project_files(d2.path()).unwrap()
+        );
+        // Editing after open is undoable back to the loaded state.
+        let h2 = loaded
+            .skeleton()
+            .unwrap()
+            .bones
+            .keys()
+            .next()
+            .copied()
+            .unwrap();
+        let snapshot = loaded.doc.clone();
+        loaded.set_length(h2, 5.0);
+        loaded.undo();
+        assert_eq!(loaded.doc, snapshot);
+    }
+
+    #[test]
+    fn pixel_mode_snaps_zoom() {
+        let mut e = editor();
+        e.camera.scale = 2.4;
+        e.set_pixel_mode(true);
+        assert_eq!(e.camera.scale, 2.0);
+        e.apply_action(
+            Action::Zoom {
+                amount: 1.0,
+                pos: Vec2::new(10.0, 10.0),
+            },
+            Vec2::ZERO,
+        );
+        assert_eq!(e.camera.scale, 3.0);
+        assert!(e.undo(), "pixel mode toggle is a command");
+        assert!(!e.doc.settings.pixel_mode);
+    }
+}
