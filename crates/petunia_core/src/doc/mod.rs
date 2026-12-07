@@ -15,7 +15,8 @@ pub mod raster;
 pub mod validate;
 
 pub use command::{AppliedCommand, Command, CommandError, DirtySet};
-pub use history::{CommandHistory, CommandHost};
+pub use history::{CommandHistory, CommandHost, HistoryEvent};
+pub use validate::{check_document, check_document_with_ids, check_skeleton, repair_all, repairs, Problem, Severity};
 pub use raster::{RasterImage, TileCoord, TileData, TILE_SIZE};
 
 /// Current project schema version. Bump with a migration in `petunia_format`.
