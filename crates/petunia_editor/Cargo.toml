@@ -1,26 +1,19 @@
 [package]
 name = "petunia_editor"
-description = "Petunia desktop editor: docking UI, 2D viewport, modal transforms"
+description = "Petunia editor logic: headless session, 2D viewport math, modal transforms, view model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-# Bevy 0.20 needs a newer compiler than the core crates do.
-rust-version = "1.97"
-default-run = "petunia"
-
-[[bin]]
-name = "petunia"
-path = "src/main.rs"
+# Let chains (used in editor.rs) need 1.88.
+rust-version = "1.88"
 
 [dependencies]
 petunia_core = { workspace = true, features = ["authoring"] }
 petunia_format = { path = "../petunia_format" }
 glam.workspace = true
-bevy = { version = "0.20", default-features = false, features = ["default_app", "std", "bevy_winit", "default_font", "multi_threaded", "x11", "wayland", "2d_bevy_render"] }
-bevy_egui = { version = "0.43", default-features = false, features = ["render", "default_fonts", "manage_clipboard"] }
-egui_dock = "0.21"
-rfd = "0.18"
+serde.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+serde_json.workspace = true

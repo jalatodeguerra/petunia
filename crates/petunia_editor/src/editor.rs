@@ -1,4 +1,4 @@
-//! Editor state and operations, independent of Bevy and egui.
+//! Editor state and operations, independent of any UI toolkit.
 //!
 //! [`Editor`] owns the `Document` and its `CommandHistory`. Every mutation of
 //! the document goes through the history (execute / transactions / undo /
@@ -24,7 +24,7 @@ use crate::selection::Selection;
 /// Click tolerance for picking, in screen pixels.
 pub const PICK_TOLERANCE_PX: f32 = 8.0;
 
-/// Where the viewport is on screen (egui points).
+/// Where the viewport is on screen (viewport-local CSS pixels).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewRect {
     pub center: Vec2,

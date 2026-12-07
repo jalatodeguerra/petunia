@@ -1,0 +1,236 @@
+//! Tauri commands. Each one mutates the session, syncs the window title and
+//! returns the new ViewModel (see the wire contract in the repo README).
+
+use std::path::PathBuf;
+use std::sync::MutexGuard;
+
+use petunia_editor::editor::{Editor, Request};
+use petunia_editor::session::{BoneField, EditorSession, FieldValue, WireEvent, parse_bone_id};
+use petunia_editor::view::ViewModel;
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+use crate::AppState;
+
+pub fn lock<'a>(state: &'a State<'_, AppState>) -> MutexGuard<'a, EditorSession> {
+    // A panic in an earlier command must not brick the editor.
+    state.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Snapshot the session and put its title on the native window.
+fn finish(app: &AppHandle, s: &EditorSession) -> ViewModel {
+    let view = s.view();
+    if let Some(w) = app.get_webview_window("main")
+        && w.title().map_or(true, |t| t != view.title)
+    {
+        let _ = w.set_title(&view.title);
+    }
+    view
+}
+
+fn request_name(r: Option<Request>) -> Option<&'static str> {
+    r.map(|Request::SaveAs| "save_as")
+}
+
+#[derive(Serialize)]
+pub struct InputResult {
+    view: ViewModel,
+    request: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct SaveResult {
+    view: ViewModel,
+    request: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct Conflict {
+    path: String,
+    reason: String,
+}
+
+#[derive(Serialize)]
+pub struct SaveAsResult {
+    view: ViewModel,
+    conflict: Option<Conflict>,
+}
+
+#[tauri::command]
+pub fn get_view(app: AppHandle, state: State<'_, AppState>) -> ViewModel {
+    finish(&app, &lock(&state))
+}
+
+#[tauri::command]
+pub fn resize(app: AppHandle, state: State<'_, AppState>, width: f32, height: f32) -> ViewModel {
+    let mut s = lock(&state);
+    s.resize(width, height);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn input(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    events: Vec<WireEvent>,
+    text_focus: bool,
+    pointer_in_viewport: bool,
+) -> InputResult {
+    let mut s = lock(&state);
+    let request = request_name(s.input(events, text_focus, pointer_in_viewport));
+    InputResult {
+        view: finish(&app, &s),
+        request,
+    }
+}
+
+#[tauri::command]
+pub fn select_bone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    shift: bool,
+) -> ViewModel {
+    let mut s = lock(&state);
+    match parse_bone_id(&id) {
+        Ok(b) => s.select_bone(b, shift),
+        Err(e) => s.editor.message = format!("Select failed: {e}"),
+    }
+    finish(&app, &s)
+}
+
+macro_rules! simple {
+    ($($name:ident),*) => {$(
+        #[tauri::command]
+        pub fn $name(app: AppHandle, state: State<'_, AppState>) -> ViewModel {
+            let mut s = lock(&state);
+            s.$name();
+            finish(&app, &s)
+        }
+    )*};
+}
+simple!(add_bone, select_all, frame_all, undo, redo);
+
+#[tauri::command]
+pub fn set_pixel_mode(app: AppHandle, state: State<'_, AppState>, on: bool) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_pixel_mode(on);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn edit_begin(app: AppHandle, state: State<'_, AppState>, field: String) -> ViewModel {
+    let mut s = lock(&state);
+    s.edit_begin(&field);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn edit_end(app: AppHandle, state: State<'_, AppState>, field: String) -> ViewModel {
+    let mut s = lock(&state);
+    s.edit_end(&field);
+    finish(&app, &s)
+}
+
+/// Bad ids or values are reported in the status bar, not as a rejected promise.
+#[tauri::command]
+pub fn set_bone_field(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bone: String,
+    field: BoneField,
+    value: FieldValue,
+) -> ViewModel {
+    let mut s = lock(&state);
+    if let Err(e) = parse_bone_id(&bone).and_then(|b| s.set_bone_field(b, field, value)) {
+        s.editor.message = format!("Edit failed: {e}");
+    }
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn new_project(app: AppHandle, state: State<'_, AppState>) -> ViewModel {
+    let mut s = lock(&state);
+    s.replace_editor(Editor::new_project());
+    finish(&app, &s)
+}
+
+/// Native folder picker (blocking, off the session lock), then load.
+#[tauri::command]
+pub async fn open_project(app: AppHandle, state: State<'_, AppState>) -> Result<ViewModel, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Open Petunia project folder")
+        .blocking_pick_folder();
+    let Some(dir) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(finish(&app, &lock(&state)));
+    };
+    let opened = Editor::open(&dir);
+    let mut s = lock(&state);
+    match opened {
+        Ok(e) => s.replace_editor(e),
+        Err(msg) => s.editor.message = format!("Open failed: {msg}"),
+    }
+    Ok(finish(&app, &s))
+}
+
+#[tauri::command]
+pub fn save(app: AppHandle, state: State<'_, AppState>) -> SaveResult {
+    let mut s = lock(&state);
+    s.end_gesture();
+    let request = match s.editor.save() {
+        Ok(true) => None,
+        Ok(false) => Some("save_as"),
+        Err(e) => {
+            s.editor.message = format!("Save failed: {e}");
+            None
+        }
+    };
+    SaveResult {
+        view: finish(&app, &s),
+        request,
+    }
+}
+
+#[tauri::command]
+pub async fn save_as(app: AppHandle, state: State<'_, AppState>) -> Result<SaveAsResult, String> {
+    lock(&state).end_gesture();
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Save Petunia project folder")
+        .blocking_pick_folder();
+    let mut s = lock(&state);
+    let mut conflict = None;
+    if let Some(dir) = picked.and_then(|p| p.into_path().ok()) {
+        if let Some(reason) = s.editor.save_conflict(&dir) {
+            conflict = Some(Conflict {
+                path: dir.to_string_lossy().into_owned(),
+                reason,
+            });
+        } else if let Err(e) = s.editor.save_to(&dir) {
+            s.editor.message = format!("Save failed: {e}");
+        }
+    }
+    Ok(SaveAsResult {
+        view: finish(&app, &s),
+        conflict,
+    })
+}
+
+#[tauri::command]
+pub fn save_as_overwrite(app: AppHandle, state: State<'_, AppState>, path: String) -> ViewModel {
+    let mut s = lock(&state);
+    s.end_gesture();
+    if let Err(e) = s.editor.save_to_overwriting(&PathBuf::from(path)) {
+        s.editor.message = format!("Save failed: {e}");
+    }
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn quit(app: AppHandle) {
+    app.exit(0);
+}

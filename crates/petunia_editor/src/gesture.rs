@@ -3,9 +3,8 @@
 //! A drag or text edit of one Properties field is wrapped in one history
 //! transaction. [`Gesture`] remembers which widget owns the open transaction so
 //! that another widget (or a menu command) can never join it, and so that the
-//! transaction is closed even when the owner stops being drawn (egui drops
-//! focus silently then). It is generic over the widget id to stay testable
-//! without egui.
+//! transaction is closed even when the owner stops being edited. It is
+//! generic over the field id to stay testable without a UI.
 
 /// What the caller must do with the history transaction after [`Gesture::start`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,14 +28,14 @@ impl<I> Default for Gesture<I> {
     }
 }
 
-impl<I: Copy + PartialEq> Gesture<I> {
+impl<I: Clone + PartialEq> Gesture<I> {
     pub fn is_open(&self) -> bool {
         self.owner.is_some()
     }
 
     /// Widget `id` started a drag or gained focus.
     pub fn start(&mut self, id: I) -> Step {
-        match self.owner.replace(id) {
+        match self.owner.replace(id.clone()) {
             None => Step::Begin,
             Some(prev) if prev == id => Step::Keep,
             Some(_) => Step::Switch,
@@ -58,8 +57,8 @@ impl<I: Copy + PartialEq> Gesture<I> {
     /// End of frame: `engaged(owner)` tells whether the owner still has focus
     /// or is being dragged. True when the transaction must be committed.
     pub fn sweep(&mut self, engaged: impl Fn(I) -> bool) -> bool {
-        match self.owner {
-            Some(o) if !engaged(o) => {
+        match &self.owner {
+            Some(o) if !engaged(o.clone()) => {
                 self.owner = None;
                 true
             }
