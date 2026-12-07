@@ -24,6 +24,11 @@ pub const SKELETON_SCALE: Vec2 = Vec2::ONE;
 
 /// World pose of one bone from the rest pose. Cycle-safe (a cycle ends the walk).
 pub fn world_pose(sk: &Skeleton, bone: BoneId) -> Option<WorldBonePose> {
+    world_pose_scaled(sk, bone, SKELETON_SCALE)
+}
+
+/// [`world_pose`] under an instance-level skeleton flip (`skeleton_scale`, each component 1 or -1).
+pub fn world_pose_scaled(sk: &Skeleton, bone: BoneId, ss: Vec2) -> Option<WorldBonePose> {
     // Collect the chain bone -> root, then compose root-first.
     let mut chain = Vec::new();
     let mut cur = Some(bone);
@@ -39,8 +44,8 @@ pub fn world_pose(sk: &Skeleton, bone: BoneId) -> Option<WorldBonePose> {
     for (b, bd) in chain.into_iter().rev() {
         let local = rest_2d(sk, b)?;
         pose = Some(match pose {
-            None => compose_root(&local, SKELETON_SCALE),
-            Some(p) => compose_world(&p, &local, bd.inherit_mode, SKELETON_SCALE),
+            None => compose_root(&local, ss),
+            Some(p) => compose_world(&p, &local, bd.inherit_mode, ss),
         });
     }
     pose
@@ -48,9 +53,14 @@ pub fn world_pose(sk: &Skeleton, bone: BoneId) -> Option<WorldBonePose> {
 
 /// World poses of all bones from the rest pose.
 pub fn rest_world_poses(sk: &Skeleton) -> WorldPoses {
+    rest_world_poses_scaled(sk, SKELETON_SCALE)
+}
+
+/// [`rest_world_poses`] under a skeleton flip.
+pub fn rest_world_poses_scaled(sk: &Skeleton, ss: Vec2) -> WorldPoses {
     let mut out = WorldPoses::new();
     for &id in sk.bones.keys() {
-        if let Some(p) = world_pose(sk, id) {
+        if let Some(p) = world_pose_scaled(sk, id, ss) {
             out.insert(id, p);
         }
     }
@@ -79,7 +89,11 @@ mod tests {
         let poses = rest_world_poses(sk);
         assert_eq!(poses.len(), sk.bones.len());
         // The demo root is rotated 90 degrees, so its child sits straight up.
-        let child = sk.children(sk.root_bone)[0];
+        let child = *sk
+            .children(sk.root_bone)
+            .iter()
+            .find(|b| sk.bones[*b].name == "spine")
+            .unwrap();
         let (head, _) = bone_segment(sk, &poses[&child], child).unwrap();
         let local = rest_2d(sk, child).unwrap();
         assert!(head.x.abs() < 1e-3, "{head:?}");

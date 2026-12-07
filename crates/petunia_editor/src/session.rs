@@ -5,10 +5,11 @@
 //! commands, then renders [`EditorSession::view`]. No UI toolkit types here.
 
 use glam::Vec2;
-use petunia_core::id::{BoneId, Id, parse_hex_id};
+use petunia_core::id::{AssetId, BoneId, ClipId, ConstraintId, Id, parse_hex_id};
 use petunia_core::math::Transform2D;
 use serde::Deserialize;
 
+use crate::anim::{Channel, EditorMode};
 use crate::editor::{Editor, Request, ViewRect};
 use crate::gesture::{Gesture, Step};
 use crate::input::{Button, InputEvent, InputRouter, Key, Mods, RouterCtx};
@@ -34,6 +35,11 @@ pub enum WireKey {
     Backspace,
     Delete,
     Home,
+    Space,
+    Left,
+    Right,
+    Up,
+    Down,
     Other,
 }
 
@@ -98,6 +104,11 @@ impl WireEvent {
                     WireKey::Backspace => Key::Backspace,
                     WireKey::Delete => Key::Delete,
                     WireKey::Home => Key::Home,
+                    WireKey::Space => Key::Space,
+                    WireKey::Left => Key::Left,
+                    WireKey::Right => Key::Right,
+                    WireKey::Up => Key::Up,
+                    WireKey::Down => Key::Down,
                 };
                 vec![InputEvent::Key { key, mods: mods(m) }]
             }
@@ -197,7 +208,13 @@ impl EditorSession {
     pub fn replace_editor(&mut self, mut editor: Editor) {
         self.end_gesture();
         editor.view = self.editor.view;
+        // The mode, auto-key and flip are view state of the session, not of a project.
+        editor.anim.auto_key = self.editor.anim.auto_key;
+        editor.flip = self.editor.flip;
+        editor.image_epoch = self.editor.image_epoch.wrapping_add(1);
+        let mode = self.editor.mode;
         self.editor = editor;
+        self.editor.set_mode(mode);
         self.router = InputRouter::new();
         self.editor.frame_all();
     }
@@ -274,7 +291,9 @@ impl EditorSession {
 
     pub fn add_bone(&mut self) {
         self.end_gesture();
-        if self.editor.modal.is_none() {
+        if self.editor.mode == EditorMode::Animate {
+            self.editor.message = "Switch to Setup mode to add bones".into();
+        } else if self.editor.modal.is_none() {
             self.editor.add_bone();
         }
     }
@@ -339,11 +358,16 @@ impl EditorSession {
 
     /// A Properties field starts a drag or text edit: open (or take over) the transaction.
     pub fn edit_begin(&mut self, field: &str) {
+        let label = if self.editor.mode == EditorMode::Animate {
+            "Edit pose"
+        } else {
+            "Edit bone"
+        };
         match self.gesture.start(field.to_string()) {
-            Step::Begin => self.editor.begin_edit("Edit bone"),
+            Step::Begin => self.editor.begin_edit(label),
             Step::Switch => {
                 self.editor.end_edit();
-                self.editor.begin_edit("Edit bone");
+                self.editor.begin_edit(label);
             }
             Step::Keep => {}
         }
@@ -373,6 +397,24 @@ impl EditorSession {
             FieldValue::Number(n) if n.is_finite() => Ok(*n as f32),
             _ => Err("expected a finite number".to_string()),
         };
+        if self.editor.mode == EditorMode::Animate {
+            // Animate edits the pose at the playhead; values are offsets from the rest pose.
+            let (ch, v) = match field {
+                BoneField::X => (Channel::X, num(&value)?),
+                BoneField::Y => (Channel::Y, num(&value)?),
+                BoneField::Rotation => (Channel::Rotation, num(&value)?.to_radians()),
+                BoneField::ScaleX => (Channel::ScaleX, num(&value)?),
+                BoneField::ScaleY => (Channel::ScaleY, num(&value)?),
+                BoneField::ShearX => (Channel::ShearX, num(&value)?.to_radians()),
+                BoneField::ShearY => (Channel::ShearY, num(&value)?.to_radians()),
+                BoneField::Name | BoneField::Length | BoneField::Inherit => {
+                    self.editor.message = "Switch to Setup mode to edit the setup pose".into();
+                    return Ok(());
+                }
+            };
+            self.editor.set_pose_channel(bone, ch, v);
+            return Ok(());
+        }
         match field {
             BoneField::Name => {
                 let FieldValue::Text(name) = value else {
@@ -415,6 +457,163 @@ impl EditorSession {
 
     pub fn view(&self) -> ViewModel {
         build_view(&self.editor)
+    }
+
+    /// PNG bytes of an asset image for the webview (`None` when unknown, missing or not a PNG).
+    pub fn image_png(&self, asset: &str) -> Option<Vec<u8>> {
+        let id = parse_hex_id(asset).ok().map(AssetId::from_raw)?;
+        self.editor
+            .images
+            .png(&self.editor.doc, self.editor.path.as_deref(), id)
+    }
+
+    // ----- animation -----
+
+    /// Switch between Setup and Animate (Paint and Weights use Setup's rest pose).
+    pub fn set_mode(&mut self, mode: EditorMode) {
+        self.end_gesture();
+        self.editor.set_mode(mode);
+    }
+
+    pub fn set_auto_key(&mut self, on: bool) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.anim.auto_key = on;
+        }
+    }
+
+    /// Advance playback by `dt_ms` milliseconds (one call per animation frame while playing).
+    pub fn tick(&mut self, dt_ms: f64) {
+        if dt_ms.is_finite() {
+            // A stalled frame (hidden window, debugger) must not skip seconds of the clip.
+            self.editor.tick(dt_ms.clamp(0.0, 100.0) / 1000.0);
+        }
+    }
+
+    pub fn play(&mut self) {
+        self.end_gesture();
+        self.editor.play();
+    }
+
+    pub fn pause(&mut self) {
+        self.end_gesture();
+        self.editor.pause();
+    }
+
+    pub fn set_frame(&mut self, frame: f64) {
+        self.end_gesture();
+        if frame.is_finite() {
+            self.editor.set_frame(frame);
+        }
+    }
+
+    pub fn step_frames(&mut self, delta: i64) {
+        self.end_gesture();
+        self.editor.step_frames(delta);
+    }
+
+    /// `to`: `"start"`, `"end"`, `"prev_key"` or `"next_key"`.
+    pub fn jump(&mut self, to: &str) -> Result<(), String> {
+        self.end_gesture();
+        match to {
+            "start" => self.editor.jump_start(),
+            "end" => self.editor.jump_end(),
+            "prev_key" => self.editor.jump_key(-1),
+            "next_key" => self.editor.jump_key(1),
+            other => return Err(format!("unknown jump target {other:?}")),
+        }
+        Ok(())
+    }
+
+    pub fn set_loop(&mut self, on: bool) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.set_clip_looping(on);
+        }
+    }
+
+    pub fn new_clip(&mut self) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.new_clip();
+        }
+    }
+
+    pub fn delete_clip(&mut self) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.delete_clip();
+        }
+    }
+
+    pub fn rename_clip(&mut self, name: &str) {
+        if self.editor.modal.is_none() {
+            self.editor.rename_clip(name);
+        }
+    }
+
+    pub fn select_clip(&mut self, id: &str) -> Result<(), String> {
+        self.end_gesture();
+        let id = parse_hex_id(id).map(ClipId::from_raw)?;
+        if self.editor.modal.is_none() {
+            self.editor.select_clip(id);
+        }
+        Ok(())
+    }
+
+    pub fn set_clip_length(&mut self, frames: i64) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.set_clip_length(frames);
+        }
+    }
+
+    pub fn insert_key(&mut self) {
+        self.end_gesture();
+        self.editor.insert_keys();
+    }
+
+    pub fn delete_key(&mut self) {
+        self.end_gesture();
+        self.editor.delete_keys();
+    }
+
+    pub fn add_ik(&mut self) {
+        self.end_gesture();
+        self.editor.add_ik_from_selection();
+    }
+
+    pub fn remove_ik(&mut self, id: &str) -> Result<(), String> {
+        self.end_gesture();
+        let id = parse_hex_id(id).map(ConstraintId::from_raw)?;
+        if self.editor.modal.is_none() {
+            self.editor.remove_ik(id);
+        }
+        Ok(())
+    }
+
+    /// `field`: `"mix"` (0 to 1) or `"bend"` (1 = positive, 0 = negative). Wrap sliders in `edit_begin` / `edit_end`.
+    pub fn set_ik(&mut self, id: &str, field: &str, value: f64) -> Result<(), String> {
+        let id = parse_hex_id(id).map(ConstraintId::from_raw)?;
+        if self.editor.modal.is_some() {
+            return Ok(());
+        }
+        match field {
+            "mix" => self.editor.set_ik_mix(id, value as f32),
+            "bend" => self.editor.set_ik_bend(id, value >= 0.5),
+            other => return Err(format!("unknown IK field {other:?}")),
+        }
+        Ok(())
+    }
+
+    pub fn bake_ik(&mut self) {
+        self.end_gesture();
+        self.editor.bake_ik();
+    }
+
+    pub fn set_flip(&mut self, x: bool, y: bool) {
+        self.end_gesture();
+        self.editor.set_flip(x, y);
     }
 }
 
@@ -913,5 +1112,75 @@ mod tests {
         assert_eq!(s.view().project_name, "kn");
         s.undo();
         assert_eq!(s.view().project_name, name0);
+    }
+
+    #[test]
+    fn transport_keys_drive_playback_through_the_wire() {
+        let mut s = session();
+        s.set_mode(EditorMode::Animate);
+        let space = evs(
+            json!([{"type":"key","key":"space","mods":{"ctrl":false,"shift":false,"alt":false}}]),
+        );
+        s.input(space.clone(), false, false);
+        assert!(s.view().animation.playing);
+        for _ in 0..6 {
+            s.tick(100.0);
+        }
+        assert_eq!(s.view().animation.frame, 14);
+        s.input(space, false, false);
+        let v = s.view();
+        assert!(!v.animation.playing);
+        let at = v.animation.frame;
+        let right = evs(
+            json!([{"type":"key","key":"right","mods":{"ctrl":false,"shift":false,"alt":false}}]),
+        );
+        s.input(right, false, true);
+        assert_eq!(s.view().animation.frame, at + 1);
+        // A long stall never skips more than 100 ms of the clip.
+        s.play();
+        s.tick(5000.0);
+        assert!(s.view().animation.frame_f <= (at + 1) as f64 + 2.5 + 1e-6);
+    }
+
+    #[test]
+    fn mode_and_flip_survive_a_new_project() {
+        let mut s = session();
+        s.set_mode(EditorMode::Animate);
+        s.set_flip(true, false);
+        s.set_auto_key(false);
+        s.replace_editor(Editor::new_project());
+        let v = s.view();
+        assert_eq!(v.mode, EditorMode::Animate);
+        assert_eq!(v.flip, [true, false]);
+        assert!(!v.animation.auto_key);
+        assert!(v.animation.clip.is_some());
+    }
+
+    #[test]
+    fn animate_properties_edit_keys_relative_values() {
+        let mut s = session();
+        s.set_mode(EditorMode::Animate);
+        let head = bone_named(&s, "head");
+        s.select_bone(head, false);
+        s.set_frame(4.0);
+        s.edit_begin("rotation");
+        s.set_bone_field(head, BoneField::Rotation, FieldValue::Number(30.0))
+            .unwrap();
+        s.edit_end("rotation");
+        let p = s.view().properties.unwrap();
+        assert!(p.relative);
+        assert!((p.rotation_deg - 30.0).abs() < 1e-3);
+        assert_eq!(p.key_state["rotation"], "keyed");
+        // Setup fields are refused in Animate mode.
+        s.set_bone_field(head, BoneField::Length, FieldValue::Number(99.0))
+            .unwrap();
+        assert_ne!(s.editor.skeleton().unwrap().bones[&head].length, 99.0);
+        // The rest pose is untouched.
+        assert_eq!(
+            rest_2d(s.editor.skeleton().unwrap(), head)
+                .unwrap()
+                .rotation,
+            0.0
+        );
     }
 }

@@ -20,6 +20,33 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState(Mutex::new(EditorSession::new())))
+        .register_uri_scheme_protocol("petunia", |ctx, request| {
+            use tauri::Manager;
+            use tauri::http::{Response, StatusCode, header};
+            // `petunia://localhost/<epoch>/<asset id>`: the PNG bytes of one sprite image.
+            let asset = request
+                .uri()
+                .path()
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let png = {
+                let state = ctx.app_handle().state::<AppState>();
+                let s = commands::lock(&state);
+                s.image_png(&asset)
+            };
+            let builder = Response::builder().header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+            match png {
+                Some(bytes) => builder
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/png")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(bytes),
+                None => builder.status(StatusCode::NOT_FOUND).body(Vec::new()),
+            }
+            .unwrap_or_else(|_| Response::new(Vec::new()))
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_view,
             commands::resize,
@@ -32,6 +59,27 @@ fn main() {
             commands::undo,
             commands::redo,
             commands::set_pixel_mode,
+            commands::set_mode,
+            commands::set_auto_key,
+            commands::tick,
+            commands::play,
+            commands::pause,
+            commands::set_frame,
+            commands::step_frame,
+            commands::jump,
+            commands::set_loop,
+            commands::new_clip,
+            commands::delete_clip,
+            commands::rename_clip,
+            commands::select_clip,
+            commands::set_clip_length,
+            commands::insert_key,
+            commands::delete_key,
+            commands::add_ik,
+            commands::remove_ik,
+            commands::set_ik,
+            commands::bake_ik,
+            commands::set_flip,
             commands::set_project_type,
             commands::set_project_name,
             commands::start_modal,

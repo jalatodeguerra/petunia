@@ -30,6 +30,16 @@ export function keyOf(code: string): Key {
       return "delete";
     case "Home":
       return "home";
+    case "Space":
+      return "space";
+    case "ArrowLeft":
+      return "left";
+    case "ArrowRight":
+      return "right";
+    case "ArrowUp":
+      return "up";
+    case "ArrowDown":
+      return "down";
     default:
       return "other";
   }
@@ -55,10 +65,14 @@ export function buttonOf(b: number): MouseButton | null {
   return b === 0 ? "left" : b === 1 ? "middle" : b === 2 ? "right" : null;
 }
 
+/** Transport keys (play, step, jump to key): the browser must not scroll or click a focused button. */
+export const TRANSPORT_CODES: readonly string[] = ["Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"];
+
 /** Keys whose browser default must be suppressed. */
 export function shouldPreventKey(e: KeyLike, textFocus: boolean, pointerInViewport: boolean): boolean {
   const ctrl = e.ctrlKey || e.metaKey;
   if (e.key === "F5") return true;
+  if (!textFocus && TRANSPORT_CODES.includes(e.code)) return true;
   if (ctrl && !textFocus && ["KeyS", "KeyZ", "KeyY", "KeyR"].includes(e.code)) return true;
   if (ctrl && e.code === "KeyS") return true;
   if (e.code === "Home" && !textFocus) return true;
@@ -157,6 +171,8 @@ export function attachInput(host: InputHost): () => void {
 
   on<KeyboardEvent>(window, "keydown", (e) => {
     const tf = isTextFocus();
+    // Transport keys belong to dialogs and the palette while one is open.
+    if (!tf && TRANSPORT_CODES.includes(e.code) && document.querySelector(".modal-back")) return;
     if (shouldPreventKey(e, tf, inside)) e.preventDefault();
     for (const ev of keyEvents(e)) push(ev, true);
   });

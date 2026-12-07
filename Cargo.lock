@@ -2130,6 +2130,7 @@ dependencies = [
  "glam",
  "petunia_core",
  "petunia_format",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "tempfile",

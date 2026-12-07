@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 
+use petunia_editor::anim::EditorMode;
 use petunia_editor::editor::{Editor, Request};
 use petunia_editor::modal::Op;
 use petunia_editor::session::{BoneField, EditorSession, FieldValue, WireEvent, parse_bone_id};
@@ -111,7 +112,135 @@ macro_rules! simple {
         }
     )*};
 }
-simple!(add_bone, select_all, deselect_all, frame_all, undo, redo);
+simple!(
+    add_bone,
+    select_all,
+    deselect_all,
+    frame_all,
+    undo,
+    redo,
+    play,
+    pause,
+    new_clip,
+    delete_clip,
+    insert_key,
+    delete_key,
+    add_ik,
+    bake_ik
+);
+
+/// `mode`: `"setup"` or `"animate"` (Weights and Paint use `"setup"`).
+#[tauri::command]
+pub fn set_mode(app: AppHandle, state: State<'_, AppState>, mode: String) -> ViewModel {
+    let mut s = lock(&state);
+    match EditorMode::parse(&mode) {
+        Some(m) => s.set_mode(m),
+        None => s.editor.message = format!("Unknown mode {mode:?}"),
+    }
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn set_auto_key(app: AppHandle, state: State<'_, AppState>, on: bool) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_auto_key(on);
+    finish(&app, &s)
+}
+
+/// Advance playback by `dt_ms` of wall-clock time. The webview calls this once per animation
+/// frame while playing, never with a request still in flight.
+#[tauri::command]
+pub fn tick(app: AppHandle, state: State<'_, AppState>, dt_ms: f64) -> ViewModel {
+    let mut s = lock(&state);
+    s.tick(dt_ms);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn set_frame(app: AppHandle, state: State<'_, AppState>, frame: f64) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_frame(frame);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn step_frame(app: AppHandle, state: State<'_, AppState>, delta: i64) -> ViewModel {
+    let mut s = lock(&state);
+    s.step_frames(delta);
+    finish(&app, &s)
+}
+
+/// `to`: `"start"`, `"end"`, `"prev_key"` or `"next_key"`.
+#[tauri::command]
+pub fn jump(app: AppHandle, state: State<'_, AppState>, to: String) -> ViewModel {
+    let mut s = lock(&state);
+    if let Err(e) = s.jump(&to) {
+        s.editor.message = e;
+    }
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn set_loop(app: AppHandle, state: State<'_, AppState>, on: bool) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_loop(on);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn rename_clip(app: AppHandle, state: State<'_, AppState>, name: String) -> ViewModel {
+    let mut s = lock(&state);
+    s.rename_clip(&name);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn select_clip(app: AppHandle, state: State<'_, AppState>, id: String) -> ViewModel {
+    let mut s = lock(&state);
+    if let Err(e) = s.select_clip(&id) {
+        s.editor.message = format!("Select clip failed: {e}");
+    }
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn set_clip_length(app: AppHandle, state: State<'_, AppState>, frames: i64) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_clip_length(frames);
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn remove_ik(app: AppHandle, state: State<'_, AppState>, id: String) -> ViewModel {
+    let mut s = lock(&state);
+    if let Err(e) = s.remove_ik(&id) {
+        s.editor.message = format!("Remove IK failed: {e}");
+    }
+    finish(&app, &s)
+}
+
+/// `field`: `"mix"` or `"bend"` (see `EditorSession::set_ik`).
+#[tauri::command]
+pub fn set_ik(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    field: String,
+    value: f64,
+) -> ViewModel {
+    let mut s = lock(&state);
+    if let Err(e) = s.set_ik(&id, &field, value) {
+        s.editor.message = format!("Edit IK failed: {e}");
+    }
+    finish(&app, &s)
+}
+
+#[tauri::command]
+pub fn set_flip(app: AppHandle, state: State<'_, AppState>, x: bool, y: bool) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_flip(x, y);
+    finish(&app, &s)
+}
 
 #[tauri::command]
 pub fn set_pixel_mode(app: AppHandle, state: State<'_, AppState>, on: bool) -> ViewModel {

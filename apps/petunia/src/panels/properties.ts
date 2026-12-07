@@ -1,4 +1,5 @@
-import { INHERIT_NAMES, type BoneField, type InheritName, type ProjectKind, type PropertiesView, type ViewModel } from "../api";
+import { INHERIT_NAMES, type BoneField, type InheritName, type KeyState, type ProjectKind, type PropertiesView, type ViewModel } from "../api";
+import { ConstraintsPanel, type IkActions } from "./constraints";
 import { button, el } from "../dom";
 import { icon, type IconName } from "../icons";
 import { PROJECT_LABEL, formatField, formatNumber, type FieldKind } from "../logic";
@@ -10,6 +11,7 @@ export interface PropertiesActions {
   setProjectName(name: string): void;
   setProjectType(kind: ProjectKind): void;
   setPixelMode(on: boolean): void;
+  ik: IkActions;
 }
 
 const DRAG_THRESHOLD = 3;
@@ -21,7 +23,7 @@ const TABS: Array<{ id: TabId; icon: IconName; title: string; phase?: string } |
   "gap",
   { id: "skeleton", icon: "skeleton", title: "Skeleton", phase: "P1" },
   { id: "bone", icon: "bone", title: "Bone" },
-  { id: "constraint", icon: "constraint", title: "Bone constraints", phase: "P1" },
+  { id: "constraint", icon: "constraint", title: "Bone constraints" },
   { id: "image", icon: "image", title: "Slot and attachment", phase: "P2" },
   "gap",
   { id: "physics", icon: "physics", title: "Physics", phase: "P3" },
@@ -36,6 +38,7 @@ class NumberField {
   private value = 0;
   private enabled = true;
   private busy = false; // dragging or typing: ignore external updates
+  private key: HTMLElement | null = null;
 
   constructor(
     label: string,
@@ -53,7 +56,8 @@ class NumberField {
     const lock = button("lock", "", { disabled: true, title: "Channel locks arrive in P1" });
     lock.append(icon("lock", 13));
     const key = el("span", "keydot");
-    key.title = "Keyframes arrive in P1";
+    key.title = "Keyframe state (Animate mode)";
+    this.key = key;
     this.root.append(el("span", "flabel", label), this.display, this.input);
     if (opts.lock) this.root.append(lock, key);
     else this.root.append(el("span"), el("span"));
@@ -71,6 +75,14 @@ class NumberField {
       this.a.editBegin(this.field);
     });
     this.input.addEventListener("blur", () => this.finishText());
+  }
+
+  /** Animate mode: whether this channel is keyed at the playhead, animated, pending or untouched. */
+  setKey(state: KeyState): void {
+    if (!this.key) return;
+    this.key.className = `keydot ${state}`;
+    this.key.title =
+      state === "keyed" ? "Keyed at this frame" : state === "animated" ? "Animated (no key at this frame)" : state === "pending" ? "Changed, not keyed yet (I to key)" : "Not animated";
   }
 
   setValue(v: number, enabled: boolean): void {
@@ -193,6 +205,8 @@ export class Properties {
   private readonly boneBody = el("div");
   private readonly boneTitle: { root: HTMLElement; text: HTMLElement };
   private readonly note = el("div", "note");
+  private readonly relNote = el("div", "note", "Animate: offsets from the setup pose (scale is a factor)");
+  private readonly constraints: ConstraintsPanel;
   private readonly name = el("input", "pname-in");
   private readonly inherit = el("select", "select-input");
   private readonly nums = new Map<BoneField, NumberField>();
@@ -234,6 +248,7 @@ export class Properties {
     body.append(this.strip, this.content);
     root.append(head, body);
 
+    this.constraints = new ConstraintsPanel(this.a.ik);
     this.boneTitle = titleRow("bone", "", true);
     this.projectTitle = titleRow("project", "");
     this.buildBone();
@@ -258,6 +273,7 @@ export class Properties {
     this.content.replaceChildren();
     if (t === "bone") this.content.append(this.boneRoot);
     else if (t === "project") this.content.append(this.projectRoot);
+    else if (t === "constraint") this.content.append(this.constraints.root);
     else {
       const d = def && def !== "gap" ? def : undefined;
       const box = el("div", "tab-empty");
@@ -317,7 +333,7 @@ export class Properties {
     const inh = el("div", "frow");
     inh.append(el("span", "flabel", "Inherit"), this.inherit, el("span"), el("span"));
     bone.body.append(num("Length", "length", 0.5, "px", false, false), inh);
-    this.boneBody.append(this.boneTitle.root, nameBox, this.note, xf.root, bone.root);
+    this.boneBody.append(this.boneTitle.root, nameBox, this.note, this.relNote, xf.root, bone.root);
     this.boneRoot.append(this.boneEmpty, this.boneBody);
   }
 
@@ -372,6 +388,7 @@ export class Properties {
       b.disabled = v.modal !== null;
     }
     this.fps.textContent = `${Number(v.fps.toFixed(2))} fps`;
+    this.constraints.update(v);
 
     const p: PropertiesView | null = v.properties;
     this.boneEmpty.hidden = p !== null;
@@ -385,11 +402,15 @@ export class Properties {
     this.note.hidden = p.selectedCount <= 1;
     this.note.textContent = `${p.selectedCount} bones selected (showing the active one)`;
     const en = p.editable;
+    // Name, length and inherit belong to the setup pose; Animate mode only poses.
+    const sEn = p.setupEditable ?? en;
+    this.relNote.hidden = !p.relative;
     if (!this.nameBusy) this.name.value = p.name;
-    this.name.disabled = !en;
-    this.inherit.disabled = !en;
+    this.name.disabled = !sEn;
+    this.inherit.disabled = !sEn;
     this.inherit.value = p.inherit;
-    const set = (f: BoneField, val: number) => this.nums.get(f)?.setValue(val, en);
+    const set = (f: BoneField, val: number) => this.nums.get(f)?.setValue(val, f === "length" ? sEn : en);
+    for (const [f, nf] of this.nums) nf.setKey(p.keyState?.[f] ?? "none");
     set("length", p.length);
     set("x", p.x);
     set("y", p.y);

@@ -13,12 +13,14 @@ use petunia_core::math::{InheritMode, Transform2D};
 use petunia_core::skeleton::{Bone, LocalTransform, Skeleton};
 use petunia_format::{load_project, save_project};
 
+use crate::anim::{AnimState, EditorMode};
 use crate::camera::{Camera2D, take_notches};
-use crate::demo::demo_document;
+use crate::demo::demo_project;
+use crate::images::ImageStore;
 use crate::input::Action;
 use crate::modal::{ModalEvent, ModalSession, Op};
 use crate::picking::pick_bone;
-use crate::pose::{WorldPoses, bone_segment, rest_2d, rest_world_poses};
+use crate::pose::{WorldPoses, bone_segment, rest_2d};
 use crate::selection::Selection;
 
 /// Click tolerance for picking, in screen pixels.
@@ -63,13 +65,38 @@ pub struct Editor {
     pub read_only: Option<String>,
     /// Wheel notches not yet applied to the pixel-mode zoom.
     wheel_accum: f32,
+    /// Which pose the viewport shows and edits.
+    pub mode: EditorMode,
+    pub anim: AnimState,
+    /// Skeleton flip preview `[x, y]` (instance-level `skeleton_scale`), a view setting.
+    pub flip: [bool; 2],
+    /// Pixels of sprite attachments that are not files yet (the demo character).
+    pub images: ImageStore,
+    /// What the running modal operator writes to.
+    pub(crate) modal_kind: ModalKind,
+    /// Bumped whenever the set of image files may have changed (New / Open), so the
+    /// webview drops its texture cache.
+    pub image_epoch: u32,
+}
+
+/// Where a running G / R / S writes its result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum ModalKind {
+    /// Rest pose, through an open history transaction.
+    #[default]
+    Rest,
+    /// Keys at the playhead (auto-key), through an open history transaction.
+    Keys,
+    /// Pending pose edits (auto-key off), nothing in the document.
+    Pending,
 }
 
 impl Editor {
     /// A new project with the demo skeleton.
     pub fn new_project() -> Self {
-        let (doc, skeleton) = demo_document();
-        let mut ed = Self::from_document(doc, skeleton, None);
+        let demo = demo_project();
+        let mut ed = Self::from_document(demo.doc, demo.skeleton, None);
+        ed.images = ImageStore::new(demo.images);
         ed.message = "New project".into();
         ed.frame_all();
         ed
@@ -89,6 +116,12 @@ impl Editor {
             message: String::new(),
             read_only: None,
             wheel_accum: 0.0,
+            mode: EditorMode::Setup,
+            anim: AnimState::default(),
+            flip: [false, false],
+            images: ImageStore::default(),
+            modal_kind: ModalKind::Rest,
+            image_epoch: 0,
         };
         // Nothing drains the crash-recovery journal yet; do not queue events forever.
         ed.history.set_journal_events(false);
@@ -150,7 +183,7 @@ impl Editor {
     }
 
     pub fn poses(&self) -> WorldPoses {
-        self.skeleton().map(rest_world_poses).unwrap_or_default()
+        self.pose_frame().world
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -235,7 +268,11 @@ impl Editor {
                 "this project was opened read-only ({why}); use Save As to write a copy elsewhere"
             ));
         }
+        self.images
+            .write_generated(&self.doc, dir)
+            .map_err(|e| format!("could not write the generated images: {e}"))?;
         save_project(&self.doc, dir).map_err(|e| e.to_string())?;
+        self.images.clear_cache();
         self.history.mark_saved();
         self.path = Some(dir.to_path_buf());
         // A copy written to a new folder is a normal project.
@@ -259,6 +296,10 @@ impl Editor {
     }
 
     fn after_history_change(&mut self) {
+        // The playhead stays, but a deleted clip or removed track must not linger.
+        self.anim.temp.clear();
+        self.anim.clip = self.active_clip_id();
+        self.anim.time = self.playhead();
         let exists: std::collections::BTreeSet<BoneId> = self
             .skeleton()
             .map(|s| s.bones.keys().copied().collect())
@@ -452,20 +493,49 @@ impl Editor {
         self.modal.as_ref().map(|m| m.op)
     }
 
-    /// Start G / R / S on the selection. Opens one history transaction.
+    /// Start G / R / S on the selection. In Setup mode it edits the rest pose; in Animate mode
+    /// the pose at the playhead (keyed when auto-key is on, else a pending edit). Keyed and
+    /// rest edits open one history transaction, so the gesture is one undo step.
     pub fn start_modal(&mut self, op: Op, cursor_screen: Vec2) -> bool {
         if self.modal.is_some() || self.history.in_transaction() {
             return false;
         }
+        if self.mode == EditorMode::Animate {
+            if self.active_clip_id().is_none() {
+                self.message = "Create a clip first".into();
+                return false;
+            }
+            if self.anim.playing {
+                self.pause();
+            }
+        }
         let cursor = self.cursor_world(cursor_screen);
+        let frame = self.pose_frame();
         let Some(sk) = self.skeleton() else {
             return false;
         };
-        let Some(session) = ModalSession::begin(sk, &self.selection.bones, op, cursor) else {
+        let Some(session) = ModalSession::begin_with(
+            sk,
+            &self.selection.bones,
+            op,
+            cursor,
+            self.flip_scale(),
+            &|b| frame.local.get(&b).copied(),
+            &|b| frame.world.get(&b).copied(),
+        ) else {
             self.message = "Select a bone first".into();
             return false;
         };
-        self.history.begin_transaction(op.name());
+        self.modal_kind = match (self.mode, self.anim.auto_key) {
+            (EditorMode::Setup, _) => ModalKind::Rest,
+            (EditorMode::Animate, true) => ModalKind::Keys,
+            (EditorMode::Animate, false) => ModalKind::Pending,
+        };
+        if self.modal_kind == ModalKind::Pending {
+            self.anim.temp_backup = Some(self.anim.temp.clone());
+        } else {
+            self.history.begin_transaction(op.name());
+        }
         self.modal = Some(session);
         true
     }
@@ -476,21 +546,45 @@ impl Editor {
         let Some(m) = &mut self.modal else { return };
         m.handle(ev);
         let results = m.results();
+        let label = m.op.name();
+        let origs: std::collections::BTreeMap<_, _> =
+            m.targets.iter().map(|t| (t.bone, t.orig)).collect();
+        if self.modal_kind == ModalKind::Pending {
+            let mut temp = self.anim.temp_backup.clone().unwrap_or_default();
+            for (bone, ch, v) in self.pose_changes(&results, &origs) {
+                temp.insert((bone, ch), v);
+            }
+            self.anim.temp = temp;
+            return;
+        }
         // Absolute results are recomputed from the start state on every event, so
         // replace the previous ones instead of stacking (coalescing only merges
         // consecutive ops on the same bone, which would grow with bones x moves).
-        let label = m.op.name();
         if let Err(e) = self.history.cancel_transaction(&mut self.doc) {
             self.message = format!("Transform failed: {e}");
             return;
         }
         self.history.begin_transaction(label);
-        for (bone, t) in results {
-            let cmd = Command::SetBoneRest {
-                skeleton: self.skeleton,
-                bone,
-                rest: LocalTransform::D2(t),
-            };
+        let cmds: Vec<Command> = if self.modal_kind == ModalKind::Keys {
+            match self.active_clip_id() {
+                Some(clip) => self
+                    .pose_changes(&results, &origs)
+                    .into_iter()
+                    .map(|(bone, ch, v)| self.key_cmd(clip, bone, ch, v))
+                    .collect(),
+                None => Vec::new(),
+            }
+        } else {
+            results
+                .into_iter()
+                .map(|(bone, t)| Command::SetBoneRest {
+                    skeleton: self.skeleton,
+                    bone,
+                    rest: LocalTransform::D2(t),
+                })
+                .collect()
+        };
+        for cmd in cmds {
             if let Err(e) = self.history.push_to_transaction(&mut self.doc, cmd) {
                 self.message = format!("Transform failed: {e}");
             }
@@ -504,14 +598,23 @@ impl Editor {
 
     pub fn confirm_modal(&mut self) {
         if self.modal.take().is_some() {
-            self.history.commit_transaction();
+            if self.modal_kind == ModalKind::Pending {
+                self.anim.temp_backup = None;
+            } else {
+                self.history.commit_transaction();
+            }
         }
     }
 
     pub fn cancel_modal(&mut self) {
-        if self.modal.take().is_some()
-            && let Err(e) = self.history.cancel_transaction(&mut self.doc)
-        {
+        if self.modal.take().is_none() {
+            return;
+        }
+        if self.modal_kind == ModalKind::Pending {
+            if let Some(b) = self.anim.temp_backup.take() {
+                self.anim.temp = b;
+            }
+        } else if let Err(e) = self.history.cancel_transaction(&mut self.doc) {
             self.message = format!("Cancel failed: {e}");
         }
     }
@@ -538,6 +641,16 @@ impl Editor {
             Action::FrameAll => self.frame_all(),
             Action::StartModal(op) => {
                 self.start_modal(op, cursor);
+            }
+            Action::TogglePlay => self.toggle_play(),
+            Action::StepFrame(d) => self.step_frames(d as i64),
+            Action::JumpStart => self.jump_start(),
+            Action::JumpEnd => self.jump_end(),
+            Action::JumpKey(d) => self.jump_key(d),
+            Action::InsertKey => self.insert_keys(),
+            Action::DeleteKey => self.delete_keys(),
+            Action::AddIk => {
+                self.add_ik_from_selection();
             }
             Action::ModalAxis(a) => self.modal_event(ModalEvent::Axis(a)),
             Action::ModalChar(c) => self.modal_event(ModalEvent::Char(c)),

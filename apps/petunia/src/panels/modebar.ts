@@ -6,6 +6,7 @@ import { MODES, MODE_ACCENT, MODE_LABEL, view3dTooltip, type Mode } from "../log
 export interface ModebarActions {
   setMode(m: Mode): void;
   openPalette(): void;
+  toggleAutoKey(): void;
 }
 
 /** A control that is drawn but not wired yet. */
@@ -29,8 +30,12 @@ export class Modebar {
   private readonly viewSeg = el("div", "seg");
   private readonly btn3d = button("seg-btn", "3D view", { disabled: true });
   private shown: Mode | null = null;
+  private autoKey: HTMLButtonElement | null = null;
 
-  constructor(root: HTMLElement, a: ModebarActions) {
+  constructor(
+    root: HTMLElement,
+    private readonly a: ModebarActions,
+  ) {
     const seg = el("div", "seg");
     seg.setAttribute("role", "group");
     seg.setAttribute("aria-label", "Editor mode");
@@ -55,15 +60,28 @@ export class Modebar {
 
   update(v: ViewModel, mode: Mode): void {
     for (const [m, b] of this.tabs) b.classList.toggle("on", m === mode);
+    if (this.autoKey) {
+      this.autoKey.classList.toggle("on", v.animation.autoKey);
+      this.autoKey.setAttribute("aria-pressed", String(v.animation.autoKey));
+    }
     this.viewSeg.hidden = mode === "paint";
     this.btn3d.title = view3dTooltip(v.projectType);
     if (this.shown === mode) return;
     this.shown = mode;
     const c = this.modeSpecific;
     c.replaceChildren();
+    this.autoKey = null;
     if (mode === "animate") {
-      const auto = stub("auto-key", "Auto-key", "P1");
-      auto.prepend(el("span", "rec-dot"));
+      const auto = button("tgl auto-key", "", {
+        title: "Auto-key: a finished pose edit writes keys at the playhead. Off: the pose is temporary until you insert a key (I).",
+      });
+      auto.append(el("span", "rec-dot"), el("span", "", "Auto-key"));
+      auto.addEventListener("click", () => {
+        this.a.toggleAutoKey();
+        auto.blur();
+      });
+      this.autoKey = auto;
+      auto.classList.toggle("on", v.animation.autoKey);
       c.append(
         stub("", "Onion skin", "P1", "onion"),
         stub("", "Center of mass", "P1", "com"),

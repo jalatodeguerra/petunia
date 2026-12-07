@@ -13,10 +13,14 @@ use petunia_core::math::InheritMode;
 use petunia_core::skeleton::{BlendMode, LayerNode, Skeleton};
 use serde::{Deserialize, Serialize};
 
+use crate::anim::{Channel, EditorMode, clip_frames, relative_of, scalar_key_at};
+use crate::animate::PoseFrame;
 use crate::camera::grid_step;
 use crate::editor::Editor;
 use crate::modal::Op;
 use crate::pose::{bone_segment, rest_2d};
+use crate::sprites::{SpriteView, build_sprites};
+use petunia_core::skeleton::Constraint;
 
 /// Children of every bone reachable from the root, each bone listed once.
 /// Damaged data (a parent cycle through the root) cannot make the outliner
@@ -205,6 +209,57 @@ pub struct PropertiesView {
     pub scale_y: f32,
     pub shear_x_deg: f32,
     pub shear_y_deg: f32,
+    /// Animate mode: the transform fields are offsets from the rest pose (scale is a factor).
+    pub relative: bool,
+    /// Name, length and inherit mode belong to the setup pose (Setup mode only).
+    pub setup_editable: bool,
+    /// Per transform channel (`"x"`, `"rotation"`, `"scale_x"`, ...): `"none"`, `"animated"`
+    /// (the clip has a track), `"keyed"` (a key at the playhead) or `"pending"` (un-keyed edit).
+    pub key_state: std::collections::BTreeMap<&'static str, &'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ClipItem {
+    pub id: String,
+    pub name: String,
+    pub frames: i64,
+    pub fps: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationView {
+    pub auto_key: bool,
+    pub playing: bool,
+    pub looping: bool,
+    pub fps: f32,
+    /// Whole frame under the playhead.
+    pub frame: i64,
+    /// Playhead in (fractional) frames, for a smooth playhead while playing.
+    pub frame_f: f64,
+    /// Last frame of the active clip.
+    pub end: i64,
+    pub clip: Option<String>,
+    pub clips: Vec<ClipItem>,
+    /// Frames with a key on any selected bone.
+    pub keys: Vec<i64>,
+    /// Un-keyed pose edits are pending at the playhead.
+    pub pending: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConstraintView {
+    pub id: String,
+    pub name: String,
+    pub kind: &'static str,
+    pub parent: String,
+    pub child: String,
+    pub target: String,
+    pub mix: f32,
+    pub bend_positive: bool,
+    /// One of the selected bones is part of the constraint.
+    pub involves_selected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -245,6 +300,14 @@ pub struct ViewModel {
     pub outliner: OutlinerView,
     pub properties: Option<PropertiesView>,
     pub modal: Option<ModalView>,
+    pub mode: EditorMode,
+    pub animation: AnimationView,
+    pub sprites: Vec<SpriteView>,
+    pub constraints: Vec<ConstraintView>,
+    /// Skeleton flip preview `[x, y]`.
+    pub flip: [bool; 2],
+    /// Changes when the image files change; keys the webview's texture cache.
+    pub image_epoch: u32,
 }
 
 fn arr(v: Vec2) -> [f32; 2] {
@@ -332,13 +395,38 @@ fn bone_tree_view(sk: &Skeleton, editor: &Editor) -> Option<TreeNode> {
     built.remove(&sk.root_bone)
 }
 
-fn properties_view(sk: &Skeleton, editor: &Editor) -> Option<PropertiesView> {
+fn properties_view(sk: &Skeleton, editor: &Editor, frame: &PoseFrame) -> Option<PropertiesView> {
     let active = editor
         .selection
         .active
         .filter(|b| sk.bones.contains_key(b))?;
-    let t = rest_2d(sk, active)?;
+    let rest = rest_2d(sk, active)?;
     let bone = sk.bones.get(&active)?;
+    let animate = editor.mode == EditorMode::Animate;
+    // Animate mode shows the pose as offsets from the rest pose, like the keys store it.
+    let t = if animate {
+        relative_of(&rest, frame.local.get(&active).unwrap_or(&rest))
+    } else {
+        rest
+    };
+    let mut key_state = std::collections::BTreeMap::new();
+    if animate {
+        let clip = editor.active_clip().map(|(_, c)| c);
+        let time = editor.playhead_ticks();
+        for ch in Channel::ALL {
+            let target = ch.target(active);
+            let state = if editor.anim.temp.contains_key(&(active, ch)) {
+                "pending"
+            } else if clip.is_some_and(|c| scalar_key_at(c, &target, time).is_some()) {
+                "keyed"
+            } else if clip.is_some_and(|c| c.tracks.contains_key(&target)) {
+                "animated"
+            } else {
+                "none"
+            };
+            key_state.insert(ch.name(), state);
+        }
+    }
     Some(PropertiesView {
         bone_id: active.to_string(),
         selected_count: editor.selection.bones.len(),
@@ -353,7 +441,79 @@ fn properties_view(sk: &Skeleton, editor: &Editor) -> Option<PropertiesView> {
         scale_y: t.scale_y,
         shear_x_deg: t.shear_x.to_degrees(),
         shear_y_deg: t.shear_y.to_degrees(),
+        relative: animate,
+        setup_editable: !animate && editor.modal.is_none(),
+        key_state,
     })
+}
+
+fn constraint_views(sk: &Skeleton, editor: &Editor) -> Vec<ConstraintView> {
+    let name = |b: petunia_core::id::BoneId| {
+        sk.bones
+            .get(&b)
+            .map_or_else(|| "?".to_string(), |b| b.name.clone())
+    };
+    sk.constraint_order
+        .iter()
+        .filter_map(|id| Some((id, sk.constraints.get(id)?)))
+        .map(|(id, c)| {
+            let Constraint::TwoBoneIk {
+                name: cname,
+                parent_bone,
+                child_bone,
+                target_bone,
+                mix,
+                bend_positive,
+                ..
+            } = c;
+            ConstraintView {
+                id: id.to_string(),
+                name: cname.clone(),
+                kind: "ik",
+                parent: name(*parent_bone),
+                child: name(*child_bone),
+                target: name(*target_bone),
+                mix: *mix,
+                bend_positive: *bend_positive,
+                involves_selected: c.bones().iter().any(|b| editor.selection.contains(*b)),
+            }
+        })
+        .collect()
+}
+
+fn animation_view(editor: &Editor) -> AnimationView {
+    let ft = editor.anim_frame_ticks();
+    let (clip, looping) = match editor.active_clip() {
+        Some((id, c)) => (Some(id.to_string()), c.looping),
+        None => (None, true),
+    };
+    let sel = &editor.selection.bones;
+    AnimationView {
+        auto_key: editor.anim.auto_key,
+        playing: editor.anim.playing,
+        looping,
+        fps: editor.anim_fps(),
+        frame: editor.frame(),
+        frame_f: editor.playhead() / ft as f64,
+        end: editor.end_frame(),
+        clip,
+        clips: editor
+            .clip_list()
+            .into_iter()
+            .map(|(id, c)| ClipItem {
+                id: id.to_string(),
+                name: c.name.clone(),
+                frames: clip_frames(c.duration, c.fps_hint),
+                fps: c.fps_hint,
+            })
+            .collect(),
+        keys: editor.key_frames(|b| sel.contains(&b)),
+        pending: editor
+            .anim
+            .temp
+            .keys()
+            .any(|(b, _)| sel.contains(b) || sel.is_empty()),
+    }
 }
 
 /// Snapshot the editor for the shell.
@@ -365,9 +525,12 @@ pub fn build_view(editor: &Editor) -> ViewModel {
     };
     let mut properties = None;
     let (mut skeleton_name, mut bone_count, mut slot_count) = (String::new(), 0, 0);
+    let frame = editor.pose_frame();
+    let (mut sprites, mut constraints) = (Vec::new(), Vec::new());
     if let Some(sk) = editor.skeleton() {
-        let poses = editor.poses();
-        for (&id, pose) in &poses {
+        sprites = build_sprites(editor, &frame);
+        constraints = constraint_views(sk, editor);
+        for (&id, pose) in &frame.world {
             let Some((head, tail)) = bone_segment(sk, pose, id) else {
                 continue;
             };
@@ -388,7 +551,7 @@ pub fn build_view(editor: &Editor) -> ViewModel {
             bones: bone_tree_view(sk, editor),
             layers: layer_views(sk, &sk.layers, editor, 0),
         };
-        properties = properties_view(sk, editor);
+        properties = properties_view(sk, editor, &frame);
         skeleton_name = sk.name.clone();
         bone_count = sk.bones.len();
         slot_count = sk.slots.len();
@@ -427,6 +590,12 @@ pub fn build_view(editor: &Editor) -> ViewModel {
             pivot: arr(m.pivot),
             cursor: arr(m.cursor),
         }),
+        mode: editor.mode,
+        animation: animation_view(editor),
+        sprites,
+        constraints,
+        flip: editor.flip,
+        image_epoch: editor.image_epoch,
     }
 }
 

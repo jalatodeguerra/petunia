@@ -13,6 +13,11 @@ export type Key =
   | "backspace"
   | "delete"
   | "home"
+  | "space"
+  | "left"
+  | "right"
+  | "up"
+  | "down"
   | "other";
 export type MouseButton = "left" | "right" | "middle";
 export type WireEvent =
@@ -87,7 +92,66 @@ export interface PropertiesView {
   scaleY: number;
   shearXDeg: number;
   shearYDeg: number;
+  /** Animate mode: the transform fields are offsets from the rest pose (scale is a factor). */
+  relative: boolean;
+  /** Name, length and inherit belong to the setup pose. */
+  setupEditable: boolean;
+  /** Per transform channel ("x", "rotation", "scale_x", ...); empty in Setup mode. */
+  keyState: Record<string, KeyState>;
 }
+export type KeyState = "none" | "animated" | "keyed" | "pending";
+export interface ClipItem {
+  id: string;
+  name: string;
+  frames: number;
+  fps: number;
+}
+export interface AnimationView {
+  autoKey: boolean;
+  playing: boolean;
+  looping: boolean;
+  fps: number;
+  /** Whole frame under the playhead. */
+  frame: number;
+  /** Playhead in fractional frames (smooth while playing). */
+  frameF: number;
+  /** Last frame of the active clip. */
+  end: number;
+  clip: string | null;
+  clips: ClipItem[];
+  /** Frames with a key on any selected bone. */
+  keys: number[];
+  /** Un-keyed pose edits are pending at the playhead. */
+  pending: boolean;
+}
+export interface ConstraintView {
+  id: string;
+  name: string;
+  kind: "ik";
+  parent: string;
+  child: string;
+  target: string;
+  mix: number;
+  bendPositive: boolean;
+  involvesSelected: boolean;
+}
+/** One sprite quad. Draw back to front in list order. */
+export interface SpriteView {
+  slot: string;
+  /** Asset ID; the pixels come from the `petunia` URI scheme. */
+  image: string;
+  /** [a, b, c, d, tx, ty]: x' = a x + c y + tx, y' = b x + d y + ty. */
+  matrix: [number, number, number, number, number, number];
+  /** [left, bottom, right, top] of the quad in attachment space (Y up). */
+  rect: [number, number, number, number];
+  /** [u0, v0, u1, v1], V from the top of the image. */
+  uv: [number, number, number, number];
+  opacity: number;
+  color: [number, number, number];
+  blend: "normal" | "additive" | "multiply" | "screen";
+}
+export type EditorMode = "setup" | "animate";
+export type JumpTarget = "start" | "end" | "prev_key" | "next_key";
 export interface ModalView {
   op: "grab" | "rotate" | "scale";
   pivot: [number, number];
@@ -116,6 +180,12 @@ export interface ViewModel {
   outliner: { bones: TreeNode | null; layers: LayerNodeView[] };
   properties: PropertiesView | null;
   modal: ModalView | null;
+  mode: EditorMode;
+  animation: AnimationView;
+  sprites: SpriteView[];
+  constraints: ConstraintView[];
+  flip: [boolean, boolean];
+  imageEpoch: number;
 }
 
 export type SaveRequest = "save_as" | null;
@@ -164,6 +234,27 @@ export const api = {
   editEnd: (field: string) => call<ViewModel>("edit_end", { field }),
   setBoneField: (bone: string, field: BoneField, value: number | string) =>
     call<ViewModel>("set_bone_field", { bone, field, value }),
+  setMode: (mode: EditorMode) => call<ViewModel>("set_mode", { mode }),
+  setAutoKey: (on: boolean) => call<ViewModel>("set_auto_key", { on }),
+  tick: (dtMs: number) => call<ViewModel>("tick", { dtMs }),
+  play: () => call<ViewModel>("play"),
+  pause: () => call<ViewModel>("pause"),
+  setFrame: (frame: number) => call<ViewModel>("set_frame", { frame }),
+  stepFrame: (delta: number) => call<ViewModel>("step_frame", { delta }),
+  jump: (to: JumpTarget) => call<ViewModel>("jump", { to }),
+  setLoop: (on: boolean) => call<ViewModel>("set_loop", { on }),
+  newClip: () => call<ViewModel>("new_clip"),
+  deleteClip: () => call<ViewModel>("delete_clip"),
+  renameClip: (name: string) => call<ViewModel>("rename_clip", { name }),
+  selectClip: (id: string) => call<ViewModel>("select_clip", { id }),
+  setClipLength: (frames: number) => call<ViewModel>("set_clip_length", { frames }),
+  insertKey: () => call<ViewModel>("insert_key"),
+  deleteKey: () => call<ViewModel>("delete_key"),
+  addIk: () => call<ViewModel>("add_ik"),
+  removeIk: (id: string) => call<ViewModel>("remove_ik", { id }),
+  setIk: (id: string, field: "mix" | "bend", value: number) => call<ViewModel>("set_ik", { id, field, value }),
+  bakeIk: () => call<ViewModel>("bake_ik"),
+  setFlip: (x: boolean, y: boolean) => call<ViewModel>("set_flip", { x, y }),
   newProject: () => call<ViewModel>("new_project"),
   openProject: () => call<ViewModel>("open_project"),
   save: () => call<SaveResult>("save"),

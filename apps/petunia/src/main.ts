@@ -1,7 +1,7 @@
 import "./styles.css";
 import { api, inTauri, type ProjectKind, type ViewModel } from "./api";
 import { buildCommands, type Actions } from "./commands";
-import { el } from "./dom";
+import { button, el } from "./dom";
 import { buildLayout } from "./layout";
 import {
   MODE_ACCENT,
@@ -17,6 +17,7 @@ import { Modebar } from "./panels/modebar";
 import { Outliner } from "./panels/outliner";
 import { Palette } from "./panels/palette";
 import { Properties } from "./panels/properties";
+import type { IkActions } from "./panels/constraints";
 import { StatusBar } from "./panels/statusbar";
 import { BottomPanel } from "./panels/bottom";
 import { ToolShelf } from "./panels/toolshelf";
@@ -41,6 +42,18 @@ function start(): void {
   const vpLabel = el("span", "dim");
   const zoomValue = el("span", "mono");
   areas.vpHeader.append(el("span", "strong", "Viewport"), vpLabel, el("div", "grow"), el("span", "dim", "Zoom"), zoomValue);
+  // Flip preview: the whole skeleton mirrors (instance-level skeleton_scale), nothing is edited.
+  const flipBtns = (["x", "y"] as const).map((axis) => {
+    const b = button("tgl small", `Flip ${axis.toUpperCase()}`, { title: `Mirror the skeleton along ${axis.toUpperCase()} (preview only)` });
+    b.addEventListener("click", () => {
+      actions.toggleFlip(axis);
+      b.blur();
+    });
+    return b;
+  });
+  const flipBox = el("span", "vp-flip");
+  flipBox.append(...flipBtns);
+  areas.vpHeader.insertBefore(flipBox, areas.vpHeader.children[3] ?? null);
   const placeholder = el("div", "vp-placeholder");
   placeholder.hidden = true;
   placeholder.append(
@@ -68,6 +81,7 @@ function start(): void {
     palette.setContext({ view: v, mode });
     vpLabel.textContent = viewportLabel(mode, v.pixelMode);
     zoomValue.textContent = mode === "paint" ? "\u2014" : formatZoom(v.camera.scale);
+    flipBtns.forEach((b, i) => b.classList.toggle("on", v.flip[i] === true));
     renderer.setView(v);
   };
   const run = (p: Promise<ViewModel>) => p.then(apply).catch(report);
@@ -75,6 +89,8 @@ function start(): void {
   const setMode = (m: Mode) => {
     if (m === mode) return;
     mode = m;
+    // Animate edits the pose at the playhead; every other mode works on the rest pose.
+    void run(api.setMode(m === "animate" ? "animate" : "setup"));
     areas.root.style.setProperty("--mode", MODE_ACCENT[m]);
     areas.root.dataset.mode = m;
     placeholder.hidden = m !== "paint";
@@ -130,10 +146,33 @@ function start(): void {
     openPalette: () => palette.open(),
     setMode,
     setProjectType: (k: ProjectKind) => void run(api.setProjectType(k)),
+    togglePlay: () => void run(view?.animation.playing ? api.pause() : api.play()),
+    insertKey: () => void run(api.insertKey()),
+    deleteKey: () => void run(api.deleteKey()),
+    newClip: () => void run(api.newClip()),
+    toggleAutoKey: () => void run(api.setAutoKey(!view?.animation.autoKey)),
+    addIk: () => void run(api.addIk()),
+    bakeIk: () => void run(api.bakeIk()),
+    toggleFlip: (axis) => {
+      const f = view?.flip ?? [false, false];
+      void run(api.setFlip(axis === "x" ? !f[0] : f[0], axis === "y" ? !f[1] : f[1]));
+    },
+  };
+  const ikActions: IkActions = {
+    editBegin: (f) => void run(api.editBegin(f)),
+    editEnd: (f) => void run(api.editEnd(f)),
+    setIk: (id, field, value) => void run(api.setIk(id, field, value)),
+    removeIk: (id) => void run(api.removeIk(id)),
+    addIk: actions.addIk,
+    bakeIk: actions.bakeIk,
   };
 
   const menubar = new MenuBar(areas.menubar, actions);
-  const modebar = new Modebar(areas.modebar, { setMode, openPalette: () => palette.open() });
+  const modebar = new Modebar(areas.modebar, {
+    setMode,
+    openPalette: () => palette.open(),
+    toggleAutoKey: actions.toggleAutoKey,
+  });
   const outliner = new Outliner(areas.outliner, {
     select: (id, shift) => void run(api.selectBone(id, shift)),
   });
@@ -144,8 +183,27 @@ function start(): void {
     setProjectName: (n) => void run(api.setProjectName(n)),
     setProjectType: actions.setProjectType,
     setPixelMode: (on) => void run(api.setPixelMode(on)),
+    ik: ikActions,
   });
-  const bottom = new BottomPanel(areas.bottomHead, areas.bottomBody);
+  const bottom = new BottomPanel(
+    areas.bottomHead,
+    areas.bottomBody,
+    {
+      play: actions.togglePlay,
+      pause: () => void run(api.pause()),
+      jump: (to) => void run(api.jump(to)),
+      stepFrame: (d) => void run(api.stepFrame(d)),
+      // Scrubbing sends only the newest frame, one request at a time.
+      setFrame: (f) => run(api.setFrame(f)),
+      setLoop: (on) => void run(api.setLoop(on)),
+      selectClip: (id) => void run(api.selectClip(id)),
+      newClip: actions.newClip,
+      deleteClip: () => void run(api.deleteClip()),
+      renameClip: (n) => void run(api.renameClip(n)),
+      setLength: (n) => void run(api.setClipLength(n)),
+    },
+    ikActions,
+  );
   const status = new StatusBar(areas.statusbar);
   const shelf = new ToolShelf(areas.vpFrame, (op) => void run(api.startModal(op)));
   const palette = new Palette(areas.root);
@@ -184,6 +242,27 @@ function start(): void {
     }
     if (!e.repeat) setMode(nextMode(mode, e.shiftKey));
   });
+
+  // Playback: one `tick` request per animation frame with the elapsed time, never two in flight.
+  // Rust owns the playhead; a slow request just means the next one carries a longer delta.
+  let ticking = false;
+  let lastTick = 0;
+  const playLoop = (now: number) => {
+    if (view?.animation.playing && !ticking) {
+      const dt = lastTick > 0 ? now - lastTick : 1000 / 60;
+      lastTick = now;
+      ticking = true;
+      api
+        .tick(dt)
+        .then(apply)
+        .catch(report)
+        .finally(() => (ticking = false));
+    } else if (!view?.animation.playing) {
+      lastTick = 0;
+    }
+    requestAnimationFrame(playLoop);
+  };
+  requestAnimationFrame(playLoop);
 
   const ro = new ResizeObserver(() => {
     const r = areas.viewport.getBoundingClientRect();

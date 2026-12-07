@@ -18,6 +18,11 @@ describe("keys", () => {
     expect(keyOf("Home")).toBe("home");
     expect(keyOf("Escape")).toBe("escape");
     expect(keyOf("F1")).toBe("other");
+    expect(keyOf("Space")).toBe("space");
+    expect(keyOf("ArrowLeft")).toBe("left");
+    expect(keyOf("ArrowRight")).toBe("right");
+    expect(keyOf("ArrowUp")).toBe("up");
+    expect(keyOf("ArrowDown")).toBe("down");
   });
   it("emits key + text for printable keys", () => {
     expect(keyEvents(k({}))).toEqual([
@@ -50,6 +55,12 @@ describe("preventDefault rules", () => {
     expect(shouldPreventKey(k({ code: "F5", key: "F5" }), false, false)).toBe(true);
     expect(shouldPreventKey(k({ code: "KeyS", key: "s", ctrlKey: true }), true, false)).toBe(true);
     expect(shouldPreventKey(k({ code: "KeyR", key: "r", ctrlKey: true }), false, false)).toBe(true);
+  });
+  it("keeps transport keys from scrolling or clicking buttons, except while typing", () => {
+    for (const code of ["Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
+      expect(shouldPreventKey(k({ code, key: code }), false, false)).toBe(true);
+      expect(shouldPreventKey(k({ code, key: code }), true, false)).toBe(false);
+    }
   });
   it("consumes keys over the viewport only without text focus", () => {
     expect(shouldPreventKey(k({}), false, true)).toBe(true);

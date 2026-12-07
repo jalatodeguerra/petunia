@@ -12,6 +12,7 @@ rust-version = "1.88"
 petunia_core = { workspace = true, features = ["authoring"] }
 petunia_format = { path = "../petunia_format" }
 glam.workspace = true
+png = "0.18"
 serde.workspace = true
 
 [dev-dependencies]

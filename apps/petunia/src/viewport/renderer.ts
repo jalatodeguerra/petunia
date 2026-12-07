@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { ViewModel } from "../api";
+import { SpriteLayer } from "./sprites";
 import { boneOutline, circlePoints, gridLines, orthoBounds, worldToScreen, type Vec2 } from "./geometry";
 
 // Palette from the UI mockup: near-black canvas, faint grid, red X / green Y axes, light bones, orange selection.
@@ -22,6 +23,7 @@ export class ViewportRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
   private readonly content = new THREE.Group();
+  private readonly sprites = new SpriteLayer(() => this.requestRender());
   private readonly labels: HTMLElement;
   private view: ViewModel | null = null;
   private width = 1;
@@ -37,7 +39,7 @@ export class ViewportRenderer {
     this.labels = document.createElement("div");
     this.labels.className = "vp-labels";
     host.append(this.canvas, this.labels);
-    this.scene.add(this.content);
+    this.scene.add(this.content, this.sprites.group);
     this.camera.position.z = 5;
   }
 
@@ -78,6 +80,7 @@ export class ViewportRenderer {
     this.camera.top = b.top;
     this.camera.bottom = b.bottom;
     this.camera.updateProjectionMatrix();
+    this.sprites.update(v.sprites, v.imageEpoch);
     this.rebuild(v);
     this.renderer.render(this.scene, this.camera);
   }
@@ -194,6 +197,7 @@ export class ViewportRenderer {
   dispose(): void {
     cancelAnimationFrame(this.raf);
     this.clearContent();
+    this.sprites.dispose();
     this.renderer.dispose();
     this.canvas.remove();
     this.labels.remove();
