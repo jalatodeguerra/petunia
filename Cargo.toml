@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/petunia_core", "crates/petunia_format", "crates/petunia_editor", "apps/petunia/src-tauri"]
+members = ["crates/petunia_core", "crates/petunia_format", "crates/petunia_import", "crates/petunia_editor", "apps/petunia/src-tauri"]
 
 [workspace.package]
 version = "0.0.1"

@@ -2145,6 +2145,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "petunia_import"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "petunia_core",
+ "png 0.18.1",
+]
+
+[[package]]
 name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
