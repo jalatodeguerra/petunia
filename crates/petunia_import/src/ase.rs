@@ -471,10 +471,10 @@ fn read_palette(r: &mut Reader, ctx: &mut Ctx) -> Result<(), AseError> {
     if ctx.palette.len() < size {
         ctx.palette.resize(size, [0, 0, 0, 255]);
     }
-    for i in first..=last {
+    for entry in &mut ctx.palette[first..=last] {
         let flags = r.u16()?;
         let c = r.take(4)?;
-        ctx.palette[i] = [c[0], c[1], c[2], c[3]];
+        *entry = [c[0], c[1], c[2], c[3]];
         if flags & 1 != 0 {
             r.string()?;
         }
