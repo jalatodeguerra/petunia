@@ -28,6 +28,9 @@ pub struct GeneratedImage {
 #[derive(Debug, Default)]
 pub struct ImageStore {
     generated: BTreeMap<AssetId, GeneratedImage>,
+    /// Files that belong in the project folder but have nowhere to go yet (imports into an
+    /// untitled project), by project-relative path. The first save writes them.
+    staged: BTreeMap<String, Vec<u8>>,
     sizes: RefCell<BTreeMap<AssetId, Option<(u32, u32)>>>,
 }
 
@@ -58,6 +61,7 @@ impl ImageStore {
     pub fn new(generated: Vec<GeneratedImage>) -> Self {
         Self {
             generated: generated.into_iter().map(|g| (g.asset, g)).collect(),
+            staged: BTreeMap::new(),
             sizes: RefCell::default(),
         }
     }
@@ -74,7 +78,10 @@ impl ImageStore {
         if let Some(s) = self.sizes.borrow().get(&id) {
             return *s;
         }
-        let size = self.read_header(doc, dir, id);
+        let size = match doc.assets.get(&id).and_then(|a| self.staged.get(&a.path)) {
+            Some(bytes) => png_size(bytes),
+            None => self.read_header(doc, dir, id),
+        };
         self.sizes.borrow_mut().insert(id, size);
         size
     }
@@ -92,9 +99,60 @@ impl ImageStore {
         if let Some(g) = self.generated.get(&id) {
             return Some(g.png.clone());
         }
+        if let Some(bytes) = doc.assets.get(&id).and_then(|a| self.staged.get(&a.path)) {
+            return png_size(bytes).map(|_| bytes.clone());
+        }
         let path = resolve_asset(dir?, &doc.assets.get(&id)?.path)?;
         let bytes = std::fs::read(path).ok()?;
         png_size(&bytes).map(|_| bytes)
+    }
+
+    /// Keep `bytes` in memory for project-relative `path` until the project has a folder.
+    pub fn stage(&mut self, path: &str, bytes: Vec<u8>) {
+        self.staged.insert(path.to_string(), bytes);
+        self.clear_cache();
+    }
+
+    pub fn staged_paths(&self) -> impl Iterator<Item = &str> {
+        self.staged.keys().map(String::as_str)
+    }
+
+    /// The bytes of any project file: staged, generated or on disk under `dir`.
+    pub fn read_path(&self, dir: Option<&Path>, rel: &str) -> Option<Vec<u8>> {
+        if let Some(b) = self.staged.get(rel) {
+            return Some(b.clone());
+        }
+        if let Some(g) = self.generated.values().find(|g| g.path == rel) {
+            return Some(g.png.clone());
+        }
+        std::fs::read(resolve_asset(dir?, rel)?).ok()
+    }
+
+    /// Write every staged file under `dir`, overwriting. With `forget`, drop them afterwards
+    /// (they are on disk now).
+    pub fn write_staged(&mut self, dir: &Path, forget: bool) -> std::io::Result<()> {
+        for (rel, bytes) in &self.staged {
+            let p = Path::new(rel);
+            if p.components().any(|c| !matches!(c, Component::Normal(_))) {
+                continue;
+            }
+            let full = dir.join(p);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(full, bytes)?;
+        }
+        if forget {
+            self.staged.clear();
+            self.clear_cache();
+        }
+        Ok(())
+    }
+
+    /// Drop staged files that were written to the project folder.
+    pub fn clear_staged(&mut self) {
+        self.staged.clear();
+        self.clear_cache();
     }
 
     /// Forget cached sizes (after the project folder changed).

@@ -308,6 +308,10 @@ pub struct ViewModel {
     pub flip: [bool; 2],
     /// Changes when the image files change; keys the webview's texture cache.
     pub image_epoch: u32,
+    /// An unanswered "recover unsaved changes?" question.
+    pub recovery: Option<crate::io::RecoveryView>,
+    /// Imported source files, for the live-reload dialog.
+    pub sources: Vec<crate::io::SourceView>,
 }
 
 fn arr(v: Vec2) -> [f32; 2] {
@@ -596,6 +600,8 @@ pub fn build_view(editor: &Editor) -> ViewModel {
         constraints,
         flip: editor.flip,
         image_epoch: editor.image_epoch,
+        recovery: editor.recovery_view(),
+        sources: editor.sources_view(),
     }
 }
 

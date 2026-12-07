@@ -10,9 +10,12 @@ use petunia_core::math::Transform2D;
 use serde::Deserialize;
 
 use crate::anim::{Channel, EditorMode};
+use std::path::{Path, PathBuf};
+
 use crate::editor::{Editor, Request, ViewRect};
 use crate::gesture::{Gesture, Step};
 use crate::input::{Button, InputEvent, InputRouter, Key, Mods, RouterCtx};
+use crate::io::{ImportKind, ImportSummary, RecoveryKind};
 use crate::modal::Op;
 use crate::view::{InheritName, ProjectKind, ViewModel, build_view};
 
@@ -207,6 +210,10 @@ impl EditorSession {
     /// Swap in another editor (after New / Open), keeping the viewport size.
     pub fn replace_editor(&mut self, mut editor: Editor) {
         self.end_gesture();
+        // The project being left is gone for good (the shell asked the user first): its
+        // journal and snapshot must not come back as a false crash.
+        self.editor.retire();
+        editor.io.autosave_root = self.editor.io.autosave_root.clone();
         editor.view = self.editor.view;
         // The mode, auto-key and flip are view state of the session, not of a project.
         editor.anim.auto_key = self.editor.anim.auto_key;
@@ -217,6 +224,109 @@ impl EditorSession {
         self.editor.set_mode(mode);
         self.router = InputRouter::new();
         self.editor.frame_all();
+    }
+
+    // ----- import, live reload, export, recovery (see io.rs and export.rs) -----
+
+    /// Where untitled projects are snapshotted.
+    pub fn set_autosave_root(&mut self, root: PathBuf) {
+        self.editor.io.autosave_root = Some(root);
+    }
+
+    /// At startup: offer the newest snapshot of an untitled project a crash left behind.
+    pub fn check_startup_recovery(&mut self) {
+        let Some(root) = self.editor.io.autosave_root.clone() else {
+            return;
+        };
+        if self.editor.is_dirty() || self.editor.io.recovery.is_some() {
+            return;
+        }
+        let own = self.editor.io.snapshot_dir();
+        if let Some(offer) = Editor::scan_snapshots(&root, own.as_deref())
+            .into_iter()
+            .next()
+        {
+            self.editor.io.recovery = Some(offer);
+        }
+    }
+
+    /// Answer the recovery question. `accept` recovers; otherwise the data is discarded, or with
+    /// `keep` left on disk (a refused journal the user wants to look at).
+    pub fn resolve_recovery(&mut self, accept: bool, keep: bool) -> Result<(), String> {
+        self.end_gesture();
+        let Some(offer) = self.editor.io.recovery.clone() else {
+            return Ok(());
+        };
+        match (offer.kind, accept) {
+            (RecoveryKind::Untitled, true) => {
+                let ed = Editor::from_snapshot(&offer.dir)?;
+                // Replace first: `replace_editor` retires the old editor, which must not touch
+                // the snapshot being recovered (it belongs to another session id).
+                self.replace_editor(ed);
+                Editor::remove_snapshot_dir(&offer.dir);
+                Ok(())
+            }
+            (RecoveryKind::Untitled, false) => {
+                Editor::remove_snapshot_dir(&offer.dir);
+                self.editor.io.recovery = None;
+                self.editor.message = "Discarded the autosave".into();
+                Ok(())
+            }
+            (RecoveryKind::Journal, true) => self.editor.accept_recovery(),
+            (RecoveryKind::Journal, false) => self.editor.discard_recovery(keep),
+        }
+    }
+
+    /// Import a file into the current skeleton, or into a new project.
+    pub fn import_file(
+        &mut self,
+        file: &Path,
+        kind: ImportKind,
+        into_new_project: bool,
+    ) -> Result<ImportSummary, String> {
+        self.end_gesture();
+        if !into_new_project {
+            return self.editor.import_file(file, kind);
+        }
+        let mut ed = Editor::blank_project();
+        let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned());
+        if let Some(stem) = stem {
+            ed.doc.settings.name = stem;
+        }
+        let summary = ed.import_file(file, kind)?;
+        self.replace_editor(ed);
+        Ok(summary)
+    }
+
+    /// Run due reloads, journal flushes and snapshots. True when the view changed.
+    pub fn poll(&mut self) -> bool {
+        let now = self.editor.io.now_ms();
+        self.editor.poll_background(now)
+    }
+
+    /// Window focus: check every live source for a change right away.
+    pub fn rescan_sources(&mut self) {
+        self.editor.rescan_sources();
+    }
+
+    pub fn set_source_live(&mut self, path: &str, live: bool) -> Result<(), String> {
+        self.editor.set_source_paused(path, !live)
+    }
+
+    /// Reload one source now, whatever the watcher says.
+    pub fn reload_source_now(&mut self, path: &str) -> Result<(), String> {
+        self.end_gesture();
+        self.editor.reload_source(path, true).map(|_| ())
+    }
+
+    /// Before the app closes: write what is pending, so a crash right after loses nothing.
+    pub fn flush_pending(&mut self) {
+        self.editor.flush_now();
+    }
+
+    /// The user quit and chose not to save: delete the recovery data.
+    pub fn discard_recovery_data(&mut self) {
+        self.editor.retire();
     }
 
     /// Viewport size in CSS pixels. The first call also frames everything.

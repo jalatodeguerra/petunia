@@ -31,6 +31,13 @@ export interface Actions {
   addIk(): void;
   bakeIk(): void;
   toggleFlip(axis: "x" | "y"): void;
+  importAseprite(): void;
+  importPng(): void;
+  importAsepriteAsNewProject(): void;
+  liveReloadSources(): void;
+  exportSheet(): void;
+  exportGif(): void;
+  exportRuntime(): void;
 }
 
 export interface Entry extends Cmd {
@@ -68,7 +75,12 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       real("File", "Save", a.save, { key: "Ctrl+S" }),
       real("File", "Save As...", a.saveAs, { key: "Ctrl+Shift+S" }),
       "sep",
-      later("File", "Import image", "P1"),
+      real("File", "Import Aseprite...", a.importAseprite, { enabled: idle }),
+      real("File", "Import PNG...", a.importPng, { enabled: idle }),
+      real("File", "Import Aseprite as new project...", a.importAsepriteAsNewProject, { enabled: idle }),
+      real("File", "Live reload sources...", a.liveReloadSources, {
+        enabled: (c) => (c.view?.sources.length ?? 0) > 0,
+      }),
       "sep",
       real("File", "Quit", a.quit),
     ],
@@ -121,8 +133,9 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       later("Paint", "Fill", "P2", "G"),
     ],
     Export: [
-      later("Export", "Spritesheet and atlas", "P3"),
-      later("Export", "Runtime JSON", "P3"),
+      real("Export", "Sprite sheet (PNG + JSON)...", a.exportSheet, { enabled: idle }),
+      real("Export", "GIF animation...", a.exportGif, { enabled: idle }),
+      real("Export", "Runtime JSON (Godot)...", a.exportRuntime, { enabled: idle }),
       later("Export", "PNG sequence", "P3"),
     ],
     Help: [

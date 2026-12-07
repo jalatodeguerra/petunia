@@ -18,6 +18,7 @@ use crate::camera::{Camera2D, take_notches};
 use crate::demo::demo_project;
 use crate::images::ImageStore;
 use crate::input::Action;
+use crate::io::IoState;
 use crate::modal::{ModalEvent, ModalSession, Op};
 use crate::picking::pick_bone;
 use crate::pose::{WorldPoses, bone_segment, rest_2d};
@@ -77,6 +78,8 @@ pub struct Editor {
     /// Bumped whenever the set of image files may have changed (New / Open), so the
     /// webview drops its texture cache.
     pub image_epoch: u32,
+    /// Import, live reload, journal and snapshot state (see `io.rs`).
+    pub io: IoState,
 }
 
 /// Where a running G / R / S writes its result.
@@ -102,6 +105,18 @@ impl Editor {
         ed
     }
 
+    /// An empty untitled project: no skeleton yet (an import creates it).
+    pub fn blank_project() -> Self {
+        let doc = Document::new(petunia_core::doc::ProjectSettings {
+            name: "Untitled".into(),
+            pixel_mode: true,
+            ..petunia_core::doc::ProjectSettings::default()
+        });
+        let mut ed = Self::from_document(doc, IdGen::from_entropy().mint::<SkeletonId>(), None);
+        ed.message = "New project".into();
+        ed
+    }
+
     fn from_document(doc: Document, skeleton: SkeletonId, path: Option<PathBuf>) -> Self {
         let mut ed = Self {
             doc,
@@ -122,9 +137,8 @@ impl Editor {
             images: ImageStore::default(),
             modal_kind: ModalKind::Rest,
             image_epoch: 0,
+            io: IoState::default(),
         };
-        // Nothing drains the crash-recovery journal yet; do not queue events forever.
-        ed.history.set_journal_events(false);
         let root = ed.skeleton().map(|s| s.root_bone);
         if let Some(r) = root {
             ed.selection.set_only(r);
@@ -152,22 +166,14 @@ impl Editor {
         }
         let doc = loaded.doc;
         let first = doc.skeletons.keys().next().copied();
-        let (doc, skeleton, fresh) = match first {
-            Some(s) => (doc, s, false),
-            None => (doc, IdGen::from_entropy().mint::<SkeletonId>(), true),
-        };
+        let skeleton = first.unwrap_or_else(|| IdGen::from_entropy().mint::<SkeletonId>());
         let mut ed = Self::from_document(doc, skeleton, Some(dir.to_path_buf()));
         ed.read_only = read_only;
-        if fresh {
-            // A project without a skeleton gets an empty one as an undoable step.
-            let mut ids = IdGen::from_entropy();
-            let sk = Skeleton::new_2d("Skeleton", ids.mint(), ids.mint());
-            let root = sk.root_bone;
-            let id = ed.skeleton;
-            let _ = ed
-                .history
-                .execute(&mut ed.doc, Command::AddSkeleton { id, skeleton: sk });
-            ed.selection.set_only(root);
+        notes.extend(ed.io_after_open(dir));
+        // A project without a skeleton gets an empty one as an undoable step, unless a journal
+        // is waiting: the question comes first and the skeleton after the answer.
+        if ed.io.recovery.is_none() {
+            ed.ensure_skeleton();
         }
         ed.message = if notes.is_empty() {
             format!("Opened {}", dir.display())
@@ -268,17 +274,49 @@ impl Editor {
                 "this project was opened read-only ({why}); use Save As to write a copy elsewhere"
             ));
         }
+        if self.io.recovery.is_some() {
+            return Err("Answer the recovery question before saving".into());
+        }
         self.images
             .write_generated(&self.doc, dir)
             .map_err(|e| format!("could not write the generated images: {e}"))?;
+        self.images
+            .write_staged(dir, false)
+            .map_err(|e| format!("could not write the imported files: {e}"))?;
+        // Save As into another folder: keep the project self-contained by bringing its files along.
+        if let Some(old) = self.path.clone().filter(|_| !is_current) {
+            self.copy_assets(&old, dir);
+        }
         save_project(&self.doc, dir).map_err(|e| e.to_string())?;
-        self.images.clear_cache();
+        self.images.clear_staged();
         self.history.mark_saved();
         self.path = Some(dir.to_path_buf());
         // A copy written to a new folder is a normal project.
         self.read_only = None;
+        self.io_after_save();
         self.message = format!("Saved {}", dir.display());
         Ok(())
+    }
+
+    /// Copy the files the document refers to (images, sources) from `from` to `to`, skipping
+    /// what is already there.
+    fn copy_assets(&self, from: &Path, to: &Path) {
+        for a in self.doc.assets.values() {
+            let (Some(src), Some(rel)) = (
+                crate::images::resolve_asset(from, &a.path),
+                Some(a.path.replace('\\', "/")),
+            ) else {
+                continue;
+            };
+            let dst = to.join(&rel);
+            if dst.exists() || rel.split('/').any(|c| c == "..") {
+                continue;
+            }
+            if let Some(parent) = dst.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(src, dst);
+        }
     }
 
     // ----- undo / redo -----
@@ -295,7 +333,7 @@ impl Editor {
         ok
     }
 
-    fn after_history_change(&mut self) {
+    pub(crate) fn after_history_change(&mut self) {
         // The playhead stays, but a deleted clip or removed track must not linger.
         self.anim.temp.clear();
         self.anim.clip = self.active_clip_id();
@@ -478,6 +516,17 @@ impl Editor {
                     min = min.min(p);
                     max = max.max(p);
                 }
+            }
+        }
+        // Sprites count too: a freshly imported file may have a single bone and all its size in pixels.
+        let frame = self.pose_frame();
+        for s in crate::sprites::build_sprites(self, &frame) {
+            let [a, b, c, d, tx, ty] = s.matrix;
+            let [x0, y0, x1, y1] = s.rect;
+            for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                let p = Vec2::new(a * x + c * y + tx, b * x + d * y + ty);
+                min = min.min(p);
+                max = max.max(p);
             }
         }
         if min.x > max.x {
@@ -1193,7 +1242,8 @@ mod tests {
         assert_ne!(e.doc, before);
         e.confirm_modal();
         // The undo entry holds forward + inverse ops: bounded by the target count,
-        // not by targets x moves.
+        // not by targets x moves. (The journal queue is not the undo entry.)
+        e.history.take_journal_events();
         let ops = format!("{:?}", e.history).matches("SetBoneRest").count();
         assert!(ops <= 2 * n_targets, "{ops} ops recorded");
         assert!(e.undo());
@@ -1210,10 +1260,10 @@ mod tests {
     }
 
     #[test]
-    fn journal_events_are_not_queued() {
+    fn edits_are_queued_for_the_journal() {
         let mut e = editor();
         let head = bone_named(&e, "head");
         e.set_rest(head, Transform2D::from_xy(1.0, 2.0));
-        assert!(e.history.take_journal_events().is_empty());
+        assert!(!e.history.take_journal_events().is_empty());
     }
 }

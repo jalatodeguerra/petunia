@@ -351,3 +351,18 @@ button:focus-visible, input:focus-visible { outline: 2px solid #8cc4ff; outline-
 .pane.collapsed { flex: none !important; height: auto !important; }
 .pane.collapsed > .pane-fill { display: none; }
 .outliner-pane.fill { flex: 1; height: auto !important; }
+
+/* Import / export / recovery dialogs */
+.modal.wide { min-width: 420px; max-width: 560px; }
+.modal-body { margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; }
+.form-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.form-row > .lbl { color: var(--dim, #9a9a9a); flex: 0 0 auto; }
+.form-row input.num { width: 72px; }
+.form-row input[type="text"], .form-row select { min-width: 200px; }
+.clip-list { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow: auto; align-items: flex-start; }
+.clip-item { display: flex; gap: 6px; align-items: center; }
+.form-error, .report .warn, .source-info .warn { color: #e8a04a; }
+.report { display: flex; flex-direction: column; gap: 4px; white-space: pre-wrap; word-break: break-word; }
+.source-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid #333; }
+.source-info { flex: 1; min-width: 0; overflow: hidden; }
+.source-info .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

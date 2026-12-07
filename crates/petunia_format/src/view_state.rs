@@ -2,7 +2,7 @@
 //! selection. Never shared through Git, and never fatal: a missing or
 //! corrupt file just yields the default state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -30,6 +30,63 @@ pub struct Selection {
     pub layer_groups: BTreeSet<LayerGroupId>,
 }
 
+/// Last-used export options of this project. Per user, so it lives here and not in the document.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+    /// Clip IDs (hex) to export; empty means every clip.
+    pub clips: Vec<String>,
+    /// `"packed"` or `"grid"`.
+    pub layout: String,
+    /// Grid columns; 0 picks a near-square grid.
+    pub columns: u32,
+    pub scale: u32,
+    pub padding: u32,
+    pub trim: bool,
+    /// Clip ID (hex) of the last GIF export; empty means every clip.
+    pub gif_clip: String,
+    pub gif_scale: u32,
+    /// File stem of the runtime export.
+    pub runtime_name: String,
+    pub runtime_bone_ids: bool,
+    /// Folder of the last export.
+    pub last_dir: String,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            clips: Vec::new(),
+            layout: "packed".into(),
+            columns: 0,
+            scale: 1,
+            padding: 1,
+            trim: true,
+            gif_clip: String::new(),
+            gif_scale: 1,
+            runtime_name: String::new(),
+            runtime_bone_ids: false,
+            last_dir: String::new(),
+        }
+    }
+}
+
+/// Where an imported source file really lives, and whether live reload is paused.
+/// Per user: the origin is a path on this machine.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct SourceLink {
+    /// Absolute path of the file the user imported from (outside the project folder).
+    /// Empty when the project's own copy is the source.
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub paused: bool,
+    /// FNV hash of the file bytes the document was last built from; 0 when unknown. A different
+    /// hash at the next start means the file changed while Petunia was closed.
+    #[serde(default)]
+    pub hash: u64,
+}
+
 /// IDs are globally unique random values, so plain sets suffice.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ViewState {
@@ -52,6 +109,11 @@ pub struct ViewState {
     pub collapsed_layer_groups: BTreeSet<LayerGroupId>,
     #[serde(default)]
     pub selection: Selection,
+    #[serde(default)]
+    pub export: ExportSettings,
+    /// Imported source files by project-relative path.
+    #[serde(default)]
+    pub sources: BTreeMap<String, SourceLink>,
 }
 
 impl Default for ViewState {
@@ -67,6 +129,8 @@ impl Default for ViewState {
             locked_layer_groups: BTreeSet::new(),
             collapsed_layer_groups: BTreeSet::new(),
             selection: Selection::default(),
+            export: ExportSettings::default(),
+            sources: BTreeMap::new(),
         }
     }
 }
