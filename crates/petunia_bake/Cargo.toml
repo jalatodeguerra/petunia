@@ -1,0 +1,19 @@
+[package]
+name = "petunia_bake"
+description = "Pure CPU baking for Petunia: frame rendering, sprite sheets, GIF and runtime JSON export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+petunia_core = { workspace = true, features = ["authoring", "runtime-json"] }
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+png = "0.18"
+gif = "0.14"
+
+[dev-dependencies]
+petunia_format = { path = "../petunia_format" }

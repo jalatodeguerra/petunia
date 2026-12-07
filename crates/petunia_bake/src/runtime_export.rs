@@ -1,0 +1,221 @@
+//! Runtime export: `runtime_format::v1` JSON plus the atlas PNG page(s) it points at.
+//!
+//! # How images are referenced
+//!
+//! The v1 file already carries what a runtime needs, so the format is unchanged:
+//!
+//! - Every `Sprite` attachment and every `Sequence` cel names an **atlas region index**
+//!   (`region`). Linked cels and equal sprites share one index.
+//! - `atlas.regions[i]` gives `page` (index into `atlas.pages`), `rect` = `[x, y, w, h]` in
+//!   page pixels (origin top-left, Y down), `rotated` (always `false` here), `trim_offset` =
+//!   `[x, y]` of the stored rect inside the original image, and `original_size` = `[w, h]` of
+//!   the original image.
+//! - `atlas.pages[p].image_path` is the PNG file name, relative to the JSON file's folder.
+//! - Sprite `pivot` and cel `offset` are relative to the top-left of the **original, untrimmed**
+//!   image (the asset's `region` sub-rectangle for sprites). A runtime draws the stored rect
+//!   `trim_offset` pixels in from that corner. Fully transparent images are stored as a
+//!   1x1 transparent pixel.
+//! - Raster (drawn) cels are flattened to one image per cel; their tile bounding-box corner is
+//!   folded into the cel `offset`, so runtimes need no extra rule.
+//!
+//! Regions with identical pixels share one rectangle on the page. Pixels near the edges are
+//! extruded by `extrude` pixels and separated by `padding` to avoid bleeding when filtered.
+
+use std::path::Path;
+
+use glam::Vec2;
+use petunia_core::doc::Document;
+use petunia_core::id::{ClipId, SkeletonId};
+use petunia_core::runtime::CompiledAttachmentKind;
+use petunia_core::runtime_format::v1::{self, Atlas, AtlasPage, AtlasRegion, RuntimeFile};
+
+use crate::error::BakeError;
+use crate::image::Image;
+use crate::packer::pack_pages;
+use crate::scene::Scene;
+use crate::sheet::{blit_extruded, dedupe_images};
+use crate::source::ImageSource;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RuntimeExportOptions {
+    /// File stem: writes `<name>.json` and `<name>.atlas.png` (`<name>.atlas<N>.png` for several pages).
+    pub name: String,
+    /// Largest page side in pixels.
+    pub max_page_size: u32,
+    pub padding: u32,
+    pub extrude: u32,
+    /// Store only the non-transparent part of each image.
+    pub trim: bool,
+    pub dedupe: bool,
+    pub power_of_two: bool,
+    /// Write the `bone_ids` table (for hot reload).
+    pub include_bone_ids: bool,
+}
+
+impl Default for RuntimeExportOptions {
+    fn default() -> Self {
+        Self {
+            name: "skeleton".into(),
+            max_page_size: 2048,
+            padding: 1,
+            extrude: 1,
+            trim: true,
+            dedupe: true,
+            power_of_two: false,
+            include_bone_ids: false,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExportFile {
+    /// Relative path, `/` separated.
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct RuntimeExport {
+    pub json_path: String,
+    pub json: String,
+    /// Atlas page PNGs.
+    pub pages: Vec<ExportFile>,
+    /// The structured form of `json`.
+    pub file: RuntimeFile,
+}
+
+impl RuntimeExport {
+    /// Every file of the export, JSON first.
+    pub fn files(&self) -> Vec<ExportFile> {
+        let mut v = vec![ExportFile {
+            path: self.json_path.clone(),
+            bytes: self.json.clone().into_bytes(),
+        }];
+        v.extend(self.pages.iter().cloned());
+        v
+    }
+
+    pub fn write_to_dir(&self, dir: &Path) -> Result<(), BakeError> {
+        std::fs::create_dir_all(dir)?;
+        for f in self.files() {
+            let mut p = dir.to_path_buf();
+            p.extend(f.path.split('/'));
+            std::fs::write(p, &f.bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// Compile `skeleton` and the chosen clips (`None` = every clip of the skeleton), pack all the
+/// pixels they can show into an atlas and produce the runtime JSON and page PNGs.
+pub fn export_runtime(
+    doc: &Document,
+    skeleton: SkeletonId,
+    clips: Option<&[ClipId]>,
+    images: &dyn ImageSource,
+    opts: &RuntimeExportOptions,
+) -> Result<RuntimeExport, BakeError> {
+    if opts.name.is_empty() || opts.name.contains(['/', '\\']) {
+        return Err(BakeError::Invalid(
+            "export name must be a plain file stem".into(),
+        ));
+    }
+    let scene = Scene::new(doc, skeleton, images)?;
+    let compiled: Vec<_> = scene
+        .compile_clips(doc, clips)?
+        .into_iter()
+        .map(|(_, c)| c.clip)
+        .collect();
+
+    // Region pixels, trimmed.
+    let mut stored: Vec<Image> = Vec::with_capacity(scene.regions.len());
+    let mut trim: Vec<[i32; 2]> = Vec::with_capacity(scene.regions.len());
+    let mut original: Vec<[u32; 2]> = Vec::with_capacity(scene.regions.len());
+    for r in &scene.regions {
+        original.push([r.image.width, r.image.height]);
+        if opts.trim {
+            trim.push([r.content.x, r.content.y]);
+            stored.push(r.image.crop(r.content));
+        } else {
+            trim.push([0, 0]);
+            stored.push(r.image.clone());
+        }
+    }
+
+    // Pack uniques.
+    let (unique_of, uniques) = dedupe_images(&stored, opts.dedupe);
+    let e = opts.extrude;
+    let pad = opts.padding;
+    let sizes: Vec<(u32, u32)> = uniques
+        .iter()
+        .map(|&u| {
+            (
+                stored[u].width + 2 * e + pad,
+                stored[u].height + 2 * e + pad,
+            )
+        })
+        .collect();
+    let (placements, dims) = if sizes.is_empty() {
+        (Vec::new(), vec![(1, 1)])
+    } else {
+        pack_pages(&sizes, pad, 0, opts.power_of_two, opts.max_page_size)?
+    };
+    let mut pages: Vec<Image> = dims.iter().map(|&(w, h)| Image::new(w, h)).collect();
+    for (k, &u) in uniques.iter().enumerate() {
+        let p = placements[k];
+        blit_extruded(&mut pages[p.page], &stored[u], p.x + e, p.y + e, e);
+    }
+    let page_name = |i: usize| {
+        if pages.len() == 1 {
+            format!("{}.atlas.png", opts.name)
+        } else {
+            format!("{}.atlas{}.png", opts.name, i)
+        }
+    };
+    let atlas = Atlas {
+        pages: (0..pages.len())
+            .map(|i| AtlasPage {
+                image_path: page_name(i),
+            })
+            .collect(),
+        regions: (0..stored.len())
+            .map(|i| {
+                let p = placements[unique_of[i]];
+                AtlasRegion {
+                    page: p.page as u32,
+                    rect: [p.x + e, p.y + e, stored[i].width, stored[i].height],
+                    rotated: false,
+                    trim_offset: trim[i],
+                    original_size: original[i],
+                }
+            })
+            .collect(),
+    };
+
+    // Fold raster tile origins into cel offsets.
+    let mut rig = scene.rig.clone();
+    for a in &mut rig.attachments {
+        if let CompiledAttachmentKind::Sequence { cels } = &mut a.kind {
+            for c in cels {
+                let o = scene.regions[c.region as usize].origin;
+                c.offset += Vec2::new(o.0 as f32, o.1 as f32);
+            }
+        }
+    }
+
+    let file = v1::to_runtime_file(&rig, &compiled, atlas, opts.include_bone_ids);
+    let json = v1::to_json(&file);
+    let mut out_pages = Vec::with_capacity(pages.len());
+    for (i, img) in pages.iter().enumerate() {
+        out_pages.push(ExportFile {
+            path: page_name(i),
+            bytes: img.to_png()?,
+        });
+    }
+    Ok(RuntimeExport {
+        json_path: format!("{}.json", opts.name),
+        json,
+        pages: out_pages,
+        file,
+    })
+}
