@@ -35,9 +35,18 @@ impl Skeleton {
     /// A new 2D skeleton with a root bone at the origin and an empty default skin.
     pub fn new_2d(name: impl Into<String>, root_bone: BoneId, default_skin: SkinId) -> Self {
         let mut bones = BTreeMap::new();
-        bones.insert(root_bone, Bone::new_2d("root", None, Transform2D::IDENTITY, 0.0));
+        bones.insert(
+            root_bone,
+            Bone::new_2d("root", None, Transform2D::IDENTITY, 0.0),
+        );
         let mut skins = BTreeMap::new();
-        skins.insert(default_skin, Skin { name: "default".into(), attachments: BTreeMap::new() });
+        skins.insert(
+            default_skin,
+            Skin {
+                name: "default".into(),
+                attachments: BTreeMap::new(),
+            },
+        );
         Self {
             name: name.into(),
             kind: SkeletonKind::D2,
@@ -126,11 +135,20 @@ impl Skeleton {
     }
 
     /// Attachment payload for `(slot, attachment)` in `skin`, falling back to the default skin.
-    pub fn attachment(&self, skin: SkinId, slot: SlotId, attachment: AttachmentId) -> Option<&Attachment> {
+    pub fn attachment(
+        &self,
+        skin: SkinId,
+        slot: SlotId,
+        attachment: AttachmentId,
+    ) -> Option<&Attachment> {
         self.skins
             .get(&skin)
             .and_then(|s| s.attachments.get(&(slot, attachment)))
-            .or_else(|| self.skins.get(&self.default_skin).and_then(|s| s.attachments.get(&(slot, attachment))))
+            .or_else(|| {
+                self.skins
+                    .get(&self.default_skin)
+                    .and_then(|s| s.attachments.get(&(slot, attachment)))
+            })
     }
 }
 
@@ -168,7 +186,12 @@ pub struct Bone {
 }
 
 impl Bone {
-    pub fn new_2d(name: impl Into<String>, parent: Option<BoneId>, rest: Transform2D, length: f32) -> Self {
+    pub fn new_2d(
+        name: impl Into<String>,
+        parent: Option<BoneId>,
+        rest: Transform2D,
+        length: f32,
+    ) -> Self {
         Self {
             name: name.into(),
             parent,
@@ -203,7 +226,13 @@ pub struct Slot {
 
 impl Slot {
     pub fn new(name: impl Into<String>, bone: BoneId) -> Self {
-        Self { name: name.into(), bone, default_attachment: None, color: [1.0; 4], blend_mode: BlendMode::Normal }
+        Self {
+            name: name.into(),
+            bone,
+            default_attachment: None,
+            color: [1.0; 4],
+            blend_mode: BlendMode::Normal,
+        }
     }
 }
 
@@ -245,7 +274,11 @@ pub struct Cel {
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum CelSource {
     /// Imported or external image region. `frame` is the source frame, for live reload.
-    Asset { asset: AssetId, region: Option<[u32; 4]>, frame: Option<u32> },
+    Asset {
+        asset: AssetId,
+        region: Option<[u32; 4]>,
+        frame: Option<u32>,
+    },
     /// Pixels drawn in Petunia, stored as tiles in `Document::images`.
     Raster(ImageId),
 }
@@ -283,7 +316,12 @@ impl Constraint {
     /// Every bone this constraint references.
     pub fn bones(&self) -> Vec<BoneId> {
         match self {
-            Constraint::TwoBoneIk { parent_bone, child_bone, target_bone, .. } => {
+            Constraint::TwoBoneIk {
+                parent_bone,
+                child_bone,
+                target_bone,
+                ..
+            } => {
                 vec![*parent_bone, *child_bone, *target_bone]
             }
         }

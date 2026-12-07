@@ -6,7 +6,15 @@ mod common;
 use common::*;
 
 fn local(rot: f32, sx: f32, sy: f32, shx: f32, shy: f32, x: f32, y: f32) -> Transform2D {
-    Transform2D { x, y, rotation: rot, scale_x: sx, scale_y: sy, shear_x: shx, shear_y: shy }
+    Transform2D {
+        x,
+        y,
+        rotation: rot,
+        scale_x: sx,
+        scale_y: sy,
+        shear_x: shx,
+        shear_y: shy,
+    }
 }
 
 #[test]
@@ -25,13 +33,20 @@ fn local_matrix_matches_design_formula() {
     // Reduces to R * S without shear.
     let plain = local(0.4, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0).linear();
     let rs = Mat2::from_angle(0.4) * Mat2::from_diagonal(Vec2::new(2.0, 3.0));
-    assert!((plain.x_axis - rs.x_axis).length() < 1e-6 && (plain.y_axis - rs.y_axis).length() < 1e-6);
+    assert!(
+        (plain.x_axis - rs.x_axis).length() < 1e-6 && (plain.y_axis - rs.y_axis).length() < 1e-6
+    );
 }
 
 #[test]
 fn determinant_and_flip_including_shear_only() {
     let tr = local(0.3, 2.0, -1.5, 0.1, 0.4, 0.0, 0.0);
-    assert_close(tr.determinant(), tr.linear().determinant(), 1e-5, "det formula");
+    assert_close(
+        tr.determinant(),
+        tr.linear().determinant(),
+        1e-5,
+        "det formula",
+    );
     assert!(compose_root(&tr, Vec2::ONE).flipped);
     // Positive scales, but shear difference beyond 90 degrees reverses orientation.
     let shear_only = local(0.0, 1.0, 1.0, 0.0, 2.2, 0.0, 0.0);
@@ -58,7 +73,12 @@ fn decompose_round_trip_random() {
         let d = decompose_2d(m);
         assert!(d.scale_x >= 0.0 && d.shear_x == 0.0);
         let back = d.linear();
-        for (a, b) in [(back.x_axis.x, m.x_axis.x), (back.x_axis.y, m.x_axis.y), (back.y_axis.x, m.y_axis.x), (back.y_axis.y, m.y_axis.y)] {
+        for (a, b) in [
+            (back.x_axis.x, m.x_axis.x),
+            (back.x_axis.y, m.x_axis.y),
+            (back.y_axis.x, m.y_axis.x),
+            (back.y_axis.y, m.y_axis.y),
+        ] {
             assert!(approx(a, b, 1e-4), "{m:?} -> {d:?} -> {back:?}");
         }
         checked += 1;
@@ -86,14 +106,24 @@ const MODES: [InheritMode; 5] = [
 
 fn chain(ss: Vec2, mode: InheritMode) -> (WorldBonePose, WorldBonePose, WorldBonePose) {
     let root = compose_root(&local(0.4, 1.0, 1.0, 0.0, 0.0, 3.0, 2.0), ss);
-    let mid = compose_world(&root, &local(0.5, 2.0, 3.0, 0.1, 0.3, 4.0, -1.0), InheritMode::Normal, ss);
+    let mid = compose_world(
+        &root,
+        &local(0.5, 2.0, 3.0, 0.1, 0.3, 4.0, -1.0),
+        InheritMode::Normal,
+        ss,
+    );
     let leaf = compose_world(&mid, &local(0.2, 1.5, 0.5, 0.0, 0.1, 2.0, 1.0), mode, ss);
     (root, mid, leaf)
 }
 
 #[test]
 fn inherit_mode_properties() {
-    for ss in [Vec2::ONE, Vec2::new(-1.0, 1.0), Vec2::new(1.0, -1.0), Vec2::new(-1.0, -1.0)] {
+    for ss in [
+        Vec2::ONE,
+        Vec2::new(-1.0, 1.0),
+        Vec2::new(1.0, -1.0),
+        Vec2::new(-1.0, -1.0),
+    ] {
         let s = Mat2::from_diagonal(ss);
         let lc = local(0.2, 1.5, 0.5, 0.0, 0.1, 2.0, 1.0);
         let (_, mid, _) = chain(ss, InheritMode::Normal);
@@ -103,7 +133,9 @@ fn inherit_mode_properties() {
             let q = s.inverse() * pl; // parent without instance flip
             match mode {
                 InheritMode::Normal => assert_eq!(m, pl),
-                InheritMode::OnlyTranslation => assert!((m - s).abs_diff_eq(Mat2::ZERO, 1e-6), "{ss:?}"),
+                InheritMode::OnlyTranslation => {
+                    assert!((m - s).abs_diff_eq(Mat2::ZERO, 1e-6), "{ss:?}")
+                }
                 InheritMode::NoRotationOrReflection => {
                     let k = s.inverse() * m;
                     assert!(k.x_axis.y.abs() < 1e-5, "x axis along world x");
@@ -116,7 +148,11 @@ fn inherit_mode_properties() {
                     assert_close(k.x_axis.length(), 1.0, 1e-5, "unit x");
                     assert_close(k.y_axis.length(), 1.0, 1e-5, "unit y");
                     assert!(k.x_axis.dot(k.y_axis).abs() < 1e-5);
-                    assert_eq!(k.determinant() < 0.0, q.determinant() < 0.0, "reflection kept");
+                    assert_eq!(
+                        k.determinant() < 0.0,
+                        q.determinant() < 0.0,
+                        "reflection kept"
+                    );
                 }
                 InheritMode::NoScaleOrReflection => {
                     let k = s.inverse() * m;
@@ -162,14 +198,38 @@ fn world_to_local_inverts_compose_per_mode() {
         for mode in MODES {
             for _ in 0..200 {
                 let parent_local = local(
-                    rng.range(-3.0, 3.0), rng.range(0.4, 2.5), rng.range(-2.5, -0.4).abs() * if rng.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 },
-                    rng.range(-0.3, 0.3), rng.range(-0.3, 0.3), rng.range(-9.0, 9.0), rng.range(-9.0, 9.0),
+                    rng.range(-3.0, 3.0),
+                    rng.range(0.4, 2.5),
+                    rng.range(-2.5, -0.4).abs()
+                        * if rng.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 },
+                    rng.range(-0.3, 0.3),
+                    rng.range(-0.3, 0.3),
+                    rng.range(-9.0, 9.0),
+                    rng.range(-9.0, 9.0),
                 );
                 let parent_root = compose_root(&parent_local, ss);
-                let parent = compose_world(&parent_root, &local(rng.range(-3.0, 3.0), rng.range(0.4, 2.0), rng.range(0.4, 2.0), 0.1, 0.2, 1.0, 2.0), InheritMode::Normal, ss);
+                let parent = compose_world(
+                    &parent_root,
+                    &local(
+                        rng.range(-3.0, 3.0),
+                        rng.range(0.4, 2.0),
+                        rng.range(0.4, 2.0),
+                        0.1,
+                        0.2,
+                        1.0,
+                        2.0,
+                    ),
+                    InheritMode::Normal,
+                    ss,
+                );
                 let child = local(
-                    rng.range(-3.0, 3.0), rng.range(0.3, 2.5), rng.range(0.3, 2.5) * if rng.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 },
-                    rng.range(-0.4, 0.4), rng.range(-0.4, 0.4), rng.range(-9.0, 9.0), rng.range(-9.0, 9.0),
+                    rng.range(-3.0, 3.0),
+                    rng.range(0.3, 2.5),
+                    rng.range(0.3, 2.5) * if rng.range(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 },
+                    rng.range(-0.4, 0.4),
+                    rng.range(-0.4, 0.4),
+                    rng.range(-9.0, 9.0),
+                    rng.range(-9.0, 9.0),
                 );
                 let w = compose_world(&parent, &child, mode, ss);
                 let back = world_to_local(&parent, &w.affine, mode, ss).expect("invertible");
@@ -186,7 +246,15 @@ fn world_to_local_inverts_compose_per_mode() {
     assert_affine_close(&w.affine, &compose_root(&back, ss).affine, 1e-4, "root");
     // Degenerate parent is refused.
     let degenerate = WorldBonePose::from_affine(Affine3A::from_scale(Vec3::new(0.0, 1.0, 1.0)));
-    assert!(world_to_local(&degenerate, &Affine3A::IDENTITY, InheritMode::Normal, Vec2::ONE).is_none());
+    assert!(
+        world_to_local(
+            &degenerate,
+            &Affine3A::IDENTITY,
+            InheritMode::Normal,
+            Vec2::ONE
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -202,13 +270,24 @@ fn wrap_angle_range() {
 
 // ---------------------------------------------------------------- adapters (test 11)
 
-const TARGETS: [Target; 5] = [Target::Bevy, Target::Godot2D, Target::Godot3D, Target::Unity3D, Target::Unity2D];
+const TARGETS: [Target; 5] = [
+    Target::Bevy,
+    Target::Godot2D,
+    Target::Godot3D,
+    Target::Unity3D,
+    Target::Unity2D,
+];
 
 #[test]
 fn conjugation_preserves_composition_and_flip() {
     let ss = Vec2::ONE;
     let a = compose_root(&local(0.4, 1.3, -0.8, 0.1, 0.2, 3.0, -2.0), ss);
-    let b = compose_world(&a, &local(-0.9, 0.7, 1.2, 0.0, 0.3, 1.0, 4.0), InheritMode::Normal, ss);
+    let b = compose_world(
+        &a,
+        &local(-0.9, 0.7, 1.2, 0.0, 0.3, 1.0, 4.0),
+        InheritMode::Normal,
+        ss,
+    );
     for target in TARGETS {
         let f = target.axis_matrix();
         assert_eq!(f * f, Mat3::IDENTITY, "F is its own inverse");
@@ -218,9 +297,17 @@ fn conjugation_preserves_composition_and_flip() {
         assert_eq!(cb.flipped, b.flipped, "{target:?}");
         assert_eq!(cb.affine.matrix3.determinant() < 0.0, b.flipped);
         // F*(A*B)*F == (F*A*F)*(F*B*F), taking B as expressed in A's frame.
-        let a_b = a.affine * Affine3A::from_mat3_translation(b.affine.matrix3.into(), b.affine.translation.into());
+        let a_b = a.affine
+            * Affine3A::from_mat3_translation(b.affine.matrix3.into(), b.affine.translation.into());
         let lhs = conjugate(&a_b, f);
-        let rhs = conjugate(&a.affine, f) * conjugate(&Affine3A::from_mat3_translation(b.affine.matrix3.into(), b.affine.translation.into()), f);
+        let rhs = conjugate(&a.affine, f)
+            * conjugate(
+                &Affine3A::from_mat3_translation(
+                    b.affine.matrix3.into(),
+                    b.affine.translation.into(),
+                ),
+                f,
+            );
         assert_affine_close(&lhs, &rhs, 1e-5, &format!("{target:?}"));
         // t' = F t
         let ft = f * Vec3::from(a.affine.translation);
@@ -234,14 +321,22 @@ fn godot_2d_closed_form_matches_matrix_conjugation() {
     let mut rng = Rng(5);
     for _ in 0..200 {
         let tr = local(
-            rng.range(-3.0, 3.0), rng.range(0.3, 2.0), rng.range(0.3, 2.0) * if rng.range(0.0, 1.0) < 0.3 { -1.0 } else { 1.0 },
-            rng.range(-0.5, 0.5), rng.range(-0.5, 0.5), rng.range(-9.0, 9.0), rng.range(-9.0, 9.0),
+            rng.range(-3.0, 3.0),
+            rng.range(0.3, 2.0),
+            rng.range(0.3, 2.0) * if rng.range(0.0, 1.0) < 0.3 { -1.0 } else { 1.0 },
+            rng.range(-0.5, 0.5),
+            rng.range(-0.5, 0.5),
+            rng.range(-9.0, 9.0),
+            rng.range(-9.0, 9.0),
         );
         let conj = conjugate(&tr.to_affine(), f);
         let closed = godot_2d_params(&tr).to_affine();
         assert_affine_close(&conj, &closed, 1e-4, "closed form");
         let g = godot_2d_params(&tr);
-        assert_eq!((g.y, g.rotation, g.shear_x, g.shear_y), (-tr.y, -tr.rotation, -tr.shear_x, -tr.shear_y));
+        assert_eq!(
+            (g.y, g.rotation, g.shear_x, g.shear_y),
+            (-tr.y, -tr.rotation, -tr.shear_x, -tr.shear_y)
+        );
         assert_eq!((g.scale_x, g.scale_y), (tr.scale_x, tr.scale_y));
     }
 }

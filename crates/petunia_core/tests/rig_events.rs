@@ -13,7 +13,13 @@ fn clip(duration: i64, looping: bool, events: &[(i64, &str)]) -> CompiledClip {
         looping,
         events: events
             .iter()
-            .map(|(t, n)| CompiledEvent { time: Ticks(*t), name: n.to_string(), int: 0, float_bits: 0, string: String::new() })
+            .map(|(t, n)| CompiledEvent {
+                time: Ticks(*t),
+                name: n.to_string(),
+                int: 0,
+                float_bits: 0,
+                string: String::new(),
+            })
             .collect(),
         ..Default::default()
     }
@@ -29,13 +35,21 @@ impl Harness {
     fn new() -> Self {
         let rig = mini_rig(&[("root", None, Transform2D::IDENTITY, 1.0)]);
         let pose = PoseBuffer::new(&rig);
-        Self { rig, pose, state: InstanceState::new(4) }
+        Self {
+            rig,
+            pose,
+            state: InstanceState::new(4),
+        }
     }
     /// Evaluate at `ticks` and return the fired event names.
     fn at(&mut self, c: &CompiledClip, ticks: i64) -> Vec<String> {
         let s = [ClipSample::new(c, ticks as f64 / 6000.0)];
         evaluate(&self.rig, &s, &mut self.pose, &mut self.state, 0.0);
-        self.pose.events.iter().map(|e| c.events[e.event as usize].name.clone()).collect()
+        self.pose
+            .events
+            .iter()
+            .map(|e| c.events[e.event as usize].name.clone())
+            .collect()
     }
 }
 
@@ -48,7 +62,11 @@ fn tick_zero_fires_once_per_loop() {
     assert!(h.at(&c, 100).is_empty());
     assert_eq!(h.at(&c, 300), ["b"], "inclusive at curr");
     assert!(h.at(&c, 301).is_empty(), "exclusive at prev");
-    assert_eq!(h.at(&c, 650), ["a"], "wrap fires tick 0 of the next loop once");
+    assert_eq!(
+        h.at(&c, 650),
+        ["a"],
+        "wrap fires tick 0 of the next loop once"
+    );
     assert!(h.at(&c, 700).is_empty());
     assert_eq!(h.at(&c, 900), ["b"]);
     assert_eq!(h.at(&c, 1200), ["a"]);
@@ -100,7 +118,10 @@ fn seek_fires_nothing_and_restarts_tracking() {
     let s = [ClipSample::new(&c, 0.0)];
     seek(&h.rig, &s, &mut h.pose, &mut h.state, 300.0 / 6000.0);
     assert!(h.pose.events.is_empty());
-    assert!(h.at(&c, 300).is_empty(), "seek moved prev to 300; nothing new yet");
+    assert!(
+        h.at(&c, 300).is_empty(),
+        "seek moved prev to 300; nothing new yet"
+    );
     assert!(h.at(&c, 400).is_empty());
     assert_eq!(h.at(&c, 600), ["a"]);
     // reset restarts: tick 0 fires again.

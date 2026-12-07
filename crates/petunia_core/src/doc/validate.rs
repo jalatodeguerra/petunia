@@ -36,10 +36,18 @@ pub struct Problem {
 
 impl Problem {
     fn err(message: impl Into<String>) -> Self {
-        Self { severity: Severity::Error, message: message.into(), repair: None }
+        Self {
+            severity: Severity::Error,
+            message: message.into(),
+            repair: None,
+        }
     }
     fn warn(message: impl Into<String>) -> Self {
-        Self { severity: Severity::Warning, message: message.into(), repair: None }
+        Self {
+            severity: Severity::Warning,
+            message: message.into(),
+            repair: None,
+        }
     }
     fn with(mut self, repair: Option<Command>) -> Self {
         self.repair = repair;
@@ -82,15 +90,24 @@ fn cel_problem(c: &Cel) -> Option<String> {
 
 pub(crate) fn attachment_problem(a: &Attachment) -> Option<String> {
     match a {
-        Attachment::Sprite { pivot, local_transform, .. } => {
+        Attachment::Sprite {
+            pivot,
+            local_transform,
+            ..
+        } => {
             if !pivot.is_finite() {
                 return Some("non-finite pivot".into());
             }
             transform_problem(local_transform)
         }
-        Attachment::Sequence { cels, local_transform, .. } => {
-            cels.values().find_map(cel_problem).or_else(|| transform_problem(local_transform))
-        }
+        Attachment::Sequence {
+            cels,
+            local_transform,
+            ..
+        } => cels
+            .values()
+            .find_map(cel_problem)
+            .or_else(|| transform_problem(local_transform)),
     }
 }
 
@@ -117,7 +134,14 @@ pub(crate) fn attachment_assets(a: &Attachment) -> Vec<AssetId> {
 /// Constraint-level invariants (6 and 7) plus finiteness, against `sk`.
 pub(crate) fn constraint_problem(sk: &Skeleton, c: &Constraint) -> Option<String> {
     match c {
-        Constraint::TwoBoneIk { parent_bone, child_bone, target_bone, mix, softness, .. } => {
+        Constraint::TwoBoneIk {
+            parent_bone,
+            child_bone,
+            target_bone,
+            mix,
+            softness,
+            ..
+        } => {
             if !mix.is_finite() || !softness.is_finite() {
                 return Some("non-finite constraint value".into());
             }
@@ -132,7 +156,9 @@ pub(crate) fn constraint_problem(sk: &Skeleton, c: &Constraint) -> Option<String
             if sk.is_descendant_or_self(*target_bone, *parent_bone)
                 || sk.is_descendant_or_self(*target_bone, *child_bone)
             {
-                return Some("IK target bone must not be the IK chain or a descendant of it".into());
+                return Some(
+                    "IK target bone must not be the IK chain or a descendant of it".into(),
+                );
             }
             None
         }
@@ -251,7 +277,8 @@ fn clean_nodes(sk: &Skeleton, nodes: &[LayerNode], st: &mut TreeFix) -> Vec<Laye
                 if !sk.slots.contains_key(&s) {
                     st.msgs.push(format!("layer tree lists unknown slot {s}"));
                 } else if !st.seen_slots.insert(s) {
-                    st.msgs.push(format!("layer tree lists slot {s} more than once"));
+                    st.msgs
+                        .push(format!("layer tree lists slot {s} more than once"));
                 } else {
                     out.push(*n);
                 }
@@ -260,7 +287,9 @@ fn clean_nodes(sk: &Skeleton, nodes: &[LayerNode], st: &mut TreeFix) -> Vec<Laye
                 if !sk.layer_groups.contains_key(&g) {
                     st.msgs.push(format!("layer tree lists unknown group {g}"));
                 } else if !st.seen_groups.insert(g) {
-                    st.msgs.push(format!("layer group {g} is listed twice or contains itself"));
+                    st.msgs.push(format!(
+                        "layer group {g} is listed twice or contains itself"
+                    ));
                 } else {
                     let kids = clean_nodes(sk, &sk.layer_groups[&g].children, st);
                     st.groups.insert(g, kids);
@@ -290,35 +319,51 @@ pub fn fix_layer_tree(sk: &Skeleton) -> Option<(FixedLayerTree, Vec<String>)> {
     // Groups never reached from the top (not listed, or only inside a cycle) go to the top level.
     for g in sk.layer_groups.keys().copied().collect::<Vec<_>>() {
         if !st.seen_groups.contains(&g) {
-            st.msgs.push(format!("layer group {g} is missing from the layer tree"));
+            st.msgs
+                .push(format!("layer group {g} is missing from the layer tree"));
             let node = [LayerNode::Group(g)];
             layers.extend(clean_nodes(sk, &node, &mut st));
         }
     }
     for s in sk.slots.keys().copied().collect::<Vec<_>>() {
         if !st.seen_slots.contains(&s) {
-            st.msgs.push(format!("slot {s} is missing from the layer tree"));
+            st.msgs
+                .push(format!("slot {s} is missing from the layer tree"));
             layers.push(LayerNode::Layer(s));
         }
     }
     if st.msgs.is_empty() {
         None
     } else {
-        Some((FixedLayerTree { layers, groups: st.groups }, st.msgs))
+        Some((
+            FixedLayerTree {
+                layers,
+                groups: st.groups,
+            },
+            st.msgs,
+        ))
     }
 }
 
 /// `constraint_order` repaired to a permutation of `constraints.keys()`, or `None` if it already is.
 pub fn fix_constraint_order(sk: &Skeleton) -> Option<Vec<ConstraintId>> {
     let mut seen = BTreeSet::new();
-    let mut out: Vec<ConstraintId> =
-        sk.constraint_order.iter().copied().filter(|c| sk.constraints.contains_key(c) && seen.insert(*c)).collect();
+    let mut out: Vec<ConstraintId> = sk
+        .constraint_order
+        .iter()
+        .copied()
+        .filter(|c| sk.constraints.contains_key(c) && seen.insert(*c))
+        .collect();
     for c in sk.constraints.keys() {
         if seen.insert(*c) {
             out.push(*c);
         }
     }
-    if out == sk.constraint_order { None } else { Some(out) }
+    if out == sk.constraint_order {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -332,20 +377,28 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
 
     // 1. root
     match s.bones.get(&s.root_bone) {
-        None => out.push(Problem::err(format!("{sk}: root bone {} does not exist", s.root_bone))),
-        Some(r) if r.parent.is_some() => {
-            out.push(Problem::err(format!("{sk}: root bone {} has a parent", s.root_bone)))
-        }
+        None => out.push(Problem::err(format!(
+            "{sk}: root bone {} does not exist",
+            s.root_bone
+        ))),
+        Some(r) if r.parent.is_some() => out.push(Problem::err(format!(
+            "{sk}: root bone {} has a parent",
+            s.root_bone
+        ))),
         Some(_) => {}
     }
     for (b, bone) in &s.bones {
         if *b != s.root_bone && bone.parent.is_none() {
-            out.push(Problem::err(format!("{sk}: bone {b} has no parent but is not the root")));
+            out.push(Problem::err(format!(
+                "{sk}: bone {b} has no parent but is not the root"
+            )));
         }
         // 2. parent exists, acyclic
         if let Some(p) = bone.parent {
             if !s.bones.contains_key(&p) {
-                out.push(Problem::err(format!("{sk}: bone {b} has missing parent {p}")));
+                out.push(Problem::err(format!(
+                    "{sk}: bone {b} has missing parent {p}"
+                )));
             }
         }
         // cycle: walking up must terminate within `len` steps
@@ -354,7 +407,9 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
         while let Some(c) = cur {
             steps += 1;
             if c == *b || steps > s.bones.len() {
-                out.push(Problem::err(format!("{sk}: bone {b} is part of a parent cycle")));
+                out.push(Problem::err(format!(
+                    "{sk}: bone {b} is part of a parent cycle"
+                )));
                 break;
             }
             cur = s.bones.get(&c).and_then(|x| x.parent);
@@ -374,7 +429,10 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
     // 3. slots
     for (sid, slot) in &s.slots {
         if !s.bones.contains_key(&slot.bone) {
-            out.push(Problem::err(format!("{sk}: slot {sid} references missing bone {}", slot.bone)));
+            out.push(Problem::err(format!(
+                "{sk}: slot {sid} references missing bone {}",
+                slot.bone
+            )));
         }
         if !slot.color.iter().all(|v| v.is_finite()) {
             out.push(Problem::err(format!("{sk}: slot {sid}: non-finite color")));
@@ -383,7 +441,11 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
 
     // 4. layer tree
     if let Some((fix, msgs)) = fix_layer_tree(s) {
-        let repair = Command::RestoreLayerTree { skeleton: id, layers: fix.layers, groups: fix.groups };
+        let repair = Command::RestoreLayerTree {
+            skeleton: id,
+            layers: fix.layers,
+            groups: fix.groups,
+        };
         for m in msgs {
             out.push(Problem::err(format!("{sk}: {m}")).with(Some(repair.clone())));
         }
@@ -396,15 +458,22 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
 
     // 5. default skin
     if !s.skins.contains_key(&s.default_skin) {
-        out.push(Problem::err(format!("{sk}: default skin {} does not exist", s.default_skin)));
+        out.push(Problem::err(format!(
+            "{sk}: default skin {} does not exist",
+            s.default_skin
+        )));
     }
     for (skin_id, skin) in &s.skins {
         for ((slot, att), a) in &skin.attachments {
             if !s.slots.contains_key(slot) {
-                out.push(Problem::err(format!("{sk}: skin {skin_id} holds {att} for missing slot {slot}")));
+                out.push(Problem::err(format!(
+                    "{sk}: skin {skin_id} holds {att} for missing slot {slot}"
+                )));
             }
             if let Some(m) = attachment_problem(a) {
-                out.push(Problem::err(format!("{sk}: skin {skin_id} attachment {att}: {m}")));
+                out.push(Problem::err(format!(
+                    "{sk}: skin {skin_id} attachment {att}: {m}"
+                )));
             }
         }
     }
@@ -417,8 +486,13 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
     }
     if let Some(order) = fix_constraint_order(s) {
         out.push(
-            Problem::err(format!("{sk}: constraint_order is not a permutation of the constraints"))
-                .with(Some(Command::RestoreConstraintOrder { skeleton: id, order })),
+            Problem::err(format!(
+                "{sk}: constraint_order is not a permutation of the constraints"
+            ))
+            .with(Some(Command::RestoreConstraintOrder {
+                skeleton: id,
+                order,
+            })),
         );
     }
     out
@@ -455,18 +529,30 @@ pub fn repairs(doc: &Document, ids: &mut IdGen) -> Vec<Command> {
 /// All repairs bundled into one undoable transaction, or `None` if nothing is fixable.
 pub fn repair_all(doc: &Document, ids: &mut IdGen) -> Option<Command> {
     let ops = repairs(doc, ids);
-    if ops.is_empty() { None } else { Some(Command::Transaction { label: "Repair project".into(), ops }) }
+    if ops.is_empty() {
+        None
+    } else {
+        Some(Command::Transaction {
+            label: "Repair project".into(),
+            ops,
+        })
+    }
 }
 
 fn all_cels(sk: &Skeleton) -> impl Iterator<Item = (SkinId, SlotId, AttachmentId, CelId, &Cel)> {
-    sk.skins.iter().flat_map(|(skin_id, skin): (&SkinId, &Skin)| {
-        skin.attachments.iter().flat_map(move |((slot, att), a)| match a {
-            Attachment::Sequence { cels, .. } => {
-                cels.iter().map(|(cid, c)| (*skin_id, *slot, *att, *cid, c)).collect::<Vec<_>>()
-            }
-            _ => Vec::new(),
+    sk.skins
+        .iter()
+        .flat_map(|(skin_id, skin): (&SkinId, &Skin)| {
+            skin.attachments
+                .iter()
+                .flat_map(move |((slot, att), a)| match a {
+                    Attachment::Sequence { cels, .. } => cels
+                        .iter()
+                        .map(|(cid, c)| (*skin_id, *slot, *att, *cid, c))
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
         })
-    })
 }
 
 fn check_inner(doc: &Document, mut ids: Option<&mut IdGen>) -> Vec<Problem> {
@@ -504,12 +590,15 @@ fn check_inner(doc: &Document, mut ids: Option<&mut IdGen>) -> Vec<Problem> {
     }
 
     // Assets, raster cels.
-    let mut image_owner: BTreeMap<ImageId, (SkeletonId, SkinId, SlotId, AttachmentId, CelId)> = BTreeMap::new();
+    let mut image_owner: BTreeMap<ImageId, (SkeletonId, SkinId, SlotId, AttachmentId, CelId)> =
+        BTreeMap::new();
     for (sid, sk) in &doc.skeletons {
         for (skin, slot, att, cel, c) in all_cels(sk) {
             if let CelSource::Raster(img) = &c.source {
                 if !doc.images.contains_key(img) {
-                    out.push(Problem::err(format!("skeleton {sid}: raster cel {cel} uses missing image {img}")));
+                    out.push(Problem::err(format!(
+                        "skeleton {sid}: raster cel {cel} uses missing image {img}"
+                    )));
                 }
                 if let Some(first) = image_owner.get(img) {
                     let repair = ids.as_deref_mut().map(|ids| {
@@ -518,14 +607,20 @@ fn check_inner(doc: &Document, mut ids: Option<&mut IdGen>) -> Vec<Problem> {
                         Command::Transaction {
                             label: "Copy shared raster image".into(),
                             ops: vec![
-                                Command::SetImage { image: new_img, payload: Some(copy) },
+                                Command::SetImage {
+                                    image: new_img,
+                                    payload: Some(copy),
+                                },
                                 Command::SetCel {
                                     skeleton: *sid,
                                     skin,
                                     slot,
                                     attachment: att,
                                     cel,
-                                    payload: Some(Cel { source: CelSource::Raster(new_img), offset: c.offset }),
+                                    payload: Some(Cel {
+                                        source: CelSource::Raster(new_img),
+                                        offset: c.offset,
+                                    }),
                                 },
                             ],
                         }
@@ -556,7 +651,9 @@ fn check_inner(doc: &Document, mut ids: Option<&mut IdGen>) -> Vec<Problem> {
     }
     for (img, image) in &doc.images {
         if image.tiles.values().any(|t| !t.is_valid()) {
-            out.push(Problem::err(format!("image {img} has a tile of the wrong size")));
+            out.push(Problem::err(format!(
+                "image {img} has a tile of the wrong size"
+            )));
         }
     }
 
@@ -579,27 +676,54 @@ fn check_clip(doc: &Document, cid: ClipId, clip: &AnimationClip, out: &mut Vec<P
         out.push(Problem::err(format!("{who}: non-finite fps_hint")));
     }
     let Some(sk) = doc.skeletons.get(&clip.skeleton) else {
-        out.push(Problem::err(format!("{who}: skeleton {} does not exist", clip.skeleton)));
+        out.push(Problem::err(format!(
+            "{who}: skeleton {} does not exist",
+            clip.skeleton
+        )));
         return;
     };
     for (target, track) in &clip.tracks {
-        let drop = Command::RemoveTrack { clip: cid, target: target.clone() };
+        let drop = Command::RemoveTrack {
+            clip: cid,
+            target: target.clone(),
+        };
         if !target_exists(sk, target) {
-            out.push(Problem::err(format!("{who}: track {target:?} targets something that does not exist")).with(Some(drop)));
+            out.push(
+                Problem::err(format!(
+                    "{who}: track {target:?} targets something that does not exist"
+                ))
+                .with(Some(drop)),
+            );
             continue;
         }
         if track.value_kind() != target.value_kind() {
-            out.push(Problem::err(format!("{who}: track {target:?} holds {:?} keys", track.value_kind())).with(Some(drop)));
+            out.push(
+                Problem::err(format!(
+                    "{who}: track {target:?} holds {:?} keys",
+                    track.value_kind()
+                ))
+                .with(Some(drop)),
+            );
             continue;
         }
         if !track_finite(track) {
-            out.push(Problem::err(format!("{who}: track {target:?} has non-finite values")));
+            out.push(Problem::err(format!(
+                "{who}: track {target:?} has non-finite values"
+            )));
         }
         if !track_sorted_unique(track) {
             let fixed = sorted_track(track);
-            let repair = track_finite(&fixed)
-                .then(|| Command::SetTrack { clip: cid, target: target.clone(), track: fixed });
-            out.push(Problem::err(format!("{who}: track {target:?} keys are unsorted or share a time")).with(repair));
+            let repair = track_finite(&fixed).then(|| Command::SetTrack {
+                clip: cid,
+                target: target.clone(),
+                track: fixed,
+            });
+            out.push(
+                Problem::err(format!(
+                    "{who}: track {target:?} keys are unsorted or share a time"
+                ))
+                .with(repair),
+            );
         }
         if let (TrackTarget::Cel(slot, att), Track::Cel(keys)) = (target, track) {
             for k in keys {
@@ -627,7 +751,9 @@ mod tests {
             Keyframe::linear(Ticks(0), 2.0),
             Keyframe::linear(Ticks(10), 3.0),
         ]);
-        let Track::Scalar(k) = sorted_track(&t) else { panic!() };
+        let Track::Scalar(k) = sorted_track(&t) else {
+            panic!()
+        };
         assert_eq!(k.len(), 2);
         assert_eq!(k[0].value, 2.0);
         assert_eq!(k[1].value, 3.0);

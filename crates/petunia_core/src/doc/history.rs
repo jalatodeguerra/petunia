@@ -70,7 +70,14 @@ pub struct CommandHistory {
 
 impl Default for CommandHistory {
     fn default() -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), tx: None, saved: Some(0), events: Vec::new(), record_events: true }
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            tx: None,
+            saved: Some(0),
+            events: Vec::new(),
+            record_events: true,
+        }
     }
 }
 
@@ -87,15 +94,29 @@ fn coalesce_key(cmd: &Command) -> Option<String> {
         C::SetBoneEditorColor { skeleton, bone, .. } => format!("bonecolor {skeleton} {bone}"),
         C::SetBoneCollections { skeleton, bone, .. } => format!("collections {skeleton} {bone}"),
         C::RenameSlot { skeleton, slot, .. } => format!("slotname {skeleton} {slot}"),
-        C::SetSlotDefaultAttachment { skeleton, slot, .. } => format!("slotdefault {skeleton} {slot}"),
+        C::SetSlotDefaultAttachment { skeleton, slot, .. } => {
+            format!("slotdefault {skeleton} {slot}")
+        }
         C::SetSlotColor { skeleton, slot, .. } => format!("slotcolor {skeleton} {slot}"),
         C::SetSlotBlendMode { skeleton, slot, .. } => format!("slotblend {skeleton} {slot}"),
         C::MoveLayerNode { skeleton, node, .. } => format!("move {skeleton} {node:?}"),
-        C::SetLayerGroup { skeleton, group, .. } => format!("group {skeleton} {group}"),
-        C::SetAttachment { skeleton, skin, slot, attachment, .. } => {
+        C::SetLayerGroup {
+            skeleton, group, ..
+        } => format!("group {skeleton} {group}"),
+        C::SetAttachment {
+            skeleton,
+            skin,
+            slot,
+            attachment,
+            ..
+        } => {
             format!("attachment {skeleton} {skin} {slot} {attachment}")
         }
-        C::SetConstraint { skeleton, constraint, .. } => format!("constraint {skeleton} {constraint}"),
+        C::SetConstraint {
+            skeleton,
+            constraint,
+            ..
+        } => format!("constraint {skeleton} {constraint}"),
         C::SetConstraintOrder { skeleton, .. } => format!("order {skeleton}"),
         C::SetClipSettings { clip, .. } => format!("clipsettings {clip}"),
         C::SetKeyframe { clip, target, key } => format!("key {clip} {target:?} {}", key.time().0),
@@ -158,7 +179,10 @@ impl CommandHistory {
         let applied = doc.apply(cmd.clone())?;
         self.discard_redo();
         self.emit(|| HistoryEvent::Execute(cmd.clone()));
-        self.undo.push(Entry { forward: cmd, inverse: applied.inverse });
+        self.undo.push(Entry {
+            forward: cmd,
+            inverse: applied.inverse,
+        });
         Ok(applied.dirty)
     }
 
@@ -166,14 +190,25 @@ impl CommandHistory {
     pub fn begin_transaction(&mut self, label: impl Into<String>) {
         match &mut self.tx {
             Some(tx) => tx.depth += 1,
-            None => self.tx = Some(OpenTx { label: label.into(), depth: 1, ops: Vec::new(), last_key: None }),
+            None => {
+                self.tx = Some(OpenTx {
+                    label: label.into(),
+                    depth: 1,
+                    ops: Vec::new(),
+                    last_key: None,
+                })
+            }
         }
     }
 
     /// Apply `cmd` live inside the open transaction (opens an unnamed one if none is open).
     /// A consecutive set-command on the same target merges with the previous op: the first
     /// inverse and the last forward value are kept.
-    pub fn push_to_transaction(&mut self, doc: &mut Document, cmd: Command) -> Result<DirtySet, CommandError> {
+    pub fn push_to_transaction(
+        &mut self,
+        doc: &mut Document,
+        cmd: Command,
+    ) -> Result<DirtySet, CommandError> {
         if self.tx.is_none() {
             self.begin_transaction("Edit");
         }
@@ -183,7 +218,10 @@ impl CommandHistory {
         let tx = self.tx.as_mut().expect("open");
         match (&key, &tx.last_key, tx.ops.last_mut()) {
             (Some(k), Some(last), Some(op)) if k == last => op.forward = cmd,
-            _ => tx.ops.push(Entry { forward: cmd, inverse: applied.inverse }),
+            _ => tx.ops.push(Entry {
+                forward: cmd,
+                inverse: applied.inverse,
+            }),
         }
         tx.last_key = key;
         Ok(applied.dirty)
@@ -201,15 +239,23 @@ impl CommandHistory {
             return;
         }
         self.discard_redo();
-        let forward = Command::Transaction { label: tx.label.clone(), ops: tx.ops.iter().map(|e| e.forward.clone()).collect() };
-        let inverse = Command::Transaction { label: tx.label, ops: tx.ops.into_iter().rev().map(|e| e.inverse).collect() };
+        let forward = Command::Transaction {
+            label: tx.label.clone(),
+            ops: tx.ops.iter().map(|e| e.forward.clone()).collect(),
+        };
+        let inverse = Command::Transaction {
+            label: tx.label,
+            ops: tx.ops.into_iter().rev().map(|e| e.inverse).collect(),
+        };
         self.undo.push(Entry { forward, inverse });
     }
 
     /// Revert the open transaction's ops without touching the undo history.
     pub fn cancel_transaction(&mut self, doc: &mut Document) -> DirtySet {
         let mut dirty = DirtySet::default();
-        let Some(tx) = self.tx.take() else { return dirty };
+        let Some(tx) = self.tx.take() else {
+            return dirty;
+        };
         for op in tx.ops.into_iter().rev() {
             self.emit(|| HistoryEvent::Undo(op.inverse.clone()));
             match doc.apply(op.inverse) {
@@ -266,7 +312,11 @@ impl CommandHistory {
     /// Remember the current position as the saved state.
     pub fn mark_saved(&mut self) {
         // Uncommitted drag ops are part of the saved bytes but not of any stack position.
-        self.saved = if self.tx.as_ref().is_some_and(|t| !t.ops.is_empty()) { None } else { Some(self.undo.len()) };
+        self.saved = if self.tx.as_ref().is_some_and(|t| !t.ops.is_empty()) {
+            None
+        } else {
+            Some(self.undo.len())
+        };
     }
 }
 

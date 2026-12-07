@@ -16,8 +16,10 @@ pub mod validate;
 
 pub use command::{AppliedCommand, Command, CommandError, DirtySet};
 pub use history::{CommandHistory, CommandHost, HistoryEvent};
-pub use validate::{check_document, check_document_with_ids, check_skeleton, repair_all, repairs, Problem, Severity};
-pub use raster::{RasterImage, TileCoord, TileData, TILE_SIZE};
+pub use raster::{RasterImage, TILE_SIZE, TileCoord, TileData};
+pub use validate::{
+    Problem, Severity, check_document, check_document_with_ids, check_skeleton, repair_all, repairs,
+};
 
 /// Current project schema version. Bump with a migration in `petunia_format`.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -60,7 +62,12 @@ pub struct ProjectSettings {
 
 impl Default for ProjectSettings {
     fn default() -> Self {
-        Self { name: "Untitled".into(), project_type: ProjectType::TwoD, pixel_mode: false, default_fps: 24.0 }
+        Self {
+            name: "Untitled".into(),
+            project_type: ProjectType::TwoD,
+            pixel_mode: false,
+            default_fps: 24.0,
+        }
     }
 }
 

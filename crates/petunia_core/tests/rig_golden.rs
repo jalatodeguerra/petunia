@@ -16,19 +16,40 @@ use common::*;
 fn rig_and_clip() -> (CompiledRig, CompiledClip) {
     let mut b = Builder::new();
     // arm: rotated 90 degrees, scale (2, 1), at (10, 20).
-    let arm = b.bone("arm", b.root, Transform2D { x: 10.0, y: 20.0, rotation: core::f32::consts::FRAC_PI_2, scale_x: 2.0, ..Transform2D::IDENTITY }, 5.0);
+    let arm = b.bone(
+        "arm",
+        b.root,
+        Transform2D {
+            x: 10.0,
+            y: 20.0,
+            rotation: core::f32::consts::FRAC_PI_2,
+            scale_x: 2.0,
+            ..Transform2D::IDENTITY
+        },
+        5.0,
+    );
     let (back, _) = b.sprite_slot("back", b.root);
     let (mid, _) = b.sprite_slot("mid", arm);
     let (front, _) = b.sprite_slot("front", arm);
     // Put `mid` and `front` into a half-opaque group.
     let g: LayerGroupId = b.ids.mint();
     b.sk.layers = vec![LayerNode::Layer(back), LayerNode::Group(g)];
-    b.sk.layer_groups.insert(g, LayerGroup { name: "g".into(), opacity: 0.5, children: vec![LayerNode::Layer(mid), LayerNode::Layer(front)] });
+    b.sk.layer_groups.insert(
+        g,
+        LayerGroup {
+            name: "g".into(),
+            opacity: 0.5,
+            children: vec![LayerNode::Layer(mid), LayerNode::Layer(front)],
+        },
+    );
     b.sk.slots.get_mut(&mid).unwrap().color = [1.0, 0.5, 0.25, 0.8];
     let rig = compile_rig(&b.sk).unwrap();
     let mut clip = AnimationClip::new("c", b.ids.mint::<SkeletonId>(), Ticks(60), 60.0);
     // Bring `front` behind `mid`.
-    clip.tracks.insert(TrackTarget::DrawOrder, Track::DrawOrder(vec![Keyframe::stepped(Ticks(0), vec![(front, -1)])]));
+    clip.tracks.insert(
+        TrackTarget::DrawOrder,
+        Track::DrawOrder(vec![Keyframe::stepped(Ticks(0), vec![(front, -1)])]),
+    );
     let c = compile_clip(&rig, &clip).unwrap();
     (rig, c)
 }
@@ -49,7 +70,13 @@ fn draws(target: Target, ss: Vec2) -> Vec<SlotDraw> {
     let mut pose = PoseBuffer::new(&rig);
     let mut state = InstanceState::new(1);
     state.skeleton_scale = ss;
-    evaluate(&rig, &[ClipSample::new(&clip, 0.0)], &mut pose, &mut state, 0.0);
+    evaluate(
+        &rig,
+        &[ClipSample::new(&clip, 0.0)],
+        &mut pose,
+        &mut state,
+        0.0,
+    );
     let mut out = Vec::new();
     collect_draws(&rig, &pose, target, &mut out);
     out

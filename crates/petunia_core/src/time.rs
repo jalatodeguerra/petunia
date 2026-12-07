@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 pub const TICKS_PER_SECOND: i64 = 6_000;
 pub const TICKS_PER_MS: i64 = 6;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct Ticks(pub i64);
 
@@ -21,12 +23,20 @@ impl Ticks {
 
     /// Exact milliseconds, if this tick count is a whole number of ms.
     pub const fn to_ms_exact(self) -> Option<i64> {
-        if self.0 % TICKS_PER_MS == 0 { Some(self.0 / TICKS_PER_MS) } else { None }
+        if self.0 % TICKS_PER_MS == 0 {
+            Some(self.0 / TICKS_PER_MS)
+        } else {
+            None
+        }
     }
 
     /// Ticks per frame at `fps`, if `fps` divides 6,000 evenly.
     pub fn per_frame(fps: u32) -> Option<i64> {
-        if fps != 0 && TICKS_PER_SECOND % fps as i64 == 0 { Some(TICKS_PER_SECOND / fps as i64) } else { None }
+        if fps != 0 && TICKS_PER_SECOND % fps as i64 == 0 {
+            Some(TICKS_PER_SECOND / fps as i64)
+        } else {
+            None
+        }
     }
 
     /// Tick of frame `frame` at an exact frame rate.
@@ -37,7 +47,11 @@ impl Ticks {
     /// Frame number, if this tick lands exactly on a frame at `fps`.
     pub fn to_frame_exact(self, fps: u32) -> Option<i64> {
         let t = Self::per_frame(fps)?;
-        if self.0 % t == 0 { Some(self.0 / t) } else { None }
+        if self.0 % t == 0 {
+            Some(self.0 / t)
+        } else {
+            None
+        }
     }
 
     /// Continuous time in seconds.
@@ -53,11 +67,15 @@ impl Ticks {
 
 impl core::ops::Add for Ticks {
     type Output = Ticks;
-    fn add(self, o: Ticks) -> Ticks { Ticks(self.0 + o.0) }
+    fn add(self, o: Ticks) -> Ticks {
+        Ticks(self.0 + o.0)
+    }
 }
 impl core::ops::Sub for Ticks {
     type Output = Ticks;
-    fn sub(self, o: Ticks) -> Ticks { Ticks(self.0 - o.0) }
+    fn sub(self, o: Ticks) -> Ticks {
+        Ticks(self.0 - o.0)
+    }
 }
 
 #[cfg(test)]
@@ -69,7 +87,11 @@ mod tests {
         for fps in [12u32, 15, 24, 25, 30, 48, 50, 60, 100, 120] {
             for frame in [-7i64, 0, 1, 23, 1000, 123_456] {
                 let t = Ticks::from_frame(frame, fps).unwrap();
-                assert_eq!(t.to_frame_exact(fps), Some(frame), "fps {fps} frame {frame}");
+                assert_eq!(
+                    t.to_frame_exact(fps),
+                    Some(frame),
+                    "fps {fps} frame {frame}"
+                );
             }
         }
         assert_eq!(Ticks::per_frame(90), None);

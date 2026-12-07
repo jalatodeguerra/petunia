@@ -19,8 +19,20 @@ pub struct AnimationClip {
 }
 
 impl AnimationClip {
-    pub fn new(name: impl Into<String>, skeleton: SkeletonId, duration: Ticks, fps_hint: f32) -> Self {
-        Self { name: name.into(), skeleton, duration, fps_hint, looping: true, tracks: BTreeMap::new() }
+    pub fn new(
+        name: impl Into<String>,
+        skeleton: SkeletonId,
+        duration: Ticks,
+        fps_hint: f32,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            skeleton,
+            duration,
+            fps_hint,
+            looping: true,
+            tracks: BTreeMap::new(),
+        }
     }
 }
 
@@ -59,8 +71,8 @@ impl TrackTarget {
     pub fn value_kind(&self) -> ValueKind {
         use TrackTarget::*;
         match self {
-            BoneX(_) | BoneY(_) | BoneRotation(_) | BoneScaleX(_) | BoneScaleY(_) | BoneShearX(_)
-            | BoneShearY(_) | IkMix(_) | IkSoftness(_) => ValueKind::Scalar,
+            BoneX(_) | BoneY(_) | BoneRotation(_) | BoneScaleX(_) | BoneScaleY(_)
+            | BoneShearX(_) | BoneShearY(_) | IkMix(_) | IkSoftness(_) => ValueKind::Scalar,
             SlotColor(_) => ValueKind::Color,
             SlotAttachment(_) => ValueKind::Attachment,
             Cel(..) => ValueKind::Cel,
@@ -73,23 +85,26 @@ impl TrackTarget {
     pub fn bone(&self) -> Option<BoneId> {
         use TrackTarget::*;
         match self {
-            BoneX(b) | BoneY(b) | BoneRotation(b) | BoneScaleX(b) | BoneScaleY(b) | BoneShearX(b) | BoneShearY(b) => {
-                Some(*b)
-            }
+            BoneX(b) | BoneY(b) | BoneRotation(b) | BoneScaleX(b) | BoneScaleY(b)
+            | BoneShearX(b) | BoneShearY(b) => Some(*b),
             _ => None,
         }
     }
 
     pub fn slot(&self) -> Option<SlotId> {
         match self {
-            TrackTarget::SlotAttachment(s) | TrackTarget::SlotColor(s) | TrackTarget::Cel(s, _) => Some(*s),
+            TrackTarget::SlotAttachment(s) | TrackTarget::SlotColor(s) | TrackTarget::Cel(s, _) => {
+                Some(*s)
+            }
             _ => None,
         }
     }
 
     pub fn constraint(&self) -> Option<ConstraintId> {
         match self {
-            TrackTarget::IkMix(c) | TrackTarget::IkSoftness(c) | TrackTarget::IkFlags(c) => Some(*c),
+            TrackTarget::IkMix(c) | TrackTarget::IkSoftness(c) | TrackTarget::IkFlags(c) => {
+                Some(*c)
+            }
             _ => None,
         }
     }
@@ -135,10 +150,22 @@ pub struct Keyframe<T> {
 
 impl<T> Keyframe<T> {
     pub fn linear(time: Ticks, value: T) -> Self {
-        Self { time, value, interp: Interp::Linear, in_handle: Handle::default(), out_handle: Handle::default() }
+        Self {
+            time,
+            value,
+            interp: Interp::Linear,
+            in_handle: Handle::default(),
+            out_handle: Handle::default(),
+        }
     }
     pub fn stepped(time: Ticks, value: T) -> Self {
-        Self { time, value, interp: Interp::Stepped, in_handle: Handle::default(), out_handle: Handle::default() }
+        Self {
+            time,
+            value,
+            interp: Interp::Stepped,
+            in_handle: Handle::default(),
+            out_handle: Handle::default(),
+        }
     }
 }
 
@@ -281,9 +308,17 @@ pub fn bezier_value(k0: &Keyframe<f32>, k1: &Keyframe<f32>, t: f64) -> f32 {
         if x.abs() < 1e-9 {
             break;
         }
-        if x > 0.0 { hi = s } else { lo = s }
+        if x > 0.0 {
+            hi = s
+        } else {
+            lo = s
+        }
         let dx = dcubic(t0, x1, x2, t1, s);
-        let mut next = if dx.abs() > 1e-12 { s - x / dx } else { f64::NAN };
+        let mut next = if dx.abs() > 1e-12 {
+            s - x / dx
+        } else {
+            f64::NAN
+        };
         if !(next > lo && next < hi) {
             next = 0.5 * (lo + hi);
         }

@@ -42,7 +42,9 @@ pub struct Fx {
     pub img2: ImageId,
 }
 
-pub fn b(n: u64) -> BoneId { BoneId::from_u64(n) }
+pub fn b(n: u64) -> BoneId {
+    BoneId::from_u64(n)
+}
 
 pub fn tile(v: u8) -> TileData {
     TileData(vec![v; TileData::BYTES])
@@ -88,11 +90,35 @@ pub fn fixture() -> (Document, Fx) {
         img2: ImageId::from_u64(101),
     };
     let mut doc = Document::new(ProjectSettings::default());
-    must(&mut doc, Command::SetAsset { id: fx.asset, asset: Some(AssetRef { path: "art/hero.png".into() }) });
-    must(&mut doc, Command::SetAsset { id: fx.asset2, asset: Some(AssetRef { path: "art/unused.png".into() }) });
-    must(&mut doc, Command::AddSkeleton { id: fx.sk, skeleton: Skeleton::new_2d("hero", fx.root, fx.skin) });
+    must(
+        &mut doc,
+        Command::SetAsset {
+            id: fx.asset,
+            asset: Some(AssetRef {
+                path: "art/hero.png".into(),
+            }),
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetAsset {
+            id: fx.asset2,
+            asset: Some(AssetRef {
+                path: "art/unused.png".into(),
+            }),
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddSkeleton {
+            id: fx.sk,
+            skeleton: Skeleton::new_2d("hero", fx.root, fx.skin),
+        },
+    );
     let s = fx.sk;
-    let bone = |name: &str, p: BoneId, x: f32| Bone::new_2d(name, Some(p), Transform2D::from_xy(x, 0.0), 10.0);
+    let bone = |name: &str, p: BoneId, x: f32| {
+        Bone::new_2d(name, Some(p), Transform2D::from_xy(x, 0.0), 10.0)
+    };
     for (id, name, parent, x) in [
         (fx.arm, "arm", fx.root, 5.0),
         (fx.forearm, "forearm", fx.arm, 10.0),
@@ -102,45 +128,149 @@ pub fn fixture() -> (Document, Fx) {
         (fx.foot, "foot", fx.root, -30.0),
         (fx.extra, "extra", fx.root, 1.0),
     ] {
-        must(&mut doc, Command::AddBone { skeleton: s, id, bone: bone(name, parent, x) });
+        must(
+            &mut doc,
+            Command::AddBone {
+                skeleton: s,
+                id,
+                bone: bone(name, parent, x),
+            },
+        );
     }
-    must(&mut doc, Command::AddLayerGroup { skeleton: s, id: fx.group, name: "front".into(), parent: None, index: 0 });
-    must(&mut doc, Command::AddLayerGroup { skeleton: s, id: fx.empty_group, name: "empty".into(), parent: None, index: 5 });
-    must(&mut doc, Command::SetLayerGroup { skeleton: s, group: fx.empty_group, name: "empty".into(), opacity: 0.5 });
-    must(&mut doc, Command::AddSlot { skeleton: s, id: fx.body, slot: Slot::new("body", fx.root), parent: None, index: 0 });
-    must(&mut doc, Command::AddSlot { skeleton: s, id: fx.head, slot: Slot::new("head", fx.arm), parent: Some(fx.group), index: 0 });
-    must(&mut doc, Command::AddSlot { skeleton: s, id: fx.spare, slot: Slot::new("spare", fx.root), parent: None, index: 9 });
-    must(&mut doc, Command::AddSkin { skeleton: s, id: fx.skin2, skin: Skin { name: "alt".into(), attachments: Default::default() } });
-    must(&mut doc, Command::SetAttachment {
-        skeleton: s,
-        skin: fx.skin,
-        slot: fx.body,
-        attachment: fx.att_body,
-        payload: Some(Attachment::Sprite {
-            asset: fx.asset,
-            region: Some([0, 0, 8, 8]),
-            pivot: Vec2::new(4.0, 4.0),
-            local_transform: Transform2D::IDENTITY,
-            import: None,
-        }),
-    });
-    must(&mut doc, Command::SetImage { image: fx.img, payload: Some(RasterImage::default()) });
-    must(&mut doc, Command::SetTiles { image: fx.img, tiles: vec![(TileCoord { x: 0, y: 0 }, Some(tile(7)))] });
-    must(&mut doc, Command::SetAttachment {
-        skeleton: s,
-        skin: fx.skin,
-        slot: fx.head,
-        attachment: fx.att_head,
-        payload: Some(Attachment::Sequence {
-            cels: [
-                (fx.cel1, Cel { source: CelSource::Asset { asset: fx.asset, region: None, frame: Some(0) }, offset: Vec2::ZERO }),
-                (fx.cel2, Cel { source: CelSource::Raster(fx.img), offset: Vec2::new(1.0, 2.0) }),
-            ]
-            .into(),
-            local_transform: Transform2D::IDENTITY,
-            import: None,
-        }),
-    });
+    must(
+        &mut doc,
+        Command::AddLayerGroup {
+            skeleton: s,
+            id: fx.group,
+            name: "front".into(),
+            parent: None,
+            index: 0,
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddLayerGroup {
+            skeleton: s,
+            id: fx.empty_group,
+            name: "empty".into(),
+            parent: None,
+            index: 5,
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetLayerGroup {
+            skeleton: s,
+            group: fx.empty_group,
+            name: "empty".into(),
+            opacity: 0.5,
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddSlot {
+            skeleton: s,
+            id: fx.body,
+            slot: Slot::new("body", fx.root),
+            parent: None,
+            index: 0,
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddSlot {
+            skeleton: s,
+            id: fx.head,
+            slot: Slot::new("head", fx.arm),
+            parent: Some(fx.group),
+            index: 0,
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddSlot {
+            skeleton: s,
+            id: fx.spare,
+            slot: Slot::new("spare", fx.root),
+            parent: None,
+            index: 9,
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddSkin {
+            skeleton: s,
+            id: fx.skin2,
+            skin: Skin {
+                name: "alt".into(),
+                attachments: Default::default(),
+            },
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetAttachment {
+            skeleton: s,
+            skin: fx.skin,
+            slot: fx.body,
+            attachment: fx.att_body,
+            payload: Some(Attachment::Sprite {
+                asset: fx.asset,
+                region: Some([0, 0, 8, 8]),
+                pivot: Vec2::new(4.0, 4.0),
+                local_transform: Transform2D::IDENTITY,
+                import: None,
+            }),
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetImage {
+            image: fx.img,
+            payload: Some(RasterImage::default()),
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetTiles {
+            image: fx.img,
+            tiles: vec![(TileCoord { x: 0, y: 0 }, Some(tile(7)))],
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetAttachment {
+            skeleton: s,
+            skin: fx.skin,
+            slot: fx.head,
+            attachment: fx.att_head,
+            payload: Some(Attachment::Sequence {
+                cels: [
+                    (
+                        fx.cel1,
+                        Cel {
+                            source: CelSource::Asset {
+                                asset: fx.asset,
+                                region: None,
+                                frame: Some(0),
+                            },
+                            offset: Vec2::ZERO,
+                        },
+                    ),
+                    (
+                        fx.cel2,
+                        Cel {
+                            source: CelSource::Raster(fx.img),
+                            offset: Vec2::new(1.0, 2.0),
+                        },
+                    ),
+                ]
+                .into(),
+                local_transform: Transform2D::IDENTITY,
+                import: None,
+            }),
+        },
+    );
     let ik = |p, c, t| Constraint::TwoBoneIk {
         name: "ik".into(),
         parent_bone: p,
@@ -152,19 +282,79 @@ pub fn fixture() -> (Document, Fx) {
         compress: false,
         stretch: false,
     };
-    must(&mut doc, Command::AddConstraint { skeleton: s, id: fx.ik2, constraint: ik(fx.leg, fx.shin, fx.foot) });
-    must(&mut doc, Command::AddConstraint { skeleton: s, id: fx.ik1, constraint: ik(fx.arm, fx.forearm, fx.hand) });
-    must(&mut doc, Command::AddSkeleton { id: fx.sk2, skeleton: Skeleton::new_2d("other", b(200), SkinId::from_u64(201)) });
-    must(&mut doc, Command::AddClip { id: fx.clip, clip: AnimationClip::new("walk", s, Ticks(6000), 24.0) });
-    must(&mut doc, Command::AddClip { id: fx.clip2, clip: AnimationClip::new("idle", s, Ticks(3000), 24.0) });
+    must(
+        &mut doc,
+        Command::AddConstraint {
+            skeleton: s,
+            id: fx.ik2,
+            constraint: ik(fx.leg, fx.shin, fx.foot),
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddConstraint {
+            skeleton: s,
+            id: fx.ik1,
+            constraint: ik(fx.arm, fx.forearm, fx.hand),
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddSkeleton {
+            id: fx.sk2,
+            skeleton: Skeleton::new_2d("other", b(200), SkinId::from_u64(201)),
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddClip {
+            id: fx.clip,
+            clip: AnimationClip::new("walk", s, Ticks(6000), 24.0),
+        },
+    );
+    must(
+        &mut doc,
+        Command::AddClip {
+            id: fx.clip2,
+            clip: AnimationClip::new("idle", s, Ticks(3000), 24.0),
+        },
+    );
     let c = fx.clip;
     for (t, v) in [(0, 0.0), (1000, 1.0), (2000, 0.5)] {
-        must(&mut doc, Command::SetKeyframe { clip: c, target: TrackTarget::BoneRotation(fx.arm), key: KeyValue::Scalar(Keyframe::linear(Ticks(t), v)) });
+        must(
+            &mut doc,
+            Command::SetKeyframe {
+                clip: c,
+                target: TrackTarget::BoneRotation(fx.arm),
+                key: KeyValue::Scalar(Keyframe::linear(Ticks(t), v)),
+            },
+        );
     }
-    must(&mut doc, Command::SetKeyframe { clip: c, target: TrackTarget::IkMix(fx.ik1), key: KeyValue::Scalar(Keyframe::linear(Ticks(0), 1.0)) });
-    must(&mut doc, Command::SetKeyframe { clip: c, target: TrackTarget::BoneX(fx.extra), key: KeyValue::Scalar(Keyframe::linear(Ticks(5), 1.0)) });
+    must(
+        &mut doc,
+        Command::SetKeyframe {
+            clip: c,
+            target: TrackTarget::IkMix(fx.ik1),
+            key: KeyValue::Scalar(Keyframe::linear(Ticks(0), 1.0)),
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetKeyframe {
+            clip: c,
+            target: TrackTarget::BoneX(fx.extra),
+            key: KeyValue::Scalar(Keyframe::linear(Ticks(5), 1.0)),
+        },
+    );
     for (t, cel) in [(0, Some(fx.cel1)), (500, Some(fx.cel2)), (900, None)] {
-        must(&mut doc, Command::SetKeyframe { clip: c, target: TrackTarget::Cel(fx.head, fx.att_head), key: KeyValue::Cel(Keyframe::stepped(Ticks(t), cel)) });
+        must(
+            &mut doc,
+            Command::SetKeyframe {
+                clip: c,
+                target: TrackTarget::Cel(fx.head, fx.att_head),
+                key: KeyValue::Cel(Keyframe::stepped(Ticks(t), cel)),
+            },
+        );
     }
     (doc, fx)
 }

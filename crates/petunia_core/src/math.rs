@@ -35,18 +35,37 @@ impl Default for Transform2D {
 }
 
 impl Transform2D {
-    pub const IDENTITY: Transform2D =
-        Transform2D { x: 0.0, y: 0.0, rotation: 0.0, scale_x: 1.0, scale_y: 1.0, shear_x: 0.0, shear_y: 0.0 };
+    pub const IDENTITY: Transform2D = Transform2D {
+        x: 0.0,
+        y: 0.0,
+        rotation: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        shear_x: 0.0,
+        shear_y: 0.0,
+    };
 
     pub fn from_xy(x: f32, y: f32) -> Self {
-        Self { x, y, ..Self::IDENTITY }
+        Self {
+            x,
+            y,
+            ..Self::IDENTITY
+        }
     }
 
     /// All seven fields are finite.
     pub fn is_finite(&self) -> bool {
-        [self.x, self.y, self.rotation, self.scale_x, self.scale_y, self.shear_x, self.shear_y]
-            .iter()
-            .all(|v| v.is_finite())
+        [
+            self.x,
+            self.y,
+            self.rotation,
+            self.scale_x,
+            self.scale_y,
+            self.shear_x,
+            self.shear_y,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
     }
 
     /// The 2x2 linear part:
@@ -123,10 +142,16 @@ pub struct WorldBonePose {
 }
 
 impl WorldBonePose {
-    pub const IDENTITY: WorldBonePose = WorldBonePose { affine: Affine3A::IDENTITY, flipped: false };
+    pub const IDENTITY: WorldBonePose = WorldBonePose {
+        affine: Affine3A::IDENTITY,
+        flipped: false,
+    };
 
     pub fn from_affine(affine: Affine3A) -> Self {
-        Self { affine, flipped: affine.matrix3.determinant() < 0.0 }
+        Self {
+            affine,
+            flipped: affine.matrix3.determinant() < 0.0,
+        }
     }
 }
 
@@ -169,7 +194,11 @@ pub fn decompose_2d(m: Mat2) -> Transform2D {
     if sx < EPS {
         // x axis lost: rotation comes from the y axis (shear 0 convention).
         if ylen < EPS {
-            return Transform2D { scale_x: 0.0, scale_y: 0.0, ..Transform2D::IDENTITY };
+            return Transform2D {
+                scale_x: 0.0,
+                scale_y: 0.0,
+                ..Transform2D::IDENTITY
+            };
         }
         return Transform2D {
             rotation: atan2(-b, d),
@@ -180,12 +209,25 @@ pub fn decompose_2d(m: Mat2) -> Transform2D {
     }
     let rotation = atan2(c, a);
     if ylen < EPS {
-        return Transform2D { rotation, scale_x: sx, scale_y: 0.0, ..Transform2D::IDENTITY };
+        return Transform2D {
+            rotation,
+            scale_x: sx,
+            scale_y: 0.0,
+            ..Transform2D::IDENTITY
+        };
     }
     let det = a * d - b * c;
     let s = if det < 0.0 { -1.0 } else { 1.0 };
     let shear_y = wrap_angle(atan2(-b * s, d * s) - rotation);
-    Transform2D { x: 0.0, y: 0.0, rotation, scale_x: sx, scale_y: s * ylen, shear_x: 0.0, shear_y }
+    Transform2D {
+        x: 0.0,
+        y: 0.0,
+        rotation,
+        scale_x: sx,
+        scale_y: s * ylen,
+        shear_x: 0.0,
+        shear_y,
+    }
 }
 
 fn rot_mat(a: f32) -> Mat2 {
@@ -232,7 +274,10 @@ pub fn inherited_linear(parent_linear: Mat2, mode: InheritMode, skeleton_scale: 
         return parent_linear;
     }
     let s = Mat2::from_diagonal(skeleton_scale);
-    let s_inv = Mat2::from_diagonal(Vec2::new(safe_recip(skeleton_scale.x), safe_recip(skeleton_scale.y)));
+    let s_inv = Mat2::from_diagonal(Vec2::new(
+        safe_recip(skeleton_scale.x),
+        safe_recip(skeleton_scale.y),
+    ));
     let q = s_inv * parent_linear;
     let stripped = match mode {
         InheritMode::Normal => q,
@@ -246,7 +291,11 @@ pub fn inherited_linear(parent_linear: Mat2, mode: InheritMode, skeleton_scale: 
         }
         InheritMode::NoScale => {
             let r = rot_mat(axis_rotation(q));
-            if q.determinant() < 0.0 { r * Mat2::from_diagonal(Vec2::new(1.0, -1.0)) } else { r }
+            if q.determinant() < 0.0 {
+                r * Mat2::from_diagonal(Vec2::new(1.0, -1.0))
+            } else {
+                r
+            }
         }
         InheritMode::NoScaleOrReflection => rot_mat(axis_rotation(q)),
     };
@@ -254,15 +303,25 @@ pub fn inherited_linear(parent_linear: Mat2, mode: InheritMode, skeleton_scale: 
 }
 
 fn pose_from(lin: Mat2, t: Vec2) -> WorldBonePose {
-    WorldBonePose { affine: affine_from_2d(lin, t), flipped: lin.determinant() < 0.0 }
+    WorldBonePose {
+        affine: affine_from_2d(lin, t),
+        flipped: lin.determinant() < 0.0,
+    }
 }
 
 /// Compose a child's world pose from its parent's world pose, its local
 /// transform and inherit mode: `linear = inherited_linear(..) * local.linear()`,
 /// `translation = parent_affine * (x, y)`.
-pub fn compose_world(parent: &WorldBonePose, local: &Transform2D, mode: InheritMode, skeleton_scale: Vec2) -> WorldBonePose {
+pub fn compose_world(
+    parent: &WorldBonePose,
+    local: &Transform2D,
+    mode: InheritMode,
+    skeleton_scale: Vec2,
+) -> WorldBonePose {
     let lin = inherited_linear(linear_2d(&parent.affine), mode, skeleton_scale) * local.linear();
-    let t = parent.affine.transform_point3a(Vec3A::new(local.x, local.y, 0.0));
+    let t = parent
+        .affine
+        .transform_point3a(Vec3A::new(local.x, local.y, 0.0));
     pose_from(lin, Vec2::new(t.x, t.y))
 }
 
@@ -274,7 +333,11 @@ pub fn compose_root(local: &Transform2D, skeleton_scale: Vec2) -> WorldBonePose 
 
 fn guarded_inverse(m: Mat2) -> Option<Mat2> {
     let det = m.determinant();
-    if !det.is_finite() || det.abs() < EPS { None } else { Some(m.inverse()) }
+    if !det.is_finite() || det.abs() < EPS {
+        None
+    } else {
+        Some(m.inverse())
+    }
 }
 
 /// Inverse of [`compose_world`]: the local transform that yields `desired`
@@ -282,9 +345,18 @@ fn guarded_inverse(m: Mat2) -> Option<Mat2> {
 ///
 /// `local translation = inverse(parent_linear) * (desired_t - parent_t)`,
 /// `local linear = decompose_2d(inverse(inherited_linear) * desired_linear)`.
-pub fn world_to_local(parent: &WorldBonePose, desired: &Affine3A, mode: InheritMode, skeleton_scale: Vec2) -> Option<Transform2D> {
+pub fn world_to_local(
+    parent: &WorldBonePose,
+    desired: &Affine3A,
+    mode: InheritMode,
+    skeleton_scale: Vec2,
+) -> Option<Transform2D> {
     let pl = guarded_inverse(linear_2d(&parent.affine))?;
-    let pm = guarded_inverse(inherited_linear(linear_2d(&parent.affine), mode, skeleton_scale))?;
+    let pm = guarded_inverse(inherited_linear(
+        linear_2d(&parent.affine),
+        mode,
+        skeleton_scale,
+    ))?;
     let t = pl * (translation_2d(desired) - translation_2d(&parent.affine));
     let mut out = decompose_2d(pm * linear_2d(desired));
     out.x = t.x;

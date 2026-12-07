@@ -3,8 +3,8 @@
 
 use glam::Vec2;
 use petunia_core::id::*;
-use petunia_core::skeleton::*;
 use petunia_core::math::Transform2D;
+use petunia_core::skeleton::*;
 
 /// Deterministic xorshift PRNG.
 pub struct Rng(pub u64);
@@ -35,16 +35,29 @@ impl Builder {
         let mut ids = IdGen::seeded(7);
         let root: BoneId = ids.mint();
         let skin: SkinId = ids.mint();
-        Builder { sk: Skeleton::new_2d("test", root, skin), ids, root }
+        Builder {
+            sk: Skeleton::new_2d("test", root, skin),
+            ids,
+            root,
+        }
     }
 
     pub fn bone(&mut self, name: &str, parent: BoneId, rest: Transform2D, length: f32) -> BoneId {
         let id: BoneId = self.ids.mint();
-        self.sk.bones.insert(id, Bone::new_2d(name, Some(parent), rest, length));
+        self.sk
+            .bones
+            .insert(id, Bone::new_2d(name, Some(parent), rest, length));
         id
     }
 
-    pub fn bone_mode(&mut self, name: &str, parent: BoneId, rest: Transform2D, length: f32, mode: InheritMode) -> BoneId {
+    pub fn bone_mode(
+        &mut self,
+        name: &str,
+        parent: BoneId,
+        rest: Transform2D,
+        length: f32,
+        mode: InheritMode,
+    ) -> BoneId {
         let id = self.bone(name, parent, rest, length);
         self.sk.bones.get_mut(&id).unwrap().inherit_mode = mode;
         id
@@ -73,7 +86,13 @@ impl Builder {
         (slot, att)
     }
 
-    pub fn two_bone_ik(&mut self, parent: BoneId, child: BoneId, target: BoneId, bend_positive: bool) -> ConstraintId {
+    pub fn two_bone_ik(
+        &mut self,
+        parent: BoneId,
+        child: BoneId,
+        target: BoneId,
+        bend_positive: bool,
+    ) -> ConstraintId {
         let id: ConstraintId = self.ids.mint();
         self.sk.constraints.insert(
             id,
@@ -109,7 +128,10 @@ pub fn assert_close(a: f32, b: f32, tol: f32, what: &str) {
 pub fn assert_affine_close(a: &glam::Affine3A, b: &glam::Affine3A, tol: f32, what: &str) {
     let (am, bm) = (a.to_cols_array(), b.to_cols_array());
     for i in 0..12 {
-        assert!(approx(am[i], bm[i], tol), "{what}: element {i}: {am:?} vs {bm:?}");
+        assert!(
+            approx(am[i], bm[i], tol),
+            "{what}: element {i}: {am:?} vs {bm:?}"
+        );
     }
 }
 

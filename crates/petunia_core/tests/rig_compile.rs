@@ -38,7 +38,11 @@ fn preorder_parent_before_child_and_subtree_end() {
                 }
                 cur = rig.bones[c as usize].parent;
             }
-            assert_eq!(desc, (i..bone.subtree_end as usize).contains(&j), "bone {i} vs {j}");
+            assert_eq!(
+                desc,
+                (i..bone.subtree_end as usize).contains(&j),
+                "bone {i} vs {j}"
+            );
         }
     }
     assert_eq!(rig.bones[0].subtree_end, 7);
@@ -66,27 +70,42 @@ fn rejects_cycles_and_dangling_ids() {
     let ghost: BoneId = b.ids.mint();
     let x = b.bone("x", b.root, t(0.0, 0.0), 1.0);
     b.sk.bones.get_mut(&x).unwrap().parent = Some(ghost);
-    assert!(matches!(compile_rig(&b.sk), Err(CompileError::DanglingParent { .. })));
+    assert!(matches!(
+        compile_rig(&b.sk),
+        Err(CompileError::DanglingParent { .. })
+    ));
 
     // Missing root, root with parent, second root.
     let mut b = Builder::new();
     b.sk.root_bone = b.ids.mint();
-    assert!(matches!(compile_rig(&b.sk), Err(CompileError::MissingRoot(_))));
+    assert!(matches!(
+        compile_rig(&b.sk),
+        Err(CompileError::MissingRoot(_))
+    ));
     let mut b = Builder::new();
     let x = b.bone("x", b.root, t(0.0, 0.0), 1.0);
     b.sk.bones.get_mut(&b.root).unwrap().parent = Some(x);
-    assert!(matches!(compile_rig(&b.sk), Err(CompileError::RootHasParent(_))));
+    assert!(matches!(
+        compile_rig(&b.sk),
+        Err(CompileError::RootHasParent(_))
+    ));
     let mut b = Builder::new();
     let x = b.bone("x", b.root, t(0.0, 0.0), 1.0);
     b.sk.bones.get_mut(&x).unwrap().parent = None;
-    assert!(matches!(compile_rig(&b.sk), Err(CompileError::MultipleRoots(_))));
+    assert!(matches!(
+        compile_rig(&b.sk),
+        Err(CompileError::MultipleRoots(_))
+    ));
 
     // Dangling slot bone.
     let mut b = Builder::new();
     let (slot, _) = b.sprite_slot("s", b.root);
     let ghost: BoneId = b.ids.mint();
     b.sk.slots.get_mut(&slot).unwrap().bone = ghost;
-    assert!(matches!(compile_rig(&b.sk), Err(CompileError::DanglingSlotBone { .. })));
+    assert!(matches!(
+        compile_rig(&b.sk),
+        Err(CompileError::DanglingSlotBone { .. })
+    ));
 
     // Dangling constraint bone / bad order / chain shape.
     let mut b = Builder::new();
@@ -100,20 +119,32 @@ fn rejects_cycles_and_dangling_ids() {
     if let Some(Constraint::TwoBoneIk { target_bone, .. }) = bad.constraints.get_mut(&c) {
         *target_bone = ghost;
     }
-    assert!(matches!(compile_rig(&bad), Err(CompileError::ConstraintDanglingBone { .. })));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::ConstraintDanglingBone { .. })
+    ));
     let mut bad = b.sk.clone();
     bad.constraint_order.clear();
-    assert!(matches!(compile_rig(&bad), Err(CompileError::ConstraintOrder)));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::ConstraintOrder)
+    ));
     let mut bad = b.sk.clone();
     if let Some(Constraint::TwoBoneIk { child_bone, .. }) = bad.constraints.get_mut(&c) {
         *child_bone = tg;
     }
-    assert!(matches!(compile_rig(&bad), Err(CompileError::IkChildNotChildOfParent(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::IkChildNotChildOfParent(_))
+    ));
     let mut bad = b.sk.clone();
     if let Some(Constraint::TwoBoneIk { target_bone, .. }) = bad.constraints.get_mut(&c) {
         *target_bone = lo;
     }
-    assert!(matches!(compile_rig(&bad), Err(CompileError::IkTargetInsideChain(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::IkTargetInsideChain(_))
+    ));
 }
 
 #[test]
@@ -127,9 +158,20 @@ fn layer_tree_must_hold_every_slot_and_group_exactly_once() {
     b.sk.layers = vec![LayerNode::Layer(s1), LayerNode::Group(g_outer)];
     b.sk.layer_groups.insert(
         g_outer,
-        LayerGroup { name: "outer".into(), opacity: 0.5, children: vec![LayerNode::Layer(s2), LayerNode::Group(g_inner)] },
+        LayerGroup {
+            name: "outer".into(),
+            opacity: 0.5,
+            children: vec![LayerNode::Layer(s2), LayerNode::Group(g_inner)],
+        },
     );
-    b.sk.layer_groups.insert(g_inner, LayerGroup { name: "inner".into(), opacity: 0.5, children: vec![LayerNode::Layer(s3)] });
+    b.sk.layer_groups.insert(
+        g_inner,
+        LayerGroup {
+            name: "inner".into(),
+            opacity: 0.5,
+            children: vec![LayerNode::Layer(s3)],
+        },
+    );
     let rig = compile_rig(&b.sk).unwrap();
     let names: Vec<&str> = rig.slots.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["s1", "s2", "s3"]);
@@ -140,29 +182,61 @@ fn layer_tree_must_hold_every_slot_and_group_exactly_once() {
 
     let mut bad = b.sk.clone();
     bad.layers.push(LayerNode::Layer(s1));
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerSlotDuplicate(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerSlotDuplicate(_))
+    ));
     let mut bad = b.sk.clone();
     bad.layers.remove(0);
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerSlotMissing(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerSlotMissing(_))
+    ));
     let mut bad = b.sk.clone();
     bad.layers.push(LayerNode::Group(g_outer));
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerGroupDuplicate(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerGroupDuplicate(_))
+    ));
     let mut bad = b.sk.clone();
-    bad.layer_groups.get_mut(&g_inner).unwrap().children.push(LayerNode::Group(g_outer));
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerGroupDuplicate(_))));
+    bad.layer_groups
+        .get_mut(&g_inner)
+        .unwrap()
+        .children
+        .push(LayerNode::Group(g_outer));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerGroupDuplicate(_))
+    ));
     let mut bad = b.sk.clone();
     bad.layer_groups.get_mut(&g_outer).unwrap().children.pop();
     assert!(compile_rig(&bad).is_err());
     let mut bad = b.sk.clone();
     bad.layers.push(LayerNode::Group(b.ids.mint()));
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerUnknownGroup(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerUnknownGroup(_))
+    ));
     let mut bad = b.sk.clone();
     bad.layers.push(LayerNode::Layer(b.ids.mint()));
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerUnknownSlot(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerUnknownSlot(_))
+    ));
     let mut bad = b.sk.clone();
     let orphan: LayerGroupId = b.ids.mint();
-    bad.layer_groups.insert(orphan, LayerGroup { name: "orphan".into(), opacity: 1.0, children: vec![] });
-    assert!(matches!(compile_rig(&bad), Err(CompileError::LayerGroupMissing(_))));
+    bad.layer_groups.insert(
+        orphan,
+        LayerGroup {
+            name: "orphan".into(),
+            opacity: 1.0,
+            children: vec![],
+        },
+    );
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::LayerGroupMissing(_))
+    ));
 }
 
 #[test]
@@ -180,41 +254,78 @@ fn rejects_non_finite_and_bad_shear_and_missing_skin() {
     {
         t.shear_y = 2.0;
     }
-    assert!(matches!(compile_rig(&bad), Err(CompileError::ShearOutOfRange(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::ShearOutOfRange(_))
+    ));
     let mut bad = b.sk.clone();
     bad.default_skin = b.ids.mint();
-    assert!(matches!(compile_rig(&bad), Err(CompileError::MissingDefaultSkin(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::MissingDefaultSkin(_))
+    ));
     let mut bad = b.sk.clone();
     bad.kind = SkeletonKind::D3;
-    assert!(matches!(compile_rig(&bad), Err(CompileError::KindMismatch(_))));
+    assert!(matches!(
+        compile_rig(&bad),
+        Err(CompileError::KindMismatch(_))
+    ));
 }
 
 #[test]
 fn clip_compile_keeps_keys_relative_and_maps_ids() {
     let mut b = Builder::new();
-    let arm = b.bone("arm", b.root, Transform2D { rotation: 0.5, ..t(3.0, 4.0) }, 5.0);
+    let arm = b.bone(
+        "arm",
+        b.root,
+        Transform2D {
+            rotation: 0.5,
+            ..t(3.0, 4.0)
+        },
+        5.0,
+    );
     let (slot, att) = b.sprite_slot("hand", arm);
     let rig = compile_rig(&b.sk).unwrap();
     let skel_id: SkeletonId = b.ids.mint();
     let mut clip = AnimationClip::new("wave", skel_id, Ticks(600), 60.0);
     clip.tracks.insert(
         TrackTarget::BoneRotation(arm),
-        Track::Scalar(vec![Keyframe::linear(Ticks(0), 0.0), Keyframe::linear(Ticks(600), 1.0)]),
+        Track::Scalar(vec![
+            Keyframe::linear(Ticks(0), 0.0),
+            Keyframe::linear(Ticks(600), 1.0),
+        ]),
     );
-    clip.tracks.insert(TrackTarget::SlotAttachment(slot), Track::Attachment(vec![Keyframe::stepped(Ticks(0), Some(att)), Keyframe::stepped(Ticks(10), None)]));
+    clip.tracks.insert(
+        TrackTarget::SlotAttachment(slot),
+        Track::Attachment(vec![
+            Keyframe::stepped(Ticks(0), Some(att)),
+            Keyframe::stepped(Ticks(10), None),
+        ]),
+    );
     let c = compile_clip(&rig, &clip).unwrap();
     assert_eq!(c.bone_tracks.len(), 1);
     assert_eq!(c.bone_tracks[0].bone, rig.bone_index("arm").unwrap());
-    assert_eq!(c.bone_tracks[0].keys[0].value, 0.0, "keys are not rebased onto rest");
+    assert_eq!(
+        c.bone_tracks[0].keys[0].value, 0.0,
+        "keys are not rebased onto rest"
+    );
     assert_eq!(c.attachment_tracks[0].keys[0].value, Some(0));
     assert_eq!(c.attachment_tracks[0].keys[1].value, None);
     // Unknown bone is an error; wrong track kind is an error.
     let mut bad = clip.clone();
-    bad.tracks.insert(TrackTarget::BoneX(b.ids.mint()), Track::Scalar(vec![]));
-    assert!(matches!(compile_clip(&rig, &bad), Err(CompileError::UnknownTarget(_))));
+    bad.tracks
+        .insert(TrackTarget::BoneX(b.ids.mint()), Track::Scalar(vec![]));
+    assert!(matches!(
+        compile_clip(&rig, &bad),
+        Err(CompileError::UnknownTarget(_))
+    ));
     let mut bad = clip.clone();
-    bad.tracks.insert(TrackTarget::BoneY(arm), Track::Color(vec![]));
-    assert!(matches!(compile_clip(&rig, &bad), Err(CompileError::TrackKindMismatch(_))));
+    bad.tracks
+        .insert(TrackTarget::BoneY(arm), Track::Color(vec![]));
+    assert!(matches!(
+        compile_clip(&rig, &bad),
+        Err(CompileError::TrackKindMismatch(_))
+    ));
 }
 
 #[test]
@@ -230,15 +341,31 @@ fn cel_tracks_compile_to_stepped_index_tracks() {
     let mut cels = std::collections::BTreeMap::new();
     for (id, frame) in [(c0, 0), (c1, 1), (c2, 0)] {
         // c2 is a linked copy of frame 0's pixels.
-        cels.insert(id, Cel { source: CelSource::Asset { asset, region: Some([frame * 8, 0, 8, 8]), frame: Some(frame) }, offset: glam::Vec2::ZERO });
+        cels.insert(
+            id,
+            Cel {
+                source: CelSource::Asset {
+                    asset,
+                    region: Some([frame * 8, 0, 8, 8]),
+                    frame: Some(frame),
+                },
+                offset: glam::Vec2::ZERO,
+            },
+        );
     }
     let skin = b.sk.default_skin;
     b.sk.skins.get_mut(&skin).unwrap().attachments.insert(
         (slot, att),
-        Attachment::Sequence { cels, local_transform: Transform2D::IDENTITY, import: None },
+        Attachment::Sequence {
+            cels,
+            local_transform: Transform2D::IDENTITY,
+            import: None,
+        },
     );
     let rig = compile_rig(&b.sk).unwrap();
-    let CompiledAttachmentKind::Sequence { cels: compiled } = &rig.attachments[0].kind else { panic!() };
+    let CompiledAttachmentKind::Sequence { cels: compiled } = &rig.attachments[0].kind else {
+        panic!()
+    };
     assert_eq!(compiled.len(), 3);
     let mut sorted = [c0, c1, c2];
     sorted.sort();
@@ -261,5 +388,10 @@ fn cel_tracks_compile_to_stepped_index_tracks() {
     let cc = compile_clip(&rig, &clip).unwrap();
     let vals: Vec<i32> = cc.cel_tracks[0].keys.iter().map(|k| k.value).collect();
     assert_eq!(vals, [idx(c1), -1, -1, idx(c0)]);
-    assert!(cc.cel_tracks[0].keys.iter().all(|k| k.interp == Interp::Stepped));
+    assert!(
+        cc.cel_tracks[0]
+            .keys
+            .iter()
+            .all(|k| k.interp == Interp::Stepped)
+    );
 }

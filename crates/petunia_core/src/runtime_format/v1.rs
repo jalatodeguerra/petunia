@@ -32,7 +32,10 @@ impl core::fmt::Display for FormatError {
         match self {
             FormatError::Json(e) => write!(f, "invalid runtime json: {e}"),
             FormatError::UnsupportedMajor { found, supported } => {
-                write!(f, "unsupported runtime format major version {found} (supported: {supported})")
+                write!(
+                    f,
+                    "unsupported runtime format major version {found} (supported: {supported})"
+                )
             }
             FormatError::Invalid(e) => write!(f, "invalid runtime data: {e}"),
         }
@@ -354,11 +357,20 @@ fn key_to<T, U>(k: &Keyframe<T>, f: impl Fn(&T) -> U) -> Key<U> {
     }
 }
 fn key_from<T, U>(k: &Key<T>, f: impl Fn(&T) -> U) -> Keyframe<U> {
-    let h = |h: Option<[f32; 2]>| h.map_or(Handle { dt: 0.0, dv: 0.0, kind: HandleKind::Free }, |h| Handle {
-        dt: h[0],
-        dv: h[1],
-        kind: HandleKind::Free,
-    });
+    let h = |h: Option<[f32; 2]>| {
+        h.map_or(
+            Handle {
+                dt: 0.0,
+                dv: 0.0,
+                kind: HandleKind::Free,
+            },
+            |h| Handle {
+                dt: h[0],
+                dv: h[1],
+                kind: HandleKind::Free,
+            },
+        )
+    };
     Keyframe {
         time: Ticks(k.time),
         value: f(&k.value),
@@ -435,11 +447,18 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
                 slot: a.slot,
                 transform: xf_to(&a.local_transform),
                 kind: match &a.kind {
-                    CompiledAttachmentKind::Sprite { region, pivot } => {
-                        AttachmentKind::Sprite { region: *region, pivot: pivot.to_array() }
-                    }
+                    CompiledAttachmentKind::Sprite { region, pivot } => AttachmentKind::Sprite {
+                        region: *region,
+                        pivot: pivot.to_array(),
+                    },
                     CompiledAttachmentKind::Sequence { cels } => AttachmentKind::Sequence {
-                        cels: cels.iter().map(|c| Cel { region: c.region, offset: c.offset.to_array() }).collect(),
+                        cels: cels
+                            .iter()
+                            .map(|c| Cel {
+                                region: c.region,
+                                offset: c.offset.to_array(),
+                            })
+                            .collect(),
                     },
                 },
             })
@@ -449,19 +468,25 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
             .constraints
             .iter()
             .map(|c| match c {
-                CompiledConstraint::TwoBoneIk { name, parent, child, target, mix, softness, flags } => {
-                    Constraint::TwoBoneIk {
-                        name: name.clone(),
-                        parent: *parent,
-                        child: *child,
-                        target: *target,
-                        mix: *mix,
-                        softness: *softness,
-                        bend_positive: flags.bend_positive,
-                        compress: flags.compress,
-                        stretch: flags.stretch,
-                    }
-                }
+                CompiledConstraint::TwoBoneIk {
+                    name,
+                    parent,
+                    child,
+                    target,
+                    mix,
+                    softness,
+                    flags,
+                } => Constraint::TwoBoneIk {
+                    name: name.clone(),
+                    parent: *parent,
+                    child: *child,
+                    target: *target,
+                    mix: *mix,
+                    softness: *softness,
+                    bend_positive: flags.bend_positive,
+                    compress: flags.compress,
+                    stretch: flags.stretch,
+                },
             })
             .collect(),
     }
@@ -471,14 +496,19 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
 /// `parent < child`; `subtree_end` is recomputed, never trusted.
 pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
     let n = r.bones.len();
-    if n > u16::MAX as usize || r.slots.len() > u16::MAX as usize || r.attachments.len() > u16::MAX as usize {
+    if n > u16::MAX as usize
+        || r.slots.len() > u16::MAX as usize
+        || r.attachments.len() > u16::MAX as usize
+    {
         return bad("too many bones, slots or attachments");
     }
     let mut bones: Vec<CompiledBone> = Vec::with_capacity(n);
     for (i, b) in r.bones.iter().enumerate() {
         match b.parent {
             None if i != 0 => return bad(format!("bone {i} has no parent but is not the root")),
-            Some(p) if (p as usize) >= i => return bad(format!("bone {i}: parent {p} must precede it")),
+            Some(p) if (p as usize) >= i => {
+                return bad(format!("bone {i}: parent {p} must precede it"));
+            }
             _ => {}
         }
         let rest = xf_from(&b.rest);
@@ -552,18 +582,35 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
             slot: a.slot,
             local_transform: xf_from(&a.transform),
             kind: match &a.kind {
-                AttachmentKind::Sprite { region, pivot } => {
-                    CompiledAttachmentKind::Sprite { region: *region, pivot: Vec2::from_array(*pivot) }
-                }
+                AttachmentKind::Sprite { region, pivot } => CompiledAttachmentKind::Sprite {
+                    region: *region,
+                    pivot: Vec2::from_array(*pivot),
+                },
                 AttachmentKind::Sequence { cels } => CompiledAttachmentKind::Sequence {
-                    cels: cels.iter().map(|c| CompiledCel { region: c.region, offset: Vec2::from_array(c.offset) }).collect(),
+                    cels: cels
+                        .iter()
+                        .map(|c| CompiledCel {
+                            region: c.region,
+                            offset: Vec2::from_array(c.offset),
+                        })
+                        .collect(),
                 },
             },
         });
     }
     let mut constraints = Vec::with_capacity(r.constraints.len());
     for c in &r.constraints {
-        let Constraint::TwoBoneIk { name, parent, child, target, mix, softness, bend_positive, compress, stretch } = c;
+        let Constraint::TwoBoneIk {
+            name,
+            parent,
+            child,
+            target,
+            mix,
+            softness,
+            bend_positive,
+            compress,
+            stretch,
+        } = c;
         for b in [parent, child, target] {
             if *b as usize >= n {
                 return bad("constraint references a missing bone");
@@ -582,7 +629,11 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
             target: *target,
             mix: *mix,
             softness: *softness,
-            flags: IkFlags { bend_positive: *bend_positive, compress: *compress, stretch: *stretch },
+            flags: IkFlags {
+                bend_positive: *bend_positive,
+                compress: *compress,
+                stretch: *stretch,
+            },
         });
     }
     let mut rig = CompiledRig {
@@ -609,28 +660,52 @@ pub fn clip_to_v1(c: &CompiledClip) -> Clip {
         bone_tracks: c
             .bone_tracks
             .iter()
-            .map(|t| BoneTrack { bone: t.bone, channel: chan_to(t.channel), keys: keys_to(&t.keys, |v| *v) })
+            .map(|t| BoneTrack {
+                bone: t.bone,
+                channel: chan_to(t.channel),
+                keys: keys_to(&t.keys, |v| *v),
+            })
             .collect(),
         attachment_tracks: c
             .attachment_tracks
             .iter()
-            .map(|t| AttachmentTrack { slot: t.slot, keys: keys_to(&t.keys, |v| *v) })
+            .map(|t| AttachmentTrack {
+                slot: t.slot,
+                keys: keys_to(&t.keys, |v| *v),
+            })
             .collect(),
-        color_tracks: c.color_tracks.iter().map(|t| ColorTrack { slot: t.slot, keys: keys_to(&t.keys, |v| *v) }).collect(),
+        color_tracks: c
+            .color_tracks
+            .iter()
+            .map(|t| ColorTrack {
+                slot: t.slot,
+                keys: keys_to(&t.keys, |v| *v),
+            })
+            .collect(),
         cel_tracks: c
             .cel_tracks
             .iter()
-            .map(|t| CelTrack { slot: t.slot, attachment: t.attachment, keys: keys_to(&t.keys, |v| *v) })
+            .map(|t| CelTrack {
+                slot: t.slot,
+                attachment: t.attachment,
+                keys: keys_to(&t.keys, |v| *v),
+            })
             .collect(),
         ik_mix_tracks: c
             .ik_mix_tracks
             .iter()
-            .map(|t| ScalarTrack { constraint: t.constraint, keys: keys_to(&t.keys, |v| *v) })
+            .map(|t| ScalarTrack {
+                constraint: t.constraint,
+                keys: keys_to(&t.keys, |v| *v),
+            })
             .collect(),
         ik_softness_tracks: c
             .ik_softness_tracks
             .iter()
-            .map(|t| ScalarTrack { constraint: t.constraint, keys: keys_to(&t.keys, |v| *v) })
+            .map(|t| ScalarTrack {
+                constraint: t.constraint,
+                keys: keys_to(&t.keys, |v| *v),
+            })
             .collect(),
         ik_flags_tracks: c
             .ik_flags_tracks
@@ -644,7 +719,9 @@ pub fn clip_to_v1(c: &CompiledClip) -> Clip {
                 }),
             })
             .collect(),
-        draw_order: keys_to(&c.draw_order, |v| v.iter().map(|(s, o)| [*s as i32, *o]).collect()),
+        draw_order: keys_to(&c.draw_order, |v| {
+            v.iter().map(|(s, o)| [*s as i32, *o]).collect()
+        }),
         events: c
             .events
             .iter()
@@ -661,14 +738,21 @@ pub fn clip_to_v1(c: &CompiledClip) -> Clip {
 
 fn check_sorted<T>(keys: &[Key<T>], what: &str) -> Result<(), FormatError> {
     if keys.windows(2).any(|w| w[0].time >= w[1].time) {
-        return bad(format!("{what}: keys must be sorted by time with unique times"));
+        return bad(format!(
+            "{what}: keys must be sorted by time with unique times"
+        ));
     }
     Ok(())
 }
 
 /// Convert and validate a clip against its rig's counts.
 pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatError> {
-    let (nb, ns, na, nc) = (rig.bones.len(), rig.slots.len(), rig.attachments.len(), rig.constraints.len());
+    let (nb, ns, na, nc) = (
+        rig.bones.len(),
+        rig.slots.len(),
+        rig.attachments.len(),
+        rig.constraints.len(),
+    );
     let mut out = CompiledClip {
         name: c.name.clone(),
         duration: Ticks(c.duration),
@@ -683,36 +767,60 @@ pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
         if t.keys.iter().any(|k| !k.value.is_finite()) {
             return bad("bone track: non-finite value");
         }
-        out.bone_tracks.push(rt::BoneTrack { bone: t.bone, channel: chan_from(t.channel), keys: keys_from(&t.keys, |v| *v) });
+        out.bone_tracks.push(rt::BoneTrack {
+            bone: t.bone,
+            channel: chan_from(t.channel),
+            keys: keys_from(&t.keys, |v| *v),
+        });
     }
     for t in &c.attachment_tracks {
-        if t.slot as usize >= ns || t.keys.iter().any(|k| k.value.is_some_and(|a| a as usize >= na)) {
+        if t.slot as usize >= ns
+            || t.keys
+                .iter()
+                .any(|k| k.value.is_some_and(|a| a as usize >= na))
+        {
             return bad("attachment track: index out of range");
         }
         check_sorted(&t.keys, "attachment track")?;
-        out.attachment_tracks.push(rt::AttachmentTrack { slot: t.slot, keys: keys_from(&t.keys, |v| *v) });
+        out.attachment_tracks.push(rt::AttachmentTrack {
+            slot: t.slot,
+            keys: keys_from(&t.keys, |v| *v),
+        });
     }
     for t in &c.color_tracks {
         if t.slot as usize >= ns {
             return bad("color track: slot out of range");
         }
         check_sorted(&t.keys, "color track")?;
-        out.color_tracks.push(rt::ColorTrack { slot: t.slot, keys: keys_from(&t.keys, |v| *v) });
+        out.color_tracks.push(rt::ColorTrack {
+            slot: t.slot,
+            keys: keys_from(&t.keys, |v| *v),
+        });
     }
     for t in &c.cel_tracks {
         if t.slot as usize >= ns || t.attachment as usize >= na {
             return bad("cel track: index out of range");
         }
         check_sorted(&t.keys, "cel track")?;
-        out.cel_tracks.push(rt::CelTrack { slot: t.slot, attachment: t.attachment, keys: keys_from(&t.keys, |v| *v) });
+        out.cel_tracks.push(rt::CelTrack {
+            slot: t.slot,
+            attachment: t.attachment,
+            keys: keys_from(&t.keys, |v| *v),
+        });
     }
-    for (src, dst) in [(&c.ik_mix_tracks, &mut out.ik_mix_tracks), (&c.ik_softness_tracks, &mut out.ik_softness_tracks)] {
+    for (src, dst) in [
+        (&c.ik_mix_tracks, &mut out.ik_mix_tracks),
+        (&c.ik_softness_tracks, &mut out.ik_softness_tracks),
+    ] {
         for t in src {
             if t.constraint as usize >= nc {
                 return bad("constraint track: constraint out of range");
             }
             check_sorted(&t.keys, "constraint track")?;
-            dst.push(ConstraintScalarTrack { constraint: t.constraint, keys: keys_from(&t.keys, |v| *v) });
+            dst.push(ConstraintScalarTrack {
+                constraint: t.constraint,
+                keys: keys_from(&t.keys, |v| *v),
+            });
         }
     }
     for t in &c.ik_flags_tracks {
@@ -735,7 +843,9 @@ pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
             return bad("draw order: slot out of range");
         }
     }
-    out.draw_order = keys_from(&c.draw_order, |v| v.iter().map(|[s, o]| (*s as u16, *o)).collect());
+    out.draw_order = keys_from(&c.draw_order, |v| {
+        v.iter().map(|[s, o]| (*s as u16, *o)).collect()
+    });
     if c.events.windows(2).any(|w| w[0].time > w[1].time) {
         return bad("events must be sorted by time");
     }
@@ -757,14 +867,24 @@ pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
 
 /// Build a file from a compiled rig and clips. `bone_ids` is filled from the
 /// rig's id table when present and `with_bone_ids` is set.
-pub fn to_runtime_file(rig: &CompiledRig, clips: &[CompiledClip], atlas: Atlas, with_bone_ids: bool) -> RuntimeFile {
+pub fn to_runtime_file(
+    rig: &CompiledRig,
+    clips: &[CompiledClip],
+    atlas: Atlas,
+    with_bone_ids: bool,
+) -> RuntimeFile {
     RuntimeFile {
         format_version: (MAJOR, MINOR),
         rig: rig_to_v1(rig),
         clips: clips.iter().map(clip_to_v1).collect(),
         atlas,
         bone_ids: if with_bone_ids {
-            rig.ids.as_ref().map(|ids| ids.bones.iter().map(|b| format!("{:016x}", b.0.get())).collect())
+            rig.ids.as_ref().map(|ids| {
+                ids.bones
+                    .iter()
+                    .map(|b| format!("{:016x}", b.0.get()))
+                    .collect()
+            })
         } else {
             None
         },
@@ -774,10 +894,17 @@ pub fn to_runtime_file(rig: &CompiledRig, clips: &[CompiledClip], atlas: Atlas, 
 /// Validate and convert a whole file. Rejects unknown major versions.
 pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledClip>), FormatError> {
     if f.format_version.0 != MAJOR {
-        return Err(FormatError::UnsupportedMajor { found: f.format_version.0, supported: MAJOR });
+        return Err(FormatError::UnsupportedMajor {
+            found: f.format_version.0,
+            supported: MAJOR,
+        });
     }
     let rig = rig_from_v1(&f.rig)?;
-    let clips = f.clips.iter().map(|c| clip_from_v1(c, &rig)).collect::<Result<Vec<_>, _>>()?;
+    let clips = f
+        .clips
+        .iter()
+        .map(|c| clip_from_v1(c, &rig))
+        .collect::<Result<Vec<_>, _>>()?;
     for a in rig.attachments.iter() {
         let regions: &mut dyn Iterator<Item = u32> = match &a.kind {
             CompiledAttachmentKind::Sprite { region, .. } => &mut core::iter::once(*region),
@@ -789,7 +916,11 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
             }
         }
     }
-    if f.atlas.regions.iter().any(|r| r.page as usize >= f.atlas.pages.len()) {
+    if f.atlas
+        .regions
+        .iter()
+        .any(|r| r.page as usize >= f.atlas.pages.len())
+    {
         return bad("atlas region references a missing page");
     }
     if let Some(ids) = &f.bone_ids {
@@ -809,7 +940,10 @@ pub fn parse_json(text: &str) -> Result<RuntimeFile, FormatError> {
     }
     let probe: Probe = serde_json::from_str(text).map_err(|e| FormatError::Json(e.to_string()))?;
     if probe.format_version.0 != MAJOR {
-        return Err(FormatError::UnsupportedMajor { found: probe.format_version.0, supported: MAJOR });
+        return Err(FormatError::UnsupportedMajor {
+            found: probe.format_version.0,
+            supported: MAJOR,
+        });
     }
     serde_json::from_str(text).map_err(|e| FormatError::Json(e.to_string()))
 }

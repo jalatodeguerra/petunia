@@ -8,8 +8,8 @@ use glam::{Mat2, Vec2};
 
 use crate::clip::{IkFlags, Interp, Keyframe, bezier_value};
 use crate::math::{
-    EPS, Transform2D, WorldBonePose, atan2, compose_root, compose_world, inherited_linear, linear_2d,
-    translation_2d, wrap_angle,
+    EPS, Transform2D, WorldBonePose, atan2, compose_root, compose_world, inherited_linear,
+    linear_2d, translation_2d, wrap_angle,
 };
 use crate::runtime::{BoneChannel, CompiledClip, CompiledConstraint, CompiledRig};
 use crate::time::TICKS_PER_SECOND;
@@ -44,7 +44,12 @@ pub struct ClipSample<'a> {
 
 impl<'a> ClipSample<'a> {
     pub fn new(clip: &'a CompiledClip, time: f64) -> Self {
-        Self { clip, time, weight: 1.0, mode: SampleMode::Override }
+        Self {
+            clip,
+            time,
+            weight: 1.0,
+            mode: SampleMode::Override,
+        }
     }
 }
 
@@ -106,7 +111,14 @@ impl PoseBuffer {
             cels: vec![0; ns],
             colors: vec![[1.0; 4]; ns],
             draw_order: vec![0; ns],
-            ik: vec![IkState { mix: 1.0, softness: 0.0, flags: IkFlags::default() }; rig.constraints.len()],
+            ik: vec![
+                IkState {
+                    mix: 1.0,
+                    softness: 0.0,
+                    flags: IkFlags::default()
+                };
+                rig.constraints.len()
+            ],
             events: Vec::with_capacity(events),
             dropped_events: 0,
             event_cap: events,
@@ -130,8 +142,17 @@ impl PoseBuffer {
         }
         self.draw_order.copy_from_slice(&rig.draw_order);
         for (st, c) in self.ik.iter_mut().zip(&rig.constraints) {
-            let CompiledConstraint::TwoBoneIk { mix, softness, flags, .. } = c;
-            *st = IkState { mix: *mix, softness: *softness, flags: *flags };
+            let CompiledConstraint::TwoBoneIk {
+                mix,
+                softness,
+                flags,
+                ..
+            } = c;
+            *st = IkState {
+                mix: *mix,
+                softness: *softness,
+                flags: *flags,
+            };
         }
         self.events.clear();
         self.dropped_events = 0;
@@ -158,7 +179,10 @@ pub struct InstanceState {
 impl InstanceState {
     /// `max_samples` is how many simultaneous samples event tracking supports.
     pub fn new(max_samples: usize) -> Self {
-        Self { skeleton_scale: Vec2::ONE, prev_ticks: vec![f64::NAN; max_samples] }
+        Self {
+            skeleton_scale: Vec2::ONE,
+            prev_ticks: vec![f64::NAN; max_samples],
+        }
     }
 
     /// Override where sample `i` is considered to have been, e.g. to start
@@ -239,7 +263,11 @@ fn sample_color(keys: &[Keyframe<[f32; 4]>], t: f64) -> Option<[f32; 4]> {
 /// Stepped value in effect at `t`, or `None` before the first key.
 fn sample_step<T>(keys: &[Keyframe<T>], t: f64) -> Option<&T> {
     let i = seg_index(keys, t);
-    if i == 0 { None } else { Some(&keys[i - 1].value) }
+    if i == 0 {
+        None
+    } else {
+        Some(&keys[i - 1].value)
+    }
 }
 
 fn blend_add(cur: f32, v: f32, w: f32) -> f32 {
@@ -250,18 +278,43 @@ fn blend_lerp(cur: f32, target: f32, w: f32) -> f32 {
     cur + (target - cur) * w
 }
 
-fn apply_bone_channel(local: &mut Transform2D, rest: &Transform2D, ch: BoneChannel, v: f32, w: f32, mode: SampleMode) {
+fn apply_bone_channel(
+    local: &mut Transform2D,
+    rest: &Transform2D,
+    ch: BoneChannel,
+    v: f32,
+    w: f32,
+    mode: SampleMode,
+) {
     let additive = mode == SampleMode::Additive;
     match ch {
-        BoneChannel::X => local.x = if additive { blend_add(local.x, v, w) } else { blend_lerp(local.x, rest.x + v, w) },
-        BoneChannel::Y => local.y = if additive { blend_add(local.y, v, w) } else { blend_lerp(local.y, rest.y + v, w) },
+        BoneChannel::X => {
+            local.x = if additive {
+                blend_add(local.x, v, w)
+            } else {
+                blend_lerp(local.x, rest.x + v, w)
+            }
+        }
+        BoneChannel::Y => {
+            local.y = if additive {
+                blend_add(local.y, v, w)
+            } else {
+                blend_lerp(local.y, rest.y + v, w)
+            }
+        }
         BoneChannel::ShearX => {
-            local.shear_x =
-                if additive { blend_add(local.shear_x, v, w) } else { blend_lerp(local.shear_x, rest.shear_x + v, w) }
+            local.shear_x = if additive {
+                blend_add(local.shear_x, v, w)
+            } else {
+                blend_lerp(local.shear_x, rest.shear_x + v, w)
+            }
         }
         BoneChannel::ShearY => {
-            local.shear_y =
-                if additive { blend_add(local.shear_y, v, w) } else { blend_lerp(local.shear_y, rest.shear_y + v, w) }
+            local.shear_y = if additive {
+                blend_add(local.shear_y, v, w)
+            } else {
+                blend_lerp(local.shear_y, rest.shear_y + v, w)
+            }
         }
         BoneChannel::Rotation => {
             local.rotation = if additive {
@@ -277,10 +330,18 @@ fn apply_bone_channel(local: &mut Transform2D, rest: &Transform2D, ch: BoneChann
             }
         }
         BoneChannel::ScaleX => {
-            local.scale_x = if additive { local.scale_x * (1.0 + (v - 1.0) * w) } else { blend_lerp(local.scale_x, rest.scale_x * v, w) }
+            local.scale_x = if additive {
+                local.scale_x * (1.0 + (v - 1.0) * w)
+            } else {
+                blend_lerp(local.scale_x, rest.scale_x * v, w)
+            }
         }
         BoneChannel::ScaleY => {
-            local.scale_y = if additive { local.scale_y * (1.0 + (v - 1.0) * w) } else { blend_lerp(local.scale_y, rest.scale_y * v, w) }
+            local.scale_y = if additive {
+                local.scale_y * (1.0 + (v - 1.0) * w)
+            } else {
+                blend_lerp(local.scale_y, rest.scale_y * v, w)
+            }
         }
     }
 }
@@ -333,12 +394,22 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
             continue;
         }
         if let Some(v) = sample_scalar(&tr.keys, t) {
-            apply_bone_channel(&mut pose.local[bi], &rig.bones[bi].rest, tr.channel, v, w, s.mode);
+            apply_bone_channel(
+                &mut pose.local[bi],
+                &rig.bones[bi].rest,
+                tr.channel,
+                v,
+                w,
+                s.mode,
+            );
         }
     }
     if discrete {
         for tr in &clip.attachment_tracks {
-            if let (Some(v), Some(slot)) = (sample_step(&tr.keys, t), pose.attachments.get_mut(tr.slot as usize)) {
+            if let (Some(v), Some(slot)) = (
+                sample_step(&tr.keys, t),
+                pose.attachments.get_mut(tr.slot as usize),
+            ) {
                 *slot = *v;
             }
         }
@@ -354,26 +425,50 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
             apply_draw_order(rig, pose, offsets);
         }
         for tr in &clip.ik_flags_tracks {
-            if let (Some(v), Some(st)) = (sample_step(&tr.keys, t), pose.ik.get_mut(tr.constraint as usize)) {
+            if let (Some(v), Some(st)) = (
+                sample_step(&tr.keys, t),
+                pose.ik.get_mut(tr.constraint as usize),
+            ) {
                 st.flags = *v;
             }
         }
     }
     for tr in &clip.color_tracks {
-        if let (Some(v), Some(cur)) = (sample_color(&tr.keys, t), pose.colors.get_mut(tr.slot as usize)) {
+        if let (Some(v), Some(cur)) = (
+            sample_color(&tr.keys, t),
+            pose.colors.get_mut(tr.slot as usize),
+        ) {
             for (c, v) in cur.iter_mut().zip(v) {
-                *c = if s.mode == SampleMode::Additive { *c + v * w } else { blend_lerp(*c, v, w) };
+                *c = if s.mode == SampleMode::Additive {
+                    *c + v * w
+                } else {
+                    blend_lerp(*c, v, w)
+                };
             }
         }
     }
     for tr in &clip.ik_mix_tracks {
-        if let (Some(v), Some(st)) = (sample_scalar(&tr.keys, t), pose.ik.get_mut(tr.constraint as usize)) {
-            st.mix = if s.mode == SampleMode::Additive { st.mix + v * w } else { blend_lerp(st.mix, v, w) };
+        if let (Some(v), Some(st)) = (
+            sample_scalar(&tr.keys, t),
+            pose.ik.get_mut(tr.constraint as usize),
+        ) {
+            st.mix = if s.mode == SampleMode::Additive {
+                st.mix + v * w
+            } else {
+                blend_lerp(st.mix, v, w)
+            };
         }
     }
     for tr in &clip.ik_softness_tracks {
-        if let (Some(v), Some(st)) = (sample_scalar(&tr.keys, t), pose.ik.get_mut(tr.constraint as usize)) {
-            st.softness = if s.mode == SampleMode::Additive { st.softness + v * w } else { blend_lerp(st.softness, v, w) };
+        if let (Some(v), Some(st)) = (
+            sample_scalar(&tr.keys, t),
+            pose.ik.get_mut(tr.constraint as usize),
+        ) {
+            st.softness = if s.mode == SampleMode::Additive {
+                st.softness + v * w
+            } else {
+                blend_lerp(st.softness, v, w)
+            };
         }
     }
 }
@@ -390,22 +485,44 @@ fn collect_events(clip: &CompiledClip, sample: usize, prev: f64, curr: f64, pose
     let looped = clip.looping && d > 0.0;
     let sample = sample.min(u16::MAX as usize) as u16;
     let forward = curr > prev;
-    let hit = |x: f64| if forward { prev < x && x <= curr } else { curr <= x && x < prev };
+    let hit = |x: f64| {
+        if forward {
+            prev < x && x <= curr
+        } else {
+            curr <= x && x < prev
+        }
+    };
     if !looped {
         // Beyond the clip end nothing new fires: positions clamp to [-1 tick, d + 1 tick].
         let (p, c) = (prev.clamp(-1.0, d + 1.0), curr.clamp(-1.0, d + 1.0));
-        let (p, c) = if forward { (p, c.min(d)) } else { (p.min(d + 1.0), c) };
-        let hit = |x: f64| if forward { p < x && x <= c } else { c <= x && x < p };
+        let (p, c) = if forward {
+            (p, c.min(d))
+        } else {
+            (p.min(d + 1.0), c)
+        };
+        let hit = |x: f64| {
+            if forward {
+                p < x && x <= c
+            } else {
+                c <= x && x < p
+            }
+        };
         if forward {
             for (i, e) in clip.events.iter().enumerate() {
                 if hit(e.time.0 as f64) {
-                    pose.push_event(FiredEvent { sample, event: i as u32 });
+                    pose.push_event(FiredEvent {
+                        sample,
+                        event: i as u32,
+                    });
                 }
             }
         } else {
             for (i, e) in clip.events.iter().enumerate().rev() {
                 if hit(e.time.0 as f64) {
-                    pose.push_event(FiredEvent { sample, event: i as u32 });
+                    pose.push_event(FiredEvent {
+                        sample,
+                        event: i as u32,
+                    });
                 }
             }
         }
@@ -413,14 +530,21 @@ fn collect_events(clip: &CompiledClip, sample: usize, prev: f64, curr: f64, pose
     }
     // Looping: event `e` of loop `n` sits at `n*d + e`, for e in [0, d].
     let (lo, hi) = if forward { (prev, curr) } else { (curr, prev) };
-    let n_lo = if forward { (lo / d).floor().max(0.0) } else { ((lo / d).ceil() - 1.0).max(0.0) } as i64;
+    let n_lo = if forward {
+        (lo / d).floor().max(0.0)
+    } else {
+        ((lo / d).ceil() - 1.0).max(0.0)
+    } as i64;
     let n_hi = (hi / d).floor().max(0.0) as i64;
     if forward {
         let mut n = n_lo;
         while n <= n_hi {
             for (i, e) in clip.events.iter().enumerate() {
                 if hit(n as f64 * d + e.time.0 as f64) {
-                    pose.push_event(FiredEvent { sample, event: i as u32 });
+                    pose.push_event(FiredEvent {
+                        sample,
+                        event: i as u32,
+                    });
                 }
             }
             if pose.events.len() >= pose.event_cap {
@@ -434,7 +558,10 @@ fn collect_events(clip: &CompiledClip, sample: usize, prev: f64, curr: f64, pose
         while n >= n_lo {
             for (i, e) in clip.events.iter().enumerate().rev() {
                 if hit(n as f64 * d + e.time.0 as f64) {
-                    pose.push_event(FiredEvent { sample, event: i as u32 });
+                    pose.push_event(FiredEvent {
+                        sample,
+                        event: i as u32,
+                    });
                 }
             }
             if pose.events.len() >= pose.event_cap {
@@ -471,7 +598,11 @@ fn parent_inherited(rig: &CompiledRig, pose: &PoseBuffer, i: usize, ss: Vec2) ->
     let b = &rig.bones[i];
     match b.parent {
         None => Mat2::from_diagonal(ss),
-        Some(p) => inherited_linear(linear_2d(&pose.world[p as usize].affine), b.inherit_mode, ss),
+        Some(p) => inherited_linear(
+            linear_2d(&pose.world[p as usize].affine),
+            b.inherit_mode,
+            ss,
+        ),
     }
 }
 
@@ -554,16 +685,35 @@ fn solve_two_bone(
         l.scale_x *= k;
     }
     pose.local[child].rotation += delta2 * mix * sg_child;
-    fk_range(rig, pose, ss, parent, rig.bones[parent].subtree_end as usize);
+    fk_range(
+        rig,
+        pose,
+        ss,
+        parent,
+        rig.bones[parent].subtree_end as usize,
+    );
 }
 
 fn finish(rig: &CompiledRig, pose: &mut PoseBuffer, ss: Vec2) {
     fk_range(rig, pose, ss, 0, rig.bones.len());
     for (i, c) in rig.constraints.iter().enumerate() {
         match c {
-            CompiledConstraint::TwoBoneIk { parent, child, target, .. } => {
+            CompiledConstraint::TwoBoneIk {
+                parent,
+                child,
+                target,
+                ..
+            } => {
                 let st = pose.ik[i];
-                solve_two_bone(rig, pose, ss, *parent as usize, *child as usize, *target as usize, st);
+                solve_two_bone(
+                    rig,
+                    pose,
+                    ss,
+                    *parent as usize,
+                    *child as usize,
+                    *target as usize,
+                    st,
+                );
             }
         }
     }
@@ -575,7 +725,13 @@ fn finish(rig: &CompiledRig, pose: &mut PoseBuffer, ss: Vec2) {
 /// `dt` is the frame delta, reserved for the P3 physics pass and otherwise
 /// unused. Events in `(prev, curr]` are appended to `pose.events`. Performs no
 /// heap allocation.
-pub fn evaluate(rig: &CompiledRig, samples: &[ClipSample], pose: &mut PoseBuffer, state: &mut InstanceState, dt: f64) {
+pub fn evaluate(
+    rig: &CompiledRig,
+    samples: &[ClipSample],
+    pose: &mut PoseBuffer,
+    state: &mut InstanceState,
+    dt: f64,
+) {
     let _ = dt;
     pose.reset_to_rest(rig);
     for (i, s) in samples.iter().enumerate() {
@@ -594,7 +750,13 @@ pub fn evaluate(rig: &CompiledRig, samples: &[ClipSample], pose: &mut PoseBuffer
 
 /// Pose every sample at `time` seconds (overriding `ClipSample::time`) and
 /// restart event tracking there. Fires no events.
-pub fn seek(rig: &CompiledRig, samples: &[ClipSample], pose: &mut PoseBuffer, state: &mut InstanceState, time: f64) {
+pub fn seek(
+    rig: &CompiledRig,
+    samples: &[ClipSample],
+    pose: &mut PoseBuffer,
+    state: &mut InstanceState,
+    time: f64,
+) {
     pose.reset_to_rest(rig);
     let ticks = time * TICKS_PER_SECOND as f64;
     for (i, s) in samples.iter().enumerate() {
@@ -610,4 +772,3 @@ pub fn reset(state: &mut InstanceState, pose: &mut PoseBuffer, rig: &CompiledRig
     pose.reset_to_rest(rig);
     finish(rig, pose, state.skeleton_scale);
 }
-

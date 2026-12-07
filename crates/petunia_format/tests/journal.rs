@@ -229,7 +229,7 @@ fn missing_blob_drops_the_record() {
 }
 
 #[test]
-#[ignore = "needs Document::apply"]
+
 fn replay_of_execute_undo_redo_equals_live_state() {
     let td = TempDir::new("j_replay");
     let mut doc = fixture_doc();

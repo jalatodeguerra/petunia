@@ -11,8 +11,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Parse a 16-char lowercase hex string into a non-zero `u64`.
 pub fn parse_hex_id(s: &str) -> Result<NonZeroU64, String> {
-    if s.len() != 16 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(format!("invalid id {s:?}: expected 16 lowercase hex digits"));
+    if s.len() != 16
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(format!(
+            "invalid id {s:?}: expected 16 lowercase hex digits"
+        ));
     }
     let v = u64::from_str_radix(s, 16).map_err(|e| format!("invalid id {s:?}: {e}"))?;
     NonZeroU64::new(v).ok_or_else(|| format!("invalid id {s:?}: zero is not a valid id"))
@@ -142,12 +148,20 @@ mod tests {
         let json = serde_json::to_string(&id).unwrap();
         assert_eq!(json, "\"7f3a9c1204b8e101\"");
         assert_eq!(serde_json::from_str::<BoneId>(&json).unwrap(), id);
-        assert_eq!(serde_json::to_string(&BoneId::from_u64(1)).unwrap(), "\"0000000000000001\"");
+        assert_eq!(
+            serde_json::to_string(&BoneId::from_u64(1)).unwrap(),
+            "\"0000000000000001\""
+        );
     }
 
     #[test]
     fn rejects_bad_hex() {
-        for bad in ["\"0000000000000000\"", "\"7F3A9C1204B8E101\"", "\"123\"", "\"zzzzzzzzzzzzzzzz\""] {
+        for bad in [
+            "\"0000000000000000\"",
+            "\"7F3A9C1204B8E101\"",
+            "\"123\"",
+            "\"zzzzzzzzzzzzzzzz\"",
+        ] {
             assert!(serde_json::from_str::<BoneId>(bad).is_err(), "{bad}");
         }
     }

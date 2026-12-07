@@ -67,20 +67,74 @@ fn evaluate_performs_no_heap_allocation() {
         time: Ticks(time),
         value,
         interp: Interp::Bezier,
-        in_handle: Handle { dt: -100.0, dv: 0.5, kind: HandleKind::Free },
-        out_handle: Handle { dt: 100.0, dv: -0.5, kind: HandleKind::Free },
+        in_handle: Handle {
+            dt: -100.0,
+            dv: 0.5,
+            kind: HandleKind::Free,
+        },
+        out_handle: Handle {
+            dt: 100.0,
+            dv: -0.5,
+            kind: HandleKind::Free,
+        },
     };
-    clip.tracks.insert(TrackTarget::BoneRotation(up), Track::Scalar(vec![bez(0, 0.0), bez(300, 1.0), bez(600, 0.0)]));
-    clip.tracks.insert(TrackTarget::BoneY(tg), Track::Scalar(vec![Keyframe::linear(Ticks(0), 0.0), Keyframe::linear(Ticks(600), 5.0)]));
-    clip.tracks.insert(TrackTarget::SlotAttachment(s1), Track::Attachment(vec![Keyframe::stepped(Ticks(0), Some(a1)), Keyframe::stepped(Ticks(200), None)]));
-    clip.tracks.insert(TrackTarget::SlotColor(s2), Track::Color(vec![Keyframe::linear(Ticks(0), [1.0; 4]), Keyframe::linear(Ticks(600), [0.0; 4])]));
-    clip.tracks.insert(TrackTarget::DrawOrder, Track::DrawOrder(vec![Keyframe::stepped(Ticks(100), vec![(s1, 1)])]));
-    clip.tracks.insert(TrackTarget::IkMix(ik), Track::Scalar(vec![Keyframe::linear(Ticks(0), 1.0), Keyframe::linear(Ticks(600), 0.5)]));
+    clip.tracks.insert(
+        TrackTarget::BoneRotation(up),
+        Track::Scalar(vec![bez(0, 0.0), bez(300, 1.0), bez(600, 0.0)]),
+    );
+    clip.tracks.insert(
+        TrackTarget::BoneY(tg),
+        Track::Scalar(vec![
+            Keyframe::linear(Ticks(0), 0.0),
+            Keyframe::linear(Ticks(600), 5.0),
+        ]),
+    );
+    clip.tracks.insert(
+        TrackTarget::SlotAttachment(s1),
+        Track::Attachment(vec![
+            Keyframe::stepped(Ticks(0), Some(a1)),
+            Keyframe::stepped(Ticks(200), None),
+        ]),
+    );
+    clip.tracks.insert(
+        TrackTarget::SlotColor(s2),
+        Track::Color(vec![
+            Keyframe::linear(Ticks(0), [1.0; 4]),
+            Keyframe::linear(Ticks(600), [0.0; 4]),
+        ]),
+    );
+    clip.tracks.insert(
+        TrackTarget::DrawOrder,
+        Track::DrawOrder(vec![Keyframe::stepped(Ticks(100), vec![(s1, 1)])]),
+    );
+    clip.tracks.insert(
+        TrackTarget::IkMix(ik),
+        Track::Scalar(vec![
+            Keyframe::linear(Ticks(0), 1.0),
+            Keyframe::linear(Ticks(600), 0.5),
+        ]),
+    );
     clip.tracks.insert(
         TrackTarget::Events,
         Track::Events(vec![
-            Keyframe::stepped(Ticks(0), EventKey { name: "a".into(), int: 0, float_bits: 0, string: String::new() }),
-            Keyframe::stepped(Ticks(300), EventKey { name: "b".into(), int: 0, float_bits: 0, string: String::new() }),
+            Keyframe::stepped(
+                Ticks(0),
+                EventKey {
+                    name: "a".into(),
+                    int: 0,
+                    float_bits: 0,
+                    string: String::new(),
+                },
+            ),
+            Keyframe::stepped(
+                Ticks(300),
+                EventKey {
+                    name: "b".into(),
+                    int: 0,
+                    float_bits: 0,
+                    string: String::new(),
+                },
+            ),
         ]),
     );
     let c = compile_clip(&rig, &clip).unwrap();
@@ -102,11 +156,21 @@ fn evaluate_performs_no_heap_allocation() {
         let time = frame as f64 * (1.0 / 60.0);
         let mut s = [ClipSample::new(&c, time), ClipSample::new(&c2, time * 0.5)];
         s[1].weight = 0.4;
-        s[1].mode = if frame % 2 == 0 { SampleMode::Additive } else { SampleMode::Override };
+        s[1].mode = if frame % 2 == 0 {
+            SampleMode::Additive
+        } else {
+            SampleMode::Override
+        };
         evaluate(&rig, &s, &mut pose, &mut state, 1.0 / 60.0);
         fired += pose.events.len();
     }
-    seek(&rig, &[ClipSample::new(&c, 0.0)], &mut pose, &mut state, 0.3);
+    seek(
+        &rig,
+        &[ClipSample::new(&c, 0.0)],
+        &mut pose,
+        &mut state,
+        0.3,
+    );
     reset(&mut state, &mut pose, &rig);
     let n = COUNT.with(|n| n.get());
     ON.with(|o| o.set(false));

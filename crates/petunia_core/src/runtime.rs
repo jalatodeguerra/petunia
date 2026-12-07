@@ -15,9 +15,9 @@ use crate::time::Ticks;
 #[cfg(feature = "authoring")]
 use crate::math::LocalTransform;
 #[cfg(feature = "authoring")]
-use crate::skeleton::{Attachment, CelSource, Constraint, LayerNode, Skeleton};
-#[cfg(feature = "authoring")]
 use crate::math::SkeletonKind;
+#[cfg(feature = "authoring")]
+use crate::skeleton::{Attachment, CelSource, Constraint, LayerNode, Skeleton};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct CompiledBone {
@@ -132,9 +132,15 @@ pub enum CompileError {
     MissingRoot(BoneId),
     RootHasParent(BoneId),
     MultipleRoots(BoneId),
-    DanglingParent { bone: BoneId, parent: BoneId },
+    DanglingParent {
+        bone: BoneId,
+        parent: BoneId,
+    },
     Cycle(BoneId),
-    DanglingSlotBone { slot: SlotId, bone: BoneId },
+    DanglingSlotBone {
+        slot: SlotId,
+        bone: BoneId,
+    },
     LayerUnknownSlot(SlotId),
     LayerUnknownGroup(LayerGroupId),
     LayerSlotDuplicate(SlotId),
@@ -142,7 +148,10 @@ pub enum CompileError {
     LayerGroupDuplicate(LayerGroupId),
     LayerGroupMissing(LayerGroupId),
     MissingDefaultSkin(SkinId),
-    ConstraintDanglingBone { constraint: ConstraintId, bone: BoneId },
+    ConstraintDanglingBone {
+        constraint: ConstraintId,
+        bone: BoneId,
+    },
     ConstraintOrder,
     IkChildNotChildOfParent(ConstraintId),
     IkTargetInsideChain(ConstraintId),
@@ -165,14 +174,18 @@ impl std::error::Error for CompileError {}
 
 #[cfg(feature = "authoring")]
 fn finite(ok: bool, what: impl FnOnce() -> String) -> Result<(), CompileError> {
-    if ok { Ok(()) } else { Err(CompileError::NonFinite(what())) }
+    if ok {
+        Ok(())
+    } else {
+        Err(CompileError::NonFinite(what()))
+    }
 }
 
 /// Validate the structural invariants the compiler needs and lower a skeleton
 /// to a [`CompiledRig`]. Attachment payloads come from the default skin.
 #[cfg(feature = "authoring")]
 pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
-    use std::collections::{BTreeSet, BTreeMap};
+    use std::collections::{BTreeMap, BTreeSet};
 
     // --- kind, floats, shear ---
     finite(sk.pixels_per_unit.is_finite(), || "pixels_per_unit".into())?;
@@ -181,7 +194,9 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
             return Err(CompileError::KindMismatch(*id));
         }
         let LocalTransform::D2(t) = &b.rest;
-        finite(t.is_finite() && b.length.is_finite(), || format!("bone {}", b.name))?;
+        finite(t.is_finite() && b.length.is_finite(), || {
+            format!("bone {}", b.name)
+        })?;
         if (t.shear_y - t.shear_x).abs() >= core::f32::consts::FRAC_PI_2 {
             return Err(CompileError::ShearOutOfRange(*id));
         }
@@ -199,7 +214,10 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
             None => {}
             Some(p) => {
                 if !sk.bones.contains_key(&p) {
-                    return Err(CompileError::DanglingParent { bone: *id, parent: p });
+                    return Err(CompileError::DanglingParent {
+                        bone: *id,
+                        parent: p,
+                    });
                 }
                 kids.entry(p).or_default().push((b.name.as_str(), *id));
             }
@@ -224,10 +242,19 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
     }
     if order.len() != sk.bones.len() {
         let seen: BTreeSet<BoneId> = order.iter().copied().collect();
-        let lost = sk.bones.keys().find(|k| !seen.contains(k)).copied().unwrap_or(sk.root_bone);
+        let lost = sk
+            .bones
+            .keys()
+            .find(|k| !seen.contains(k))
+            .copied()
+            .unwrap_or(sk.root_bone);
         return Err(CompileError::Cycle(lost));
     }
-    let index: BTreeMap<BoneId, u16> = order.iter().enumerate().map(|(i, b)| (*b, i as u16)).collect();
+    let index: BTreeMap<BoneId, u16> = order
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b, i as u16))
+        .collect();
     let mut bones: Vec<CompiledBone> = order
         .iter()
         .map(|id| {
@@ -258,9 +285,14 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
     // --- slots and layer tree ---
     for (id, s) in &sk.slots {
         if !sk.bones.contains_key(&s.bone) {
-            return Err(CompileError::DanglingSlotBone { slot: *id, bone: s.bone });
+            return Err(CompileError::DanglingSlotBone {
+                slot: *id,
+                bone: s.bone,
+            });
         }
-        finite(s.color.iter().all(|c| c.is_finite()), || format!("slot {}", s.name))?;
+        finite(s.color.iter().all(|c| c.is_finite()), || {
+            format!("slot {}", s.name)
+        })?;
     }
     if sk.slots.len() > u16::MAX as usize {
         return Err(CompileError::TooMany("slots"));
@@ -289,7 +321,9 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
                 let Some(group) = sk.layer_groups.get(&g) else {
                     return Err(CompileError::LayerUnknownGroup(g));
                 };
-                finite(group.opacity.is_finite(), || format!("group {}", group.name))?;
+                finite(group.opacity.is_finite(), || {
+                    format!("group {}", group.name)
+                })?;
                 if !seen_groups.insert(g) {
                     return Err(CompileError::LayerGroupDuplicate(g));
                 }
@@ -304,7 +338,11 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
         return Err(CompileError::LayerGroupMissing(*g));
     }
     // Dense slot index = setup draw order.
-    let slot_index: BTreeMap<SlotId, u16> = flat.iter().enumerate().map(|(i, (s, _))| (*s, i as u16)).collect();
+    let slot_index: BTreeMap<SlotId, u16> = flat
+        .iter()
+        .enumerate()
+        .map(|(i, (s, _))| (*s, i as u16))
+        .collect();
 
     // --- attachments (default skin) ---
     let Some(skin) = sk.skins.get(&sk.default_skin) else {
@@ -324,8 +362,11 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
     let mut cel_ids: Vec<Vec<CelId>> = Vec::new();
     let mut att_index: BTreeMap<(SlotId, AttachmentId), u16> = BTreeMap::new();
     // Order by dense slot index then placeholder id, for stable output.
-    let mut keyed: Vec<(&(SlotId, AttachmentId), &Attachment)> =
-        skin.attachments.iter().filter(|((s, _), _)| slot_index.contains_key(s)).collect();
+    let mut keyed: Vec<(&(SlotId, AttachmentId), &Attachment)> = skin
+        .attachments
+        .iter()
+        .filter(|((s, _), _)| slot_index.contains_key(s))
+        .collect();
     keyed.sort_by_key(|((s, a), _)| (slot_index[s], *a));
     if keyed.len() > u16::MAX as usize {
         return Err(CompileError::TooMany("attachments"));
@@ -333,34 +374,61 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
     for (key, att) in keyed {
         let (slot, aid) = *key;
         let (kind, tf, cels) = match att {
-            Attachment::Sprite { asset, region, pivot, local_transform, .. } => (
+            Attachment::Sprite {
+                asset,
+                region,
+                pivot,
+                local_transform,
+                ..
+            } => (
                 CompiledAttachmentKind::Sprite {
-                    region: region_for(CelSource::Asset { asset: *asset, region: *region, frame: None }),
+                    region: region_for(CelSource::Asset {
+                        asset: *asset,
+                        region: *region,
+                        frame: None,
+                    }),
                     pivot: *pivot,
                 },
                 *local_transform,
                 Vec::new(),
             ),
-            Attachment::Sequence { cels, local_transform, .. } => {
+            Attachment::Sequence {
+                cels,
+                local_transform,
+                ..
+            } => {
                 let mut out = Vec::with_capacity(cels.len());
                 let mut ids = Vec::with_capacity(cels.len());
                 for (cid, cel) in cels {
                     // Linked cels (same source) share one region; the frame hint is not part of identity.
                     let src = match &cel.source {
-                        CelSource::Asset { asset, region, .. } => {
-                            CelSource::Asset { asset: *asset, region: *region, frame: None }
-                        }
+                        CelSource::Asset { asset, region, .. } => CelSource::Asset {
+                            asset: *asset,
+                            region: *region,
+                            frame: None,
+                        },
                         other => other.clone(),
                     };
-                    out.push(CompiledCel { region: region_for(src), offset: cel.offset });
+                    out.push(CompiledCel {
+                        region: region_for(src),
+                        offset: cel.offset,
+                    });
                     ids.push(*cid);
                 }
-                (CompiledAttachmentKind::Sequence { cels: out }, *local_transform, ids)
+                (
+                    CompiledAttachmentKind::Sequence { cels: out },
+                    *local_transform,
+                    ids,
+                )
             }
         };
         finite(tf.is_finite(), || "attachment transform".into())?;
         att_index.insert((slot, aid), attachments.len() as u16);
-        attachments.push(CompiledAttachment { slot: slot_index[&slot], local_transform: tf, kind });
+        attachments.push(CompiledAttachment {
+            slot: slot_index[&slot],
+            local_transform: tf,
+            kind,
+        });
         att_ids.push((slot, aid));
         cel_ids.push(cels);
     }
@@ -372,7 +440,9 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
             CompiledSlot {
                 name: s.name.clone(),
                 bone: index[&s.bone],
-                default_attachment: s.default_attachment.and_then(|a| att_index.get(&(*id, a)).copied()),
+                default_attachment: s
+                    .default_attachment
+                    .and_then(|a| att_index.get(&(*id, a)).copied()),
                 color: s.color,
                 blend_mode: s.blend_mode,
                 group_alpha: *alpha,
@@ -382,7 +452,8 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
 
     // --- constraints ---
     if sk.constraint_order.len() != sk.constraints.len()
-        || sk.constraint_order.iter().collect::<BTreeSet<_>>() != sk.constraints.keys().collect::<BTreeSet<_>>()
+        || sk.constraint_order.iter().collect::<BTreeSet<_>>()
+            != sk.constraints.keys().collect::<BTreeSet<_>>()
     {
         return Err(CompileError::ConstraintOrder);
     }
@@ -391,14 +462,27 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
         let c = &sk.constraints[cid];
         for b in c.bones() {
             if !sk.bones.contains_key(&b) {
-                return Err(CompileError::ConstraintDanglingBone { constraint: *cid, bone: b });
+                return Err(CompileError::ConstraintDanglingBone {
+                    constraint: *cid,
+                    bone: b,
+                });
             }
         }
         match c {
             Constraint::TwoBoneIk {
-                name, parent_bone, child_bone, target_bone, mix, softness, bend_positive, compress, stretch,
+                name,
+                parent_bone,
+                child_bone,
+                target_bone,
+                mix,
+                softness,
+                bend_positive,
+                compress,
+                stretch,
             } => {
-                finite(mix.is_finite() && softness.is_finite(), || format!("constraint {name}"))?;
+                finite(mix.is_finite() && softness.is_finite(), || {
+                    format!("constraint {name}")
+                })?;
                 if sk.bones[child_bone].parent != Some(*parent_bone) {
                     return Err(CompileError::IkChildNotChildOfParent(*cid));
                 }
@@ -414,7 +498,11 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
                     target: index[target_bone],
                     mix: *mix,
                     softness: *softness,
-                    flags: IkFlags { bend_positive: *bend_positive, compress: *compress, stretch: *stretch },
+                    flags: IkFlags {
+                        bend_positive: *bend_positive,
+                        compress: *compress,
+                        stretch: *stretch,
+                    },
                 });
             }
         }
@@ -542,7 +630,13 @@ fn map_keys<T, U>(keys: &[Keyframe<T>], f: impl Fn(&T) -> U) -> Vec<Keyframe<U>>
             let mut out_handle = k.out_handle;
             in_handle.kind = HandleKind::Free;
             out_handle.kind = HandleKind::Free;
-            Keyframe { time: k.time, value: f(&k.value), interp: k.interp, in_handle, out_handle }
+            Keyframe {
+                time: k.time,
+                value: f(&k.value),
+                interp: k.interp,
+                in_handle,
+                out_handle,
+            }
         })
         .collect()
 }
@@ -553,13 +647,25 @@ fn map_keys<T, U>(keys: &[Keyframe<T>], f: impl Fn(&T) -> U) -> Vec<Keyframe<U>>
 pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledClip, CompileError> {
     let ids = rig.ids.as_ref().ok_or(CompileError::RigHasNoIds)?;
     let bone = |id: &BoneId| {
-        ids.bones.iter().position(|b| b == id).map(|i| i as u16).ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
+        ids.bones
+            .iter()
+            .position(|b| b == id)
+            .map(|i| i as u16)
+            .ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
     };
     let slot = |id: &SlotId| {
-        ids.slots.iter().position(|b| b == id).map(|i| i as u16).ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
+        ids.slots
+            .iter()
+            .position(|b| b == id)
+            .map(|i| i as u16)
+            .ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
     };
     let cons = |id: &ConstraintId| {
-        ids.constraints.iter().position(|b| b == id).map(|i| i as u16).ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
+        ids.constraints
+            .iter()
+            .position(|b| b == id)
+            .map(|i| i as u16)
+            .ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
     };
     let mut out = CompiledClip {
         name: clip.name.clone(),
@@ -594,25 +700,39 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
                 });
             }
             (TrackTarget::IkMix(c), Track::Scalar(keys)) => {
-                out.ik_mix_tracks.push(ConstraintScalarTrack { constraint: cons(c)?, keys: norm_keys(keys) })
+                out.ik_mix_tracks.push(ConstraintScalarTrack {
+                    constraint: cons(c)?,
+                    keys: norm_keys(keys),
+                })
             }
             (TrackTarget::IkSoftness(c), Track::Scalar(keys)) => {
-                out.ik_softness_tracks.push(ConstraintScalarTrack { constraint: cons(c)?, keys: norm_keys(keys) })
+                out.ik_softness_tracks.push(ConstraintScalarTrack {
+                    constraint: cons(c)?,
+                    keys: norm_keys(keys),
+                })
             }
             (TrackTarget::IkFlags(c), Track::Flags(keys)) => {
-                out.ik_flags_tracks.push(ConstraintFlagsTrack { constraint: cons(c)?, keys: norm_keys(keys) })
+                out.ik_flags_tracks.push(ConstraintFlagsTrack {
+                    constraint: cons(c)?,
+                    keys: norm_keys(keys),
+                })
             }
-            (TrackTarget::SlotColor(s), Track::Color(keys)) => {
-                out.color_tracks.push(ColorTrack { slot: slot(s)?, keys: norm_keys(keys) })
-            }
+            (TrackTarget::SlotColor(s), Track::Color(keys)) => out.color_tracks.push(ColorTrack {
+                slot: slot(s)?,
+                keys: norm_keys(keys),
+            }),
             (TrackTarget::SlotAttachment(s), Track::Attachment(keys)) => {
                 let si = slot(s)?;
                 let keys = map_keys(keys, |v| {
                     v.and_then(|a| {
-                        ids.attachments.iter().position(|(sl, at)| sl == s && *at == a).map(|i| i as u16)
+                        ids.attachments
+                            .iter()
+                            .position(|(sl, at)| sl == s && *at == a)
+                            .map(|i| i as u16)
                     })
                 });
-                out.attachment_tracks.push(AttachmentTrack { slot: si, keys });
+                out.attachment_tracks
+                    .push(AttachmentTrack { slot: si, keys });
             }
             (TrackTarget::Cel(s, a), Track::Cel(keys)) => {
                 let si = slot(s)?;
@@ -623,13 +743,21 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
                     .ok_or_else(|| CompileError::UnknownTarget(format!("{target:?}")))?;
                 let cels = &ids.cels[ai];
                 let keys = map_keys(keys, |v| {
-                    v.and_then(|c| cels.iter().position(|x| *x == c)).map(|i| i as i32).unwrap_or(-1)
+                    v.and_then(|c| cels.iter().position(|x| *x == c))
+                        .map(|i| i as i32)
+                        .unwrap_or(-1)
                 });
-                out.cel_tracks.push(CelTrack { slot: si, attachment: ai as u16, keys });
+                out.cel_tracks.push(CelTrack {
+                    slot: si,
+                    attachment: ai as u16,
+                    keys,
+                });
             }
             (TrackTarget::DrawOrder, Track::DrawOrder(keys)) => {
                 out.draw_order = map_keys(keys, |v| {
-                    v.iter().filter_map(|(s, off)| slot(s).ok().map(|i| (i, *off))).collect()
+                    v.iter()
+                        .filter_map(|(s, off)| slot(s).ok().map(|i| (i, *off)))
+                        .collect()
                 });
             }
             (TrackTarget::Events, Track::Events(keys)) => {

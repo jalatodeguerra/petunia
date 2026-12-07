@@ -40,12 +40,18 @@ impl Target {
 /// `M' = F * M * F`, `t' = F * t`.
 pub fn conjugate(m: &Affine3A, f: Mat3) -> Affine3A {
     let fa = Mat3A::from(f);
-    Affine3A { matrix3: fa * m.matrix3 * fa, translation: Vec3A::from(f * Vec3::from(m.translation)) }
+    Affine3A {
+        matrix3: fa * m.matrix3 * fa,
+        translation: Vec3A::from(f * Vec3::from(m.translation)),
+    }
 }
 
 /// Conjugate a world pose. The determinant is preserved, so `flipped` survives.
 pub fn conjugate_pose(p: &WorldBonePose, f: Mat3) -> WorldBonePose {
-    WorldBonePose { affine: conjugate(&p.affine, f), flipped: p.flipped }
+    WorldBonePose {
+        affine: conjugate(&p.affine, f),
+        flipped: p.flipped,
+    }
 }
 
 /// Closed form of conjugation by `diag(1, -1)` on 2D parameters: negates
@@ -107,12 +113,19 @@ pub struct SlotDraw {
 }
 
 /// Slots with an active attachment, back to front, converted for `target`.
-pub fn collect_draws(rig: &CompiledRig, pose: &PoseBuffer, target: Target, out: &mut Vec<SlotDraw>) {
+pub fn collect_draws(
+    rig: &CompiledRig,
+    pose: &PoseBuffer,
+    target: Target,
+    out: &mut Vec<SlotDraw>,
+) {
     out.clear();
     let f = target.axis_matrix();
     for &s in &pose.draw_order {
         let si = s as usize;
-        let Some(att) = pose.attachments[si] else { continue };
+        let Some(att) = pose.attachments[si] else {
+            continue;
+        };
         let slot = &rig.slots[si];
         let w = &pose.world[slot.bone as usize];
         let mut color = pose.colors[si];

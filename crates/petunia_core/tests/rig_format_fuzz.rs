@@ -23,7 +23,18 @@ fn arbitrary_bytes_do_not_panic() {
             let _ = v1::load_json(&text);
         }
     }
-    for s in ["", "null", "[]", "{}", "{\"format_version\":[1,0]}", "{\"format_version\":\"x\"}", "{\"format_version\":[1,0],\"rig\":null}", "\u{0}", "{{{{", "1e999"] {
+    for s in [
+        "",
+        "null",
+        "[]",
+        "{}",
+        "{\"format_version\":[1,0]}",
+        "{\"format_version\":\"x\"}",
+        "{\"format_version\":[1,0],\"rig\":null}",
+        "\u{0}",
+        "{{{{",
+        "1e999",
+    ] {
         let _ = v1::load_json(s);
     }
 }
@@ -81,7 +92,11 @@ fn deep_and_huge_inputs_are_bounded() {
     let n = 20_000;
     let mut bones = String::new();
     for i in 0..n {
-        let parent = if i == 0 { "null".to_string() } else { (i - 1).to_string() };
+        let parent = if i == 0 {
+            "null".to_string()
+        } else {
+            (i - 1).to_string()
+        };
         bones.push_str(&format!(
             "{}{{\"name\":\"b{i}\",\"parent\":{parent},\"rest\":{{\"x\":0,\"y\":0,\"rotation\":0,\"scale_x\":1,\"scale_y\":1,\"shear_x\":0,\"shear_y\":0}},\"length\":1,\"inherit\":\"normal\"}}",
             if i == 0 { "" } else { "," }

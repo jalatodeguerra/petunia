@@ -1,0 +1,4 @@
+# Keep RON fixtures and snapshots byte-identical on Windows checkouts.
+*.ron text eol=lf
+*.json text eol=lf
+*.rs text eol=lf
