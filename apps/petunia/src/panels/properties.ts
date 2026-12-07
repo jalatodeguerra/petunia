@@ -148,7 +148,27 @@ class NumberField {
 }
 
 /** Collapsible card like the mockup's "Transform" panel. */
-function card(title: string, open = true): { root: HTMLElement; body: HTMLElement } {
+/** Remembered open/closed state of the Properties cards, by title (UI state only). */
+const CARDS = "petunia.cards.v1";
+function cardOpen(title: string, fallback: boolean): boolean {
+  try {
+    const v = (JSON.parse(localStorage.getItem(CARDS) ?? "{}") as Record<string, unknown>)[title];
+    return typeof v === "boolean" ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function rememberCard(title: string, open: boolean): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(CARDS) ?? "{}") as Record<string, unknown>;
+    localStorage.setItem(CARDS, JSON.stringify({ ...all, [title]: open }));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function card(title: string, defaultOpen = true): { root: HTMLElement; body: HTMLElement } {
+  const open = cardOpen(title, defaultOpen);
   const root = el("div", "card");
   const head = button("card-head", "");
   const arrow = el("span", `arrow${open ? " open" : ""}`);
@@ -161,6 +181,7 @@ function card(title: string, open = true): { root: HTMLElement; body: HTMLElemen
   head.addEventListener("click", () => {
     body.hidden = !body.hidden;
     arrow.classList.toggle("open", !body.hidden);
+    rememberCard(title, !body.hidden);
   });
   root.append(head, body);
   return { root, body };
