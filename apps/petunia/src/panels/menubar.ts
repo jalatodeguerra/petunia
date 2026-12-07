@@ -33,7 +33,7 @@ export class MenuBar {
     const defs: Record<string, Item[]> = {
       File: [
         { label: "New", run: a.newProject },
-        { label: "Open...", shortcut: "Ctrl+O", run: a.open },
+        { label: "Open...", run: a.open },
         { label: "Save", shortcut: "Ctrl+S", run: a.save },
         { label: "Save As...", shortcut: "Ctrl+Shift+S", run: a.saveAs },
         { label: "", run: () => {}, sep: true },
