@@ -1,0 +1,788 @@
+//! Project folder load/save (design section 9).
+//!
+//! ```text
+//! my_character/
+//! ├── project.ron                    (schema_version, settings, assets)
+//! ├── skeletons/<slug>-<8hex>.ron    (schema_version, id, skeleton)
+//! ├── clips/<slug>-<8hex>.ron        (schema_version, id, clip)
+//! ├── assets/...                     user art; not touched by save
+//! │   └── images/<16hex>.ron         drawn raster images (P0 storage, see below)
+//! └── .petunia/                      per-user state, journal, blobs
+//! ```
+//!
+//! **Raster images (P0).** One RON file per `ImageId` at
+//! `assets/images/<16-hex-id>.ron` holding `(schema_version, id, tiles)`; each
+//! tile is `(x, y, data)` with `data` the RGBA8 bytes as lowercase hex (an
+//! empty string means a fully transparent tile). Tiles are in `TileCoord`
+//! order, so the output is deterministic. PNG storage can replace this later
+//! behind a schema bump.
+//!
+//! File names are never authoritative: the loader scans the directories and
+//! reads IDs from inside each file.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use petunia_core::doc::validate::{Problem, check_document};
+use petunia_core::doc::{
+    AssetRef, Document, ProjectSettings, RasterImage, SCHEMA_VERSION, TILE_SIZE, TileCoord,
+    TileData,
+};
+use petunia_core::id::*;
+use petunia_core::{clip::AnimationClip, skeleton::Skeleton};
+use serde::{Deserialize, Serialize};
+
+use crate::error::FormatError;
+use crate::hash::Fnv64;
+use crate::migrate::{FileKind, MIGRATIONS, Versioned, parse_versioned};
+use crate::ron_io::to_canonical_string;
+
+pub const PROJECT_FILE: &str = "project.ron";
+pub const SKELETON_DIR: &str = "skeletons";
+pub const CLIP_DIR: &str = "clips";
+pub const IMAGE_DIR: &str = "assets/images";
+pub const LOCAL_DIR: &str = ".petunia";
+
+// ---------------------------------------------------------------------------
+// File DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct ProjectFile {
+    schema_version: u32,
+    settings: ProjectSettings,
+    #[serde(default)]
+    assets: BTreeMap<AssetId, AssetRef>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SkeletonFile {
+    schema_version: u32,
+    id: SkeletonId,
+    skeleton: Skeleton,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ClipFile {
+    schema_version: u32,
+    id: ClipId,
+    clip: AnimationClip,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TileEntry {
+    x: i32,
+    y: i32,
+    /// Lowercase hex RGBA8; empty = fully transparent.
+    data: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ImageFile {
+    schema_version: u32,
+    id: ImageId,
+    #[serde(default)]
+    tiles: Vec<TileEntry>,
+}
+
+/// Parse helpers exposed for fuzz tests and tooling. They never panic.
+pub fn parse_project_file(text: &str) -> Result<(), String> {
+    parse_versioned::<ProjectFile>(FileKind::Project, text, SCHEMA_VERSION, MIGRATIONS).map(|_| ())
+}
+pub fn parse_skeleton_file(text: &str) -> Result<(), String> {
+    parse_versioned::<SkeletonFile>(FileKind::Skeleton, text, SCHEMA_VERSION, MIGRATIONS)
+        .map(|_| ())
+}
+pub fn parse_clip_file(text: &str) -> Result<(), String> {
+    parse_versioned::<ClipFile>(FileKind::Clip, text, SCHEMA_VERSION, MIGRATIONS).map(|_| ())
+}
+pub fn parse_image_file(text: &str) -> Result<(), String> {
+    parse_versioned::<ImageFile>(FileKind::Image, text, SCHEMA_VERSION, MIGRATIONS).map(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// Slugs and names
+// ---------------------------------------------------------------------------
+
+const RESERVED: &[&str] = &[
+    "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "clock$",
+];
+const MAX_SLUG: usize = 48;
+
+/// Lowercase-ASCII file-name slug that is safe on every platform.
+/// ASCII letters and digits are kept (lowercased), `-` and `_` are kept, any
+/// other character (spaces, punctuation, non-ASCII) becomes `_`. Empty
+/// becomes `unnamed`; Windows reserved device names get a `_` suffix.
+pub fn slugify(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '-' | '_' => c,
+            'A'..='Z' => c.to_ascii_lowercase(),
+            _ => '_',
+        })
+        .take(MAX_SLUG)
+        .collect();
+    // Trailing '.'/' ' cannot occur (mapped to '_'), but keep the invariant explicit.
+    while s.ends_with('.') || s.ends_with(' ') {
+        s.pop();
+    }
+    if s.is_empty() {
+        return "unnamed".into();
+    }
+    if RESERVED.contains(&s.as_str()) {
+        s.push('_');
+    }
+    s
+}
+
+fn file_stem<I: Id>(name: &str, id: I) -> String {
+    format!("{}-{}", slugify(name), id.short_hex())
+}
+
+fn full_hex<I: Id>(id: I) -> String {
+    format!("{:016x}", id.raw().get())
+}
+
+// ---------------------------------------------------------------------------
+// Asset paths
+// ---------------------------------------------------------------------------
+
+/// Normalize an asset path to `/` separators.
+pub fn normalize_asset_path(p: &str) -> String {
+    p.replace('\\', "/")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AssetPathStatus {
+    Ok,
+    /// Path leaves the project folder or is absolute.
+    Escapes,
+    Missing,
+    /// Same file exists with different case; carries the real relative path.
+    CaseMismatch(String),
+}
+
+pub(crate) fn check_asset_path(project_dir: &Path, rel: &str) -> AssetPathStatus {
+    if rel.starts_with('/') || rel.contains(':') {
+        return AssetPathStatus::Escapes;
+    }
+    let mut cur = project_dir.to_path_buf();
+    let mut actual: Vec<String> = Vec::new();
+    let mut mismatch = false;
+    for comp in rel.split('/') {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp == ".." {
+            return AssetPathStatus::Escapes;
+        }
+        let Ok(rd) = fs::read_dir(&cur) else {
+            return AssetPathStatus::Missing;
+        };
+        let mut exact = false;
+        let mut folded: Option<String> = None;
+        for entry in rd.flatten() {
+            let n = entry.file_name().to_string_lossy().into_owned();
+            if n == comp {
+                exact = true;
+                break;
+            }
+            if folded.is_none() && n.to_lowercase() == comp.to_lowercase() {
+                folded = Some(n);
+            }
+        }
+        let name = if exact {
+            comp.to_string()
+        } else if let Some(n) = folded {
+            mismatch = true;
+            n
+        } else {
+            return AssetPathStatus::Missing;
+        };
+        cur.push(&name);
+        actual.push(name);
+    }
+    if mismatch {
+        AssetPathStatus::CaseMismatch(actual.join("/"))
+    } else {
+        AssetPathStatus::Ok
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Load
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoadIssueKind {
+    Io,
+    Parse,
+    DuplicateId,
+    /// A bone/slot/skin/group/constraint ID appears in two skeleton files.
+    DuplicateInnerId,
+    NewerSchema,
+    Migrated,
+    AssetCase,
+    AssetMissing,
+    AssetPath,
+    BadTile,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct LoadIssue {
+    pub kind: LoadIssueKind,
+    /// Project-relative file the issue is about, if any.
+    pub file: Option<String>,
+    pub message: String,
+}
+
+impl std::fmt::Display for LoadIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.file {
+            Some(file) => write!(f, "{file}: {}", self.message),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LoadReport {
+    /// Problems found while reading files (parse errors, duplicates, assets).
+    pub issues: Vec<LoadIssue>,
+    /// Structural problems from `petunia_core::doc::validate::check_document`
+    /// (empty when validation was not requested).
+    pub validation: Vec<Problem>,
+    /// Set when saving would be unsafe: a newer schema, or an unreadable `project.ron`.
+    pub read_only: Option<String>,
+    /// At least one file was migrated from an older schema in memory.
+    pub migrated: bool,
+}
+
+impl LoadReport {
+    pub fn has_kind(&self, kind: LoadIssueKind) -> bool {
+        self.issues.iter().any(|i| i.kind == kind)
+    }
+}
+
+#[derive(Debug)]
+pub struct LoadedProject {
+    pub doc: Document,
+    pub report: LoadReport,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LoadOptions {
+    /// Run `check_document` and put its problems in the report.
+    pub validate: bool,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self { validate: true }
+    }
+}
+
+/// Load and validate a project folder. Never refuses on damaged content.
+pub fn load_project(dir: &Path) -> Result<LoadedProject, FormatError> {
+    load_project_with(dir, LoadOptions::default())
+}
+
+/// Load without running `check_document`.
+pub fn load_project_raw(dir: &Path) -> Result<LoadedProject, FormatError> {
+    load_project_with(dir, LoadOptions { validate: false })
+}
+
+fn list_ron(dir: &Path) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut v: Vec<String> = rd
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".ron"))
+        .collect();
+    v.sort();
+    v
+}
+
+struct Ctx<'a> {
+    dir: &'a Path,
+    report: LoadReport,
+}
+
+impl Ctx<'_> {
+    fn issue(&mut self, kind: LoadIssueKind, file: Option<&str>, message: String) {
+        self.report.issues.push(LoadIssue {
+            kind,
+            file: file.map(str::to_string),
+            message,
+        });
+    }
+
+    /// Read + parse one file; records issues and returns `None` when unusable.
+    fn read<T: serde::de::DeserializeOwned>(
+        &mut self,
+        kind: FileKind,
+        rel: &str,
+    ) -> Option<Versioned<T>> {
+        let path = self.dir.join(rel);
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.issue(LoadIssueKind::Io, Some(rel), format!("cannot read: {e}"));
+                return None;
+            }
+        };
+        let text = match String::from_utf8(bytes) {
+            Ok(t) => t,
+            Err(_) => {
+                self.issue(
+                    LoadIssueKind::Parse,
+                    Some(rel),
+                    "not valid UTF-8; file skipped".into(),
+                );
+                return None;
+            }
+        };
+        match parse_versioned::<T>(kind, &text, SCHEMA_VERSION, MIGRATIONS) {
+            Ok(v) => {
+                if v.newer {
+                    let msg = format!(
+                        "written by a newer editor (schema v{}, this build reads v{SCHEMA_VERSION})",
+                        v.found
+                    );
+                    self.issue(LoadIssueKind::NewerSchema, Some(rel), msg.clone());
+                    self.report.read_only.get_or_insert(format!("{rel}: {msg}"));
+                }
+                if v.migrated {
+                    self.report.migrated = true;
+                    self.issue(
+                        LoadIssueKind::Migrated,
+                        Some(rel),
+                        format!(
+                            "migrated in memory from schema v{} to v{SCHEMA_VERSION}",
+                            v.found
+                        ),
+                    );
+                }
+                Some(v)
+            }
+            Err(e) => {
+                self.issue(
+                    LoadIssueKind::Parse,
+                    Some(rel),
+                    format!("parse error, file skipped: {e}"),
+                );
+                None
+            }
+        }
+    }
+}
+
+pub fn load_project_with(dir: &Path, opts: LoadOptions) -> Result<LoadedProject, FormatError> {
+    if !dir.is_dir() {
+        return Err(FormatError::NotAProject(dir.to_path_buf()));
+    }
+    let mut cx = Ctx {
+        dir,
+        report: LoadReport::default(),
+    };
+
+    // project.ron
+    let mut doc = Document::new(ProjectSettings::default());
+    match cx.read::<ProjectFile>(FileKind::Project, PROJECT_FILE) {
+        Some(v) => {
+            doc.schema_version = if v.migrated { SCHEMA_VERSION } else { v.found };
+            doc.settings = v.value.settings;
+            doc.assets = v.value.assets;
+        }
+        None => {
+            cx.report.read_only.get_or_insert(format!(
+                "{PROJECT_FILE} is missing or unreadable; defaults used"
+            ));
+        }
+    }
+
+    // skeletons
+    let mut sk_files: BTreeMap<SkeletonId, String> = BTreeMap::new();
+    let mut inner: BTreeMap<u64, (String, &'static str)> = BTreeMap::new();
+    for name in list_ron(&dir.join(SKELETON_DIR)) {
+        let rel = format!("{SKELETON_DIR}/{name}");
+        let Some(v) = cx.read::<SkeletonFile>(FileKind::Skeleton, &rel) else {
+            continue;
+        };
+        let f = v.value;
+        if let Some(first) = sk_files.get(&f.id) {
+            let msg = format!(
+                "duplicate skeleton id {}: already defined in {first}; this file was skipped",
+                f.id
+            );
+            cx.issue(LoadIssueKind::DuplicateId, Some(&rel), msg);
+            continue;
+        }
+        collect_inner_ids(&mut cx, &rel, &f.skeleton, &mut inner);
+        sk_files.insert(f.id, rel);
+        doc.skeletons.insert(f.id, f.skeleton);
+    }
+
+    // clips
+    let mut clip_files: BTreeMap<ClipId, String> = BTreeMap::new();
+    for name in list_ron(&dir.join(CLIP_DIR)) {
+        let rel = format!("{CLIP_DIR}/{name}");
+        let Some(v) = cx.read::<ClipFile>(FileKind::Clip, &rel) else {
+            continue;
+        };
+        let f = v.value;
+        if let Some(first) = clip_files.get(&f.id) {
+            let msg = format!(
+                "duplicate clip id {}: already defined in {first}; this file was skipped",
+                f.id
+            );
+            cx.issue(LoadIssueKind::DuplicateId, Some(&rel), msg);
+            continue;
+        }
+        clip_files.insert(f.id, rel);
+        doc.clips.insert(f.id, f.clip);
+    }
+
+    // images
+    let mut img_files: BTreeMap<ImageId, String> = BTreeMap::new();
+    for name in list_ron(&dir.join(IMAGE_DIR)) {
+        let rel = format!("{IMAGE_DIR}/{name}");
+        let Some(v) = cx.read::<ImageFile>(FileKind::Image, &rel) else {
+            continue;
+        };
+        let f = v.value;
+        if let Some(first) = img_files.get(&f.id) {
+            let msg = format!(
+                "duplicate image id {}: already defined in {first}; this file was skipped",
+                f.id
+            );
+            cx.issue(LoadIssueKind::DuplicateId, Some(&rel), msg);
+            continue;
+        }
+        let image = decode_image(&mut cx, &rel, f.tiles);
+        img_files.insert(f.id, rel);
+        doc.images.insert(f.id, image);
+    }
+
+    // asset paths
+    let ids: Vec<AssetId> = doc.assets.keys().copied().collect();
+    for id in ids {
+        let norm = normalize_asset_path(&doc.assets[&id].path);
+        match check_asset_path(dir, &norm) {
+            AssetPathStatus::Ok => {}
+            AssetPathStatus::Escapes => cx.issue(
+                LoadIssueKind::AssetPath,
+                Some(PROJECT_FILE),
+                format!("asset {id}: path {norm:?} is absolute or leaves the project folder"),
+            ),
+            AssetPathStatus::Missing => cx.issue(
+                LoadIssueKind::AssetMissing,
+                Some(PROJECT_FILE),
+                format!("asset {id}: file {norm:?} does not exist"),
+            ),
+            AssetPathStatus::CaseMismatch(actual) => cx.issue(
+                LoadIssueKind::AssetCase,
+                Some(PROJECT_FILE),
+                format!(
+                    "asset {id}: path {norm:?} differs in case from the file on disk ({actual:?})"
+                ),
+            ),
+        }
+        doc.assets.get_mut(&id).expect("id from keys").path = norm;
+    }
+
+    let mut report = cx.report;
+    if opts.validate {
+        report.validation = check_document(&doc);
+    }
+    Ok(LoadedProject { doc, report })
+}
+
+fn collect_inner_ids(
+    cx: &mut Ctx<'_>,
+    rel: &str,
+    sk: &Skeleton,
+    seen: &mut BTreeMap<u64, (String, &'static str)>,
+) {
+    let mut all: Vec<(u64, &'static str)> = Vec::new();
+    all.extend(sk.bones.keys().map(|k| (k.raw().get(), "bone")));
+    all.extend(sk.slots.keys().map(|k| (k.raw().get(), "slot")));
+    all.extend(sk.skins.keys().map(|k| (k.raw().get(), "skin")));
+    all.extend(
+        sk.layer_groups
+            .keys()
+            .map(|k| (k.raw().get(), "layer group")),
+    );
+    all.extend(sk.constraints.keys().map(|k| (k.raw().get(), "constraint")));
+    for (raw, what) in all {
+        match seen.get(&raw) {
+            Some((first, _)) if first != rel => {
+                let msg = format!("{what} id {raw:016x} also appears in {first}");
+                cx.issue(LoadIssueKind::DuplicateInnerId, Some(rel), msg);
+            }
+            Some(_) => {}
+            None => {
+                seen.insert(raw, (rel.to_string(), what));
+            }
+        }
+    }
+}
+
+fn decode_image(cx: &mut Ctx<'_>, rel: &str, tiles: Vec<TileEntry>) -> RasterImage {
+    let mut image = RasterImage::default();
+    for t in tiles {
+        let coord = TileCoord { x: t.x, y: t.y };
+        let data = if t.data.is_empty() {
+            Some(TileData::transparent())
+        } else {
+            decode_hex(&t.data)
+                .filter(|b| b.len() == TileData::BYTES)
+                .map(TileData)
+        };
+        match data {
+            Some(d) => {
+                if image.tiles.insert(coord, d).is_some() {
+                    cx.issue(
+                        LoadIssueKind::BadTile,
+                        Some(rel),
+                        format!("tile ({}, {}) listed twice; last wins", t.x, t.y),
+                    );
+                }
+            }
+            None => cx.issue(
+                LoadIssueKind::BadTile,
+                Some(rel),
+                format!(
+                    "tile ({}, {}) has invalid data (expected {} bytes of hex); skipped",
+                    t.x,
+                    t.y,
+                    TILE_SIZE * TILE_SIZE * 4
+                ),
+            ),
+        }
+    }
+    image
+}
+
+pub(crate) fn encode_hex(bytes: &[u8]) -> String {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(H[(b >> 4) as usize] as char);
+        s.push(H[(b & 15) as usize] as char);
+    }
+    s
+}
+
+pub(crate) fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    let nib = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    b.chunks(2)
+        .map(|p| Some(nib(p[0])? << 4 | nib(p[1])?))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Save
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct SaveReport {
+    /// Project-relative files whose content changed on disk.
+    pub written: Vec<String>,
+    /// Stale skeleton/clip/image files removed.
+    pub removed: Vec<String>,
+    /// Fingerprint of the saved files; the journal header stores it.
+    pub project_hash: u64,
+}
+
+/// Render the full set of project files, `(relative path, bytes)`, sorted by path.
+pub fn render_project(doc: &Document) -> Result<Vec<(String, String)>, FormatError> {
+    let ser = |r: Result<String, String>| r.map_err(FormatError::Serialize);
+    let mut files: Vec<(String, String)> = Vec::new();
+
+    let mut assets = doc.assets.clone();
+    for a in assets.values_mut() {
+        a.path = normalize_asset_path(&a.path);
+    }
+    files.push((
+        PROJECT_FILE.into(),
+        ser(to_canonical_string(&ProjectFile {
+            schema_version: doc.schema_version,
+            settings: doc.settings.clone(),
+            assets,
+        }))?,
+    ));
+
+    let mut used: BTreeMap<String, ()> = BTreeMap::new();
+    let mut unique = |dir: &str, stem: String, full: String| -> String {
+        let mut rel = format!("{dir}/{stem}.ron");
+        if used.insert(rel.to_lowercase(), ()).is_some() {
+            rel = format!("{dir}/{full}.ron");
+            used.insert(rel.to_lowercase(), ());
+        }
+        rel
+    };
+
+    for (id, sk) in &doc.skeletons {
+        let rel = unique(
+            SKELETON_DIR,
+            file_stem(&sk.name, *id),
+            format!("{}-{}", slugify(&sk.name), full_hex(*id)),
+        );
+        let f = SkeletonFile {
+            schema_version: doc.schema_version,
+            id: *id,
+            skeleton: sk.clone(),
+        };
+        files.push((rel, ser(to_canonical_string(&f))?));
+    }
+    for (id, clip) in &doc.clips {
+        let rel = unique(
+            CLIP_DIR,
+            file_stem(&clip.name, *id),
+            format!("{}-{}", slugify(&clip.name), full_hex(*id)),
+        );
+        let f = ClipFile {
+            schema_version: doc.schema_version,
+            id: *id,
+            clip: clip.clone(),
+        };
+        files.push((rel, ser(to_canonical_string(&f))?));
+    }
+    for (id, img) in &doc.images {
+        let rel = format!("{IMAGE_DIR}/{}.ron", full_hex(*id));
+        let tiles = img
+            .tiles
+            .iter()
+            .map(|(c, d)| TileEntry {
+                x: c.x,
+                y: c.y,
+                data: if d.0.iter().all(|&b| b == 0) {
+                    String::new()
+                } else {
+                    encode_hex(&d.0)
+                },
+            })
+            .collect();
+        let f = ImageFile {
+            schema_version: doc.schema_version,
+            id: *id,
+            tiles,
+        };
+        files.push((rel, ser(to_canonical_string(&f))?));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| FormatError::io(parent, e))?;
+    }
+    let tmp = path.with_extension("ron.tmp");
+    fs::write(&tmp, bytes).map_err(|e| FormatError::io(&tmp, e))?;
+    fs::rename(&tmp, path).map_err(|e| FormatError::io(path, e))
+}
+
+/// Write the whole project. Files that already hold the right bytes are not
+/// rewritten. Stale `skeletons/`, `clips/` and `assets/images/` `.ron` files
+/// are removed when they parse as the file kind they sit in (so an
+/// unreadable, hand-damaged file is never deleted). Any journal for this
+/// project is truncated, since it described the previous files.
+///
+/// Caveat: a skeleton/clip/image file skipped at load because of a duplicate
+/// ID parses fine and is therefore treated as stale and removed.
+pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatError> {
+    if doc.schema_version != SCHEMA_VERSION {
+        return Err(FormatError::Refused(format!(
+            "document has schema version {} but this build writes {SCHEMA_VERSION}",
+            doc.schema_version
+        )));
+    }
+    let files = render_project(doc)?;
+    fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
+    let mut report = SaveReport::default();
+    for (rel, text) in &files {
+        let path = dir.join(rel);
+        if fs::read(&path)
+            .map(|old| old == text.as_bytes())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        write_atomic(&path, text.as_bytes())?;
+        report.written.push(rel.clone());
+    }
+    for (sub, kind) in [
+        (SKELETON_DIR, FileKind::Skeleton),
+        (CLIP_DIR, FileKind::Clip),
+        (IMAGE_DIR, FileKind::Image),
+    ] {
+        for name in list_ron(&dir.join(sub)) {
+            let rel = format!("{sub}/{name}");
+            if files.iter().any(|(r, _)| *r == rel) {
+                continue;
+            }
+            let path = dir.join(&rel);
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let parses = match kind {
+                FileKind::Skeleton => parse_skeleton_file(&text).is_ok(),
+                FileKind::Clip => parse_clip_file(&text).is_ok(),
+                FileKind::Image => parse_image_file(&text).is_ok(),
+                FileKind::Project => false,
+            };
+            if parses {
+                fs::remove_file(&path).map_err(|e| FormatError::io(&path, e))?;
+                report.removed.push(rel);
+            }
+        }
+    }
+    crate::journal::discard_journal_files(dir)?;
+    report.project_hash = hash_project_files(dir)?;
+    Ok(report)
+}
+
+/// Fingerprint of the saved project files: FNV-1a 64 over the sorted
+/// relative paths and bytes of `project.ron`, `skeletons/*.ron`,
+/// `clips/*.ron` and `assets/images/*.ron`.
+pub fn hash_project_files(dir: &Path) -> Result<u64, FormatError> {
+    let mut rels: Vec<String> = Vec::new();
+    if dir.join(PROJECT_FILE).is_file() {
+        rels.push(PROJECT_FILE.into());
+    }
+    for sub in [SKELETON_DIR, CLIP_DIR, IMAGE_DIR] {
+        rels.extend(
+            list_ron(&dir.join(sub))
+                .into_iter()
+                .map(|n| format!("{sub}/{n}")),
+        );
+    }
+    rels.sort();
+    let mut h = Fnv64::new();
+    for rel in rels {
+        let path: PathBuf = dir.join(&rel);
+        let bytes = fs::read(&path).map_err(|e| FormatError::io(&path, e))?;
+        h.update(rel.as_bytes());
+        h.update(&[0]);
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+    }
+    Ok(h.finish())
+}

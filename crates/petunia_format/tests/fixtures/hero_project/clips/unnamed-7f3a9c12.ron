@@ -1,0 +1,12 @@
+(
+    schema_version: 1,
+    id: "7f3a9c1200000002",
+    clip: (
+        name: "",
+        skeleton: "1a2b3c4d00000001",
+        duration: 600,
+        fps_hint: 24.0,
+        looping: false,
+        tracks: {},
+    ),
+)
