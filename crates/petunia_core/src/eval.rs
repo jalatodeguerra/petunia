@@ -1,0 +1,803 @@
+//! Zero-allocation pose evaluation: reset, sample & blend, FK + constraints,
+//! (P3 physics hook), output. See design doc section 6.
+//!
+//! All buffers live in [`PoseBuffer`] / [`InstanceState`] and are sized at
+//! construction, so [`evaluate`] never touches the heap.
+
+use glam::{Mat2, Vec2};
+
+use crate::clip::{IkFlags, Interp, Keyframe, bezier_value};
+use crate::math::{
+    EPS, Transform2D, WorldBonePose, atan2, compose_root, compose_world, inherited_linear,
+    linear_2d, translation_2d, wrap_angle,
+};
+use crate::runtime::{BoneChannel, CompiledClip, CompiledConstraint, CompiledRig};
+use crate::time::TICKS_PER_SECOND;
+
+/// Discrete channels (attachment, cel, draw order, IK flags) switch when a
+/// sample's weight reaches this value.
+pub const DISCRETE_THRESHOLD: f32 = 0.5;
+
+/// Default number of event slots reserved in a [`PoseBuffer`].
+pub const DEFAULT_EVENT_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SampleMode {
+    /// Blend towards the clip's values by `weight`.
+    #[default]
+    Override,
+    /// Add offsets (translation, rotation, shear) and multiply scale, scaled by `weight`.
+    Additive,
+}
+
+/// One active clip, as the caller wants it sampled this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ClipSample<'a> {
+    pub clip: &'a CompiledClip,
+    /// Playhead in seconds. Unwrapped: for a looping clip it keeps growing and
+    /// the evaluator wraps it, which is how loop wraps are detected for events.
+    pub time: f64,
+    /// `0..=1`.
+    pub weight: f32,
+    pub mode: SampleMode,
+    /// Playback direction hint, used only for the first `evaluate` after construction,
+    /// `reset` or `clear_prev` (afterwards the direction is the sign of the playhead
+    /// delta). Forward start behaves as `prev = -1 tick`; reverse start (`true`) mirrors
+    /// it as `prev = duration + 1 tick`, so an event at `duration` fires once at the
+    /// start of reverse play. Set it with [`ClipSample::reversed`].
+    pub reverse: bool,
+}
+
+impl<'a> ClipSample<'a> {
+    pub fn new(clip: &'a CompiledClip, time: f64) -> Self {
+        Self {
+            clip,
+            time,
+            weight: 1.0,
+            mode: SampleMode::Override,
+            reverse: false,
+        }
+    }
+
+    /// Mark this sample as playing in reverse (see [`ClipSample::reverse`]).
+    pub fn reversed(mut self) -> Self {
+        self.reverse = true;
+        self
+    }
+}
+
+/// A fired event: `samples[sample].clip.events[event]`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FiredEvent {
+    pub sample: u16,
+    pub event: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct IkState {
+    pub mix: f32,
+    pub softness: f32,
+    pub flags: IkFlags,
+}
+
+/// Caller-owned output of evaluation.
+#[derive(Clone, Debug)]
+pub struct PoseBuffer {
+    pub local: Vec<Transform2D>,
+    pub world: Vec<WorldBonePose>,
+    /// Active attachment per slot (index into `CompiledRig::attachments`).
+    pub attachments: Vec<Option<u16>>,
+    /// Current cel index per slot (`-1` = empty); meaningful for `Sequence` attachments.
+    pub cels: Vec<i32>,
+    pub colors: Vec<[f32; 4]>,
+    /// Slot indices back to front.
+    pub draw_order: Vec<u16>,
+    pub ik: Vec<IkState>,
+    /// Events fired by the last evaluation. Capacity is reserved up front.
+    pub events: Vec<FiredEvent>,
+    /// Events that did not fit in `events` during the last evaluation.
+    pub dropped_events: u32,
+    event_cap: usize,
+    setup_pos: Vec<u16>,
+    scratch_order: Vec<i32>,
+    scratch_moved: Vec<bool>,
+}
+
+impl PoseBuffer {
+    pub fn new(rig: &CompiledRig) -> Self {
+        Self::with_event_capacity(rig, DEFAULT_EVENT_CAPACITY)
+    }
+
+    pub fn with_event_capacity(rig: &CompiledRig, events: usize) -> Self {
+        let nb = rig.bones.len();
+        let ns = rig.slots.len();
+        let mut setup_pos = vec![0u16; ns];
+        for (i, s) in rig.draw_order.iter().enumerate() {
+            if let Some(p) = setup_pos.get_mut(*s as usize) {
+                *p = i as u16;
+            }
+        }
+        let mut p = Self {
+            local: vec![Transform2D::IDENTITY; nb],
+            world: vec![WorldBonePose::IDENTITY; nb],
+            attachments: vec![None; ns],
+            cels: vec![0; ns],
+            colors: vec![[1.0; 4]; ns],
+            draw_order: vec![0; ns],
+            ik: vec![
+                IkState {
+                    mix: 1.0,
+                    softness: 0.0,
+                    flags: IkFlags::default()
+                };
+                rig.constraints.len()
+            ],
+            events: Vec::with_capacity(events),
+            dropped_events: 0,
+            event_cap: events,
+            setup_pos,
+            scratch_order: vec![-1; ns],
+            scratch_moved: vec![false; ns],
+        };
+        p.reset_to_rest(rig);
+        p
+    }
+
+    /// Stage 1: copy rest transforms, default attachments, draw order and constraint defaults.
+    pub fn reset_to_rest(&mut self, rig: &CompiledRig) {
+        for (l, b) in self.local.iter_mut().zip(&rig.bones) {
+            *l = b.rest;
+        }
+        for (i, s) in rig.slots.iter().enumerate() {
+            self.attachments[i] = s.default_attachment;
+            self.cels[i] = 0;
+            self.colors[i] = s.color;
+        }
+        self.draw_order.copy_from_slice(&rig.draw_order);
+        for (st, c) in self.ik.iter_mut().zip(&rig.constraints) {
+            let CompiledConstraint::TwoBoneIk {
+                mix,
+                softness,
+                flags,
+                ..
+            } = c;
+            *st = IkState {
+                mix: *mix,
+                softness: *softness,
+                flags: *flags,
+            };
+        }
+        self.events.clear();
+        self.dropped_events = 0;
+    }
+
+    fn push_event(&mut self, e: FiredEvent) {
+        if self.events.len() < self.event_cap {
+            self.events.push(e);
+        } else {
+            self.dropped_events += 1;
+        }
+    }
+}
+
+/// Per-instance playback state.
+#[derive(Clone, Debug)]
+pub struct InstanceState {
+    /// Each component `+1` or `-1`. Applied at the root, carried down by inheritance.
+    pub skeleton_scale: Vec2,
+    /// Previous playhead (ticks, unwrapped) per sample slot; NaN = not started.
+    prev_ticks: Vec<f64>,
+}
+
+impl InstanceState {
+    /// `max_samples` is how many simultaneous samples event tracking supports.
+    pub fn new(max_samples: usize) -> Self {
+        Self {
+            skeleton_scale: Vec2::ONE,
+            prev_ticks: vec![f64::NAN; max_samples],
+        }
+    }
+
+    /// Override where sample `i` is considered to have been, e.g. to start
+    /// reverse play at the end of a clip (`duration + 1 tick`).
+    pub fn set_prev_ticks(&mut self, i: usize, ticks: f64) {
+        if let Some(p) = self.prev_ticks.get_mut(i) {
+            *p = ticks;
+        }
+    }
+
+    pub fn clear_prev(&mut self) {
+        self.prev_ticks.iter_mut().for_each(|p| *p = f64::NAN);
+    }
+}
+
+// ------------------------------------------------------------ sampling
+
+fn local_ticks(clip: &CompiledClip, t: f64) -> f64 {
+    let d = clip.duration.0 as f64;
+    if d <= 0.0 {
+        0.0
+    } else if clip.looping {
+        t.rem_euclid(d)
+    } else {
+        t.clamp(0.0, d)
+    }
+}
+
+fn seg_index<T>(keys: &[Keyframe<T>], t: f64) -> usize {
+    keys.partition_point(|k| k.time.0 as f64 <= t)
+}
+
+fn sample_scalar(keys: &[Keyframe<f32>], t: f64) -> Option<f32> {
+    let i = seg_index(keys, t);
+    if keys.is_empty() {
+        return None;
+    }
+    if i == 0 {
+        return Some(keys[0].value);
+    }
+    if i == keys.len() {
+        return Some(keys[i - 1].value);
+    }
+    let (k0, k1) = (&keys[i - 1], &keys[i]);
+    Some(match k0.interp {
+        Interp::Stepped => k0.value,
+        Interp::Linear => {
+            let f = ((t - k0.time.0 as f64) / (k1.time.0 - k0.time.0) as f64) as f32;
+            k0.value + (k1.value - k0.value) * f
+        }
+        Interp::Bezier => bezier_value(k0, k1, t),
+    })
+}
+
+fn sample_color(keys: &[Keyframe<[f32; 4]>], t: f64) -> Option<[f32; 4]> {
+    let i = seg_index(keys, t);
+    if keys.is_empty() {
+        return None;
+    }
+    if i == 0 {
+        return Some(keys[0].value);
+    }
+    if i == keys.len() {
+        return Some(keys[i - 1].value);
+    }
+    let (k0, k1) = (&keys[i - 1], &keys[i]);
+    if k0.interp == Interp::Stepped {
+        return Some(k0.value);
+    }
+    let f = ((t - k0.time.0 as f64) / (k1.time.0 - k0.time.0) as f64) as f32;
+    let mut out = [0.0; 4];
+    for ((o, a), b) in out.iter_mut().zip(k0.value).zip(k1.value) {
+        *o = a + (b - a) * f;
+    }
+    Some(out)
+}
+
+/// Stepped value in effect at `t`, or `None` before the first key.
+fn sample_step<T>(keys: &[Keyframe<T>], t: f64) -> Option<&T> {
+    let i = seg_index(keys, t);
+    if i == 0 {
+        None
+    } else {
+        Some(&keys[i - 1].value)
+    }
+}
+
+fn blend_add(cur: f32, v: f32, w: f32) -> f32 {
+    cur + v * w
+}
+
+fn blend_lerp(cur: f32, target: f32, w: f32) -> f32 {
+    cur + (target - cur) * w
+}
+
+fn apply_bone_channel(
+    local: &mut Transform2D,
+    rest: &Transform2D,
+    ch: BoneChannel,
+    v: f32,
+    w: f32,
+    mode: SampleMode,
+) {
+    let additive = mode == SampleMode::Additive;
+    match ch {
+        BoneChannel::X => {
+            local.x = if additive {
+                blend_add(local.x, v, w)
+            } else {
+                blend_lerp(local.x, rest.x + v, w)
+            }
+        }
+        BoneChannel::Y => {
+            local.y = if additive {
+                blend_add(local.y, v, w)
+            } else {
+                blend_lerp(local.y, rest.y + v, w)
+            }
+        }
+        BoneChannel::ShearX => {
+            local.shear_x = if additive {
+                blend_add(local.shear_x, v, w)
+            } else {
+                blend_lerp(local.shear_x, rest.shear_x + v, w)
+            }
+        }
+        BoneChannel::ShearY => {
+            local.shear_y = if additive {
+                blend_add(local.shear_y, v, w)
+            } else {
+                blend_lerp(local.shear_y, rest.shear_y + v, w)
+            }
+        }
+        BoneChannel::Rotation => {
+            local.rotation = if additive {
+                blend_add(local.rotation, v, w)
+            } else {
+                let target = rest.rotation + v;
+                if w >= 1.0 {
+                    // A lone full-weight clip stays literal so multi-turn spins survive.
+                    target
+                } else {
+                    local.rotation + wrap_angle(target - local.rotation) * w
+                }
+            }
+        }
+        BoneChannel::ScaleX => {
+            local.scale_x = if additive {
+                local.scale_x * (1.0 + (v - 1.0) * w)
+            } else {
+                blend_lerp(local.scale_x, rest.scale_x * v, w)
+            }
+        }
+        BoneChannel::ScaleY => {
+            local.scale_y = if additive {
+                local.scale_y * (1.0 + (v - 1.0) * w)
+            } else {
+                blend_lerp(local.scale_y, rest.scale_y * v, w)
+            }
+        }
+    }
+}
+
+fn apply_draw_order(rig: &CompiledRig, pose: &mut PoseBuffer, offsets: &[(u16, i32)]) {
+    let n = pose.draw_order.len();
+    if n == 0 {
+        return;
+    }
+    pose.scratch_order.iter_mut().for_each(|v| *v = -1);
+    pose.scratch_moved.iter_mut().for_each(|v| *v = false);
+    for &(slot, off) in offsets {
+        let si = slot as usize;
+        if si >= n || pose.scratch_moved[si] {
+            continue;
+        }
+        let pos = (pose.setup_pos[si] as i64 + off as i64).clamp(0, n as i64 - 1) as usize;
+        if pose.scratch_order[pos] != -1 {
+            continue;
+        }
+        pose.scratch_order[pos] = slot as i32;
+        pose.scratch_moved[si] = true;
+    }
+    let mut cursor = 0usize;
+    for &s in &rig.draw_order {
+        if pose.scratch_moved[s as usize] {
+            continue;
+        }
+        while pose.scratch_order[cursor] != -1 {
+            cursor += 1;
+        }
+        pose.scratch_order[cursor] = s as i32;
+    }
+    for (d, s) in pose.draw_order.iter_mut().zip(&pose.scratch_order) {
+        *d = *s as u16;
+    }
+}
+
+fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuffer) {
+    let clip = s.clip;
+    let w = s.weight.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return;
+    }
+    let t = local_ticks(clip, ticks);
+    let discrete = w >= DISCRETE_THRESHOLD;
+    for tr in &clip.bone_tracks {
+        let bi = tr.bone as usize;
+        if bi >= pose.local.len() {
+            continue;
+        }
+        if let Some(v) = sample_scalar(&tr.keys, t) {
+            apply_bone_channel(
+                &mut pose.local[bi],
+                &rig.bones[bi].rest,
+                tr.channel,
+                v,
+                w,
+                s.mode,
+            );
+        }
+    }
+    if discrete {
+        for tr in &clip.attachment_tracks {
+            if let (Some(v), Some(slot)) = (
+                sample_step(&tr.keys, t),
+                pose.attachments.get_mut(tr.slot as usize),
+            ) {
+                *slot = *v;
+            }
+        }
+        for tr in &clip.cel_tracks {
+            let si = tr.slot as usize;
+            if si < pose.cels.len() && pose.attachments[si] == Some(tr.attachment) {
+                if let Some(v) = sample_step(&tr.keys, t) {
+                    pose.cels[si] = *v;
+                }
+            }
+        }
+        if let Some(offsets) = sample_step(&clip.draw_order, t) {
+            apply_draw_order(rig, pose, offsets);
+        }
+        for tr in &clip.ik_flags_tracks {
+            if let (Some(v), Some(st)) = (
+                sample_step(&tr.keys, t),
+                pose.ik.get_mut(tr.constraint as usize),
+            ) {
+                st.flags = *v;
+            }
+        }
+    }
+    for tr in &clip.color_tracks {
+        if let (Some(v), Some(cur)) = (
+            sample_color(&tr.keys, t),
+            pose.colors.get_mut(tr.slot as usize),
+        ) {
+            for (c, v) in cur.iter_mut().zip(v) {
+                *c = if s.mode == SampleMode::Additive {
+                    *c + v * w
+                } else {
+                    blend_lerp(*c, v, w)
+                };
+            }
+        }
+    }
+    for tr in &clip.ik_mix_tracks {
+        if let (Some(v), Some(st)) = (
+            sample_scalar(&tr.keys, t),
+            pose.ik.get_mut(tr.constraint as usize),
+        ) {
+            st.mix = if s.mode == SampleMode::Additive {
+                st.mix + v * w
+            } else {
+                blend_lerp(st.mix, v, w)
+            };
+        }
+    }
+    for tr in &clip.ik_softness_tracks {
+        if let (Some(v), Some(st)) = (
+            sample_scalar(&tr.keys, t),
+            pose.ik.get_mut(tr.constraint as usize),
+        ) {
+            st.softness = if s.mode == SampleMode::Additive {
+                st.softness + v * w
+            } else {
+                blend_lerp(st.softness, v, w)
+            };
+        }
+    }
+}
+
+// ------------------------------------------------------------ events
+
+/// Fire events of `clip` between the previous and the current playhead, on the
+/// unwrapped tick axis: `(prev, curr]` forward, `[curr, prev)` in reverse.
+///
+/// `prev == None` means play start (no previous playhead). Forward start behaves as
+/// `prev = -1 tick` and only loop 0 counts (so an event at `d` of "loop -1", which sits
+/// at tick 0, never fires at start). Reverse start (`reverse_hint`) mirrors it:
+/// `prev = d + 1 tick`, only loop 0 counts. Once started, the direction is the sign of
+/// `curr - prev`, and negative playhead times use the negative loops.
+fn collect_events(
+    clip: &CompiledClip,
+    sample: usize,
+    prev: Option<f64>,
+    reverse_hint: bool,
+    curr: f64,
+    pose: &mut PoseBuffer,
+) {
+    if clip.events.is_empty() || !curr.is_finite() || prev.is_some_and(|p| !p.is_finite()) {
+        return;
+    }
+    let d = clip.duration.0 as f64;
+    let looped = clip.looping && d > 0.0;
+    let sample = sample.min(u16::MAX as usize) as u16;
+    let start = prev.is_none();
+    let (prev, forward) = match prev {
+        Some(p) => (p, curr > p),
+        None if reverse_hint => (d + 1.0, false),
+        None => (-1.0, true),
+    };
+    if prev == curr || (start && (if forward { curr <= prev } else { curr >= prev })) {
+        return;
+    }
+    let fire = |pose: &mut PoseBuffer, hit: &dyn Fn(f64) -> bool, base: f64| {
+        let mut one = |i: usize, t: i64| {
+            if hit(base + t as f64) {
+                pose.push_event(FiredEvent {
+                    sample,
+                    event: i as u32,
+                });
+            }
+        };
+        if forward {
+            for (i, e) in clip.events.iter().enumerate() {
+                one(i, e.time.0);
+            }
+        } else {
+            for (i, e) in clip.events.iter().enumerate().rev() {
+                one(i, e.time.0);
+            }
+        }
+    };
+    if !looped {
+        // Beyond the clip end nothing new fires: positions clamp to [-1 tick, d + 1 tick].
+        let (p, c) = (prev.clamp(-1.0, d + 1.0), curr.clamp(-1.0, d + 1.0));
+        let (p, c) = if forward {
+            (p, c.min(d))
+        } else {
+            (p.min(d + 1.0), c)
+        };
+        let hit = |x: f64| {
+            if forward {
+                p < x && x <= c
+            } else {
+                c <= x && x < p
+            }
+        };
+        fire(pose, &hit, 0.0);
+        return;
+    }
+    // Looping: event `e` of loop `n` sits at `n*d + e`, for e in [0, d].
+    let hit = |x: f64| {
+        if forward {
+            prev < x && x <= curr
+        } else {
+            curr <= x && x < prev
+        }
+    };
+    let (lo, hi) = if forward { (prev, curr) } else { (curr, prev) };
+    let mut n_lo = (lo / d).floor() as i64 - 1;
+    let mut n_hi = (hi / d).floor() as i64;
+    if start {
+        // Only loop 0 exists at play start.
+        if forward {
+            n_lo = 0;
+        } else {
+            n_hi = 0;
+        }
+    }
+    // Loops whose events all lie inside the interval: once the buffer is full they
+    // are counted as dropped in bulk instead of one by one.
+    let (int_a, int_b) = if forward {
+        ((lo / d).floor() as i64 + 1, (hi / d).floor() as i64 - 1)
+    } else {
+        ((lo / d).ceil() as i64, (hi / d).ceil() as i64 - 2)
+    };
+    let (int_a, int_b) = (int_a.max(n_lo), int_b.min(n_hi));
+    let per_loop = clip.events.len() as u64;
+    let mut n = if forward { n_lo } else { n_hi };
+    while n >= n_lo && n <= n_hi {
+        if pose.events.len() >= pose.event_cap && n >= int_a && n <= int_b {
+            let (count, next) = if forward {
+                ((int_b - n + 1) as u64, int_b + 1)
+            } else {
+                ((n - int_a + 1) as u64, int_a - 1)
+            };
+            let add = count.saturating_mul(per_loop).min(u32::MAX as u64) as u32;
+            pose.dropped_events = pose.dropped_events.saturating_add(add);
+            n = next;
+            continue;
+        }
+        fire(pose, &hit, n as f64 * d);
+        n = if forward { n + 1 } else { n - 1 };
+    }
+}
+
+// ------------------------------------------------------------ FK + IK
+
+fn fk_range(rig: &CompiledRig, pose: &mut PoseBuffer, ss: Vec2, start: usize, end: usize) {
+    for i in start..end.min(rig.bones.len()) {
+        let b = &rig.bones[i];
+        let w = match b.parent {
+            None => compose_root(&pose.local[i], ss),
+            Some(p) => {
+                let parent = pose.world[p as usize];
+                compose_world(&parent, &pose.local[i], b.inherit_mode, ss)
+            }
+        };
+        pose.world[i] = w;
+    }
+}
+
+fn sign_of(m: Mat2) -> f32 {
+    if m.determinant() < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// Linear part the bone `i` inherits from its parent.
+fn parent_inherited(rig: &CompiledRig, pose: &PoseBuffer, i: usize, ss: Vec2) -> Mat2 {
+    let b = &rig.bones[i];
+    match b.parent {
+        None => Mat2::from_diagonal(ss),
+        Some(p) => inherited_linear(
+            linear_2d(&pose.world[p as usize].affine),
+            b.inherit_mode,
+            ss,
+        ),
+    }
+}
+
+/// Analytic two-bone IK in world space.
+///
+/// Lengths: `l1` is the distance from the parent origin to the child origin and
+/// `l2` the child's length times its world x-axis scale. With `d` the distance
+/// to the target, the law of cosines gives the angle `α` at the parent and the
+/// interior angle `γ` at the child; the child bone turns `π - γ` away from the
+/// parent bone, to the side given by the bend sign. The bend sign lives in the
+/// parent's frame, so it flips when the parent's world matrix is flipped:
+/// a mirrored character keeps its knee pointing forward.
+fn solve_two_bone(
+    rig: &CompiledRig,
+    pose: &mut PoseBuffer,
+    ss: Vec2,
+    parent: usize,
+    child: usize,
+    target: usize,
+    st: IkState,
+) {
+    let mix = st.mix.clamp(0.0, 1.0);
+    if mix <= 0.0 || !mix.is_finite() {
+        return;
+    }
+    let wp = pose.world[parent];
+    let wc = pose.world[child];
+    let p = translation_2d(&wp.affine);
+    let c = translation_2d(&wc.affine);
+    let t = translation_2d(&pose.world[target].affine);
+    let l1 = (c - p).length();
+    let child_x = Vec2::new(wc.affine.matrix3.x_axis.x, wc.affine.matrix3.x_axis.y);
+    let l2 = rig.bones[child].length * child_x.length();
+    let v = t - p;
+    let d = v.length();
+    if l1 < EPS || l2 < EPS || d < EPS || !d.is_finite() {
+        return;
+    }
+    let (maxr, minr) = (l1 + l2, (l1 - l2).abs());
+    let mut k = 1.0f32;
+    if st.flags.stretch && d > maxr {
+        k = d / maxr;
+    } else if st.flags.compress && d < minr && minr > EPS {
+        k = d / minr;
+    }
+    k = 1.0 + (k - 1.0) * mix;
+    let (l1s, l2s) = (l1 * k, l2 * k);
+    let (maxs, mins) = (l1s + l2s, (l1s - l2s).abs());
+    let mut dd = d;
+    if st.softness > EPS && k == 1.0 {
+        let x = d - (maxs - st.softness);
+        if x > 0.0 {
+            dd = (maxs - st.softness) + st.softness * (1.0 - (-x / st.softness).exp());
+        }
+    }
+    dd = dd.clamp(mins, maxs);
+    if dd < EPS {
+        return;
+    }
+    let cos_a = ((l1s * l1s + dd * dd - l2s * l2s) / (2.0 * l1s * dd)).clamp(-1.0, 1.0);
+    let cos_g = ((l1s * l1s + l2s * l2s - dd * dd) / (2.0 * l1s * l2s)).clamp(-1.0, 1.0);
+    let alpha = cos_a.acos();
+    let gamma = cos_g.acos();
+    let mut bend = if st.flags.bend_positive { 1.0 } else { -1.0 };
+    if wp.flipped {
+        bend = -bend;
+    }
+    let chord = atan2(v.y, v.x);
+    let a1 = atan2(c.y - p.y, c.x - p.x);
+    let phi1 = chord - bend * alpha;
+    let delta1 = wrap_angle(phi1 - a1);
+    let a2 = atan2(child_x.y, child_x.x);
+    let delta2 = wrap_angle(phi1 + bend * (core::f32::consts::PI - gamma) - a2 - delta1);
+
+    let sg_parent = sign_of(parent_inherited(rig, pose, parent, ss));
+    let sg_child = sign_of(parent_inherited(rig, pose, child, ss));
+    {
+        let l = &mut pose.local[parent];
+        l.rotation += delta1 * mix * sg_parent;
+        l.scale_x *= k;
+    }
+    pose.local[child].rotation += delta2 * mix * sg_child;
+    fk_range(
+        rig,
+        pose,
+        ss,
+        parent,
+        rig.bones[parent].subtree_end as usize,
+    );
+}
+
+fn finish(rig: &CompiledRig, pose: &mut PoseBuffer, ss: Vec2) {
+    fk_range(rig, pose, ss, 0, rig.bones.len());
+    for (i, c) in rig.constraints.iter().enumerate() {
+        match c {
+            CompiledConstraint::TwoBoneIk {
+                parent,
+                child,
+                target,
+                ..
+            } => {
+                let st = pose.ik[i];
+                solve_two_bone(
+                    rig,
+                    pose,
+                    ss,
+                    *parent as usize,
+                    *child as usize,
+                    *target as usize,
+                    st,
+                );
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ API
+
+/// Evaluate the pipeline for this frame. `samples[i].time` is the playhead;
+/// `dt` is the frame delta, reserved for the P3 physics pass and otherwise
+/// unused. Events in `(prev, curr]` are appended to `pose.events`. Performs no
+/// heap allocation.
+pub fn evaluate(
+    rig: &CompiledRig,
+    samples: &[ClipSample],
+    pose: &mut PoseBuffer,
+    state: &mut InstanceState,
+    dt: f64,
+) {
+    let _ = dt;
+    pose.reset_to_rest(rig);
+    for (i, s) in samples.iter().enumerate() {
+        let curr = s.time * TICKS_PER_SECOND as f64;
+        apply_clip(rig, s, curr, pose);
+        if let Some(slot) = state.prev_ticks.get_mut(i) {
+            let prev = (!slot.is_nan()).then_some(*slot);
+            *slot = curr;
+            if s.weight > 0.0 {
+                collect_events(s.clip, i, prev, s.reverse, curr, pose);
+            }
+        }
+    }
+    finish(rig, pose, state.skeleton_scale);
+}
+
+/// Pose every sample at `time` seconds (overriding `ClipSample::time`) and
+/// restart event tracking there. Fires no events.
+pub fn seek(
+    rig: &CompiledRig,
+    samples: &[ClipSample],
+    pose: &mut PoseBuffer,
+    state: &mut InstanceState,
+    time: f64,
+) {
+    pose.reset_to_rest(rig);
+    let ticks = time * TICKS_PER_SECOND as f64;
+    for (i, s) in samples.iter().enumerate() {
+        apply_clip(rig, s, ticks, pose);
+        state.set_prev_ticks(i, ticks);
+    }
+    finish(rig, pose, state.skeleton_scale);
+}
+
+/// Back to the rest pose; event tracking restarts (tick-0 events fire again).
+pub fn reset(state: &mut InstanceState, pose: &mut PoseBuffer, rig: &CompiledRig) {
+    state.clear_prev();
+    pose.reset_to_rest(rig);
+    finish(rig, pose, state.skeleton_scale);
+}

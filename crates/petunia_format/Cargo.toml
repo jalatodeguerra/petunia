@@ -1,0 +1,13 @@
+[package]
+name = "petunia_format"
+description = "Deterministic RON project format, migrations, validation and journal for Petunia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+petunia_core = { workspace = true, features = ["authoring"] }
+serde.workspace = true
+ron.workspace = true
