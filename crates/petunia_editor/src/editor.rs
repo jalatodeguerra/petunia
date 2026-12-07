@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
-use petunia_core::doc::{Command, CommandHistory, Document};
+use petunia_core::doc::{Command, CommandHistory, Document, ProjectType};
 use petunia_core::id::{BoneId, IdGen, SkeletonId};
 use petunia_core::math::{InheritMode, Transform2D};
 use petunia_core::skeleton::{Bone, LocalTransform, Skeleton};
@@ -312,6 +312,27 @@ impl Editor {
         if on {
             self.camera.snap_to_integer(self.view.center);
         }
+    }
+
+    /// Change the project type (undoable, UI-only meaning for now).
+    pub fn set_project_type(&mut self, kind: ProjectType) {
+        if self.doc.settings.project_type == kind {
+            return;
+        }
+        let mut settings = self.doc.settings.clone();
+        settings.project_type = kind;
+        self.run(Command::SetProjectSettings { settings });
+    }
+
+    /// Rename the project (undoable). Blank names are ignored.
+    pub fn set_project_name(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() || self.doc.settings.name == name {
+            return;
+        }
+        let mut settings = self.doc.settings.clone();
+        settings.name = name.to_string();
+        self.run(Command::SetProjectSettings { settings });
     }
 
     fn run(&mut self, cmd: Command) {

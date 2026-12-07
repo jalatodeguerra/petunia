@@ -9,18 +9,20 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
-/** Collapsible section with a Blender-style header. */
-export function section(title: string, open = true): { root: HTMLElement; body: HTMLElement } {
-  const root = el("div", "section");
-  const head = el("div", "section-head");
-  const arrow = el("span", "arrow", open ? "▾" : "▸");
-  head.append(arrow, el("span", "", title));
-  const body = el("div", "section-body");
-  body.hidden = !open;
-  head.addEventListener("click", () => {
-    body.hidden = !body.hidden;
-    arrow.textContent = body.hidden ? "▸" : "▾";
-  });
-  root.append(head, body);
-  return { root, body };
+/** Re-render guard: true when `sig` differs from the previous call. */
+export class Memo {
+  private last: string | null = null;
+  changed(sig: string): boolean {
+    if (sig === this.last) return false;
+    this.last = sig;
+    return true;
+  }
+}
+
+export function button(cls: string, label: string, opts: { title?: string; disabled?: boolean } = {}): HTMLButtonElement {
+  const b = el("button", cls, label);
+  b.type = "button";
+  if (opts.title) b.title = opts.title;
+  if (opts.disabled) b.disabled = true;
+  return b;
 }

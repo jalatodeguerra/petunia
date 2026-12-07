@@ -7,9 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec2;
+use petunia_core::doc::ProjectType;
 use petunia_core::id::BoneId;
 use petunia_core::math::InheritMode;
-use petunia_core::skeleton::{LayerNode, Skeleton};
+use petunia_core::skeleton::{BlendMode, LayerNode, Skeleton};
 use serde::{Deserialize, Serialize};
 
 use crate::camera::grid_step;
@@ -85,6 +86,58 @@ impl From<InheritName> for InheritMode {
     }
 }
 
+/// Wire name of a [`ProjectType`] (`"2d"`, `"3d"`, `"mixed"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum ProjectKind {
+    #[serde(rename = "2d")]
+    TwoD,
+    #[serde(rename = "3d")]
+    ThreeD,
+    #[serde(rename = "mixed")]
+    Mixed,
+}
+
+impl ProjectKind {
+    /// Parse the wire name.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "2d" => Self::TwoD,
+            "3d" => Self::ThreeD,
+            "mixed" => Self::Mixed,
+            _ => return None,
+        })
+    }
+}
+
+impl From<ProjectType> for ProjectKind {
+    fn from(t: ProjectType) -> Self {
+        match t {
+            ProjectType::TwoD => Self::TwoD,
+            ProjectType::ThreeD => Self::ThreeD,
+            ProjectType::Mixed => Self::Mixed,
+        }
+    }
+}
+
+impl From<ProjectKind> for ProjectType {
+    fn from(k: ProjectKind) -> Self {
+        match k {
+            ProjectKind::TwoD => Self::TwoD,
+            ProjectKind::ThreeD => Self::ThreeD,
+            ProjectKind::Mixed => Self::Mixed,
+        }
+    }
+}
+
+fn blend_label(b: BlendMode) -> &'static str {
+    match b {
+        BlendMode::Normal => "Normal",
+        BlendMode::Additive => "Additive",
+        BlendMode::Multiply => "Multiply",
+        BlendMode::Screen => "Screen",
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CameraView {
@@ -120,6 +173,8 @@ pub enum LayerNodeView {
         name: String,
         bone_id: String,
         bone_name: String,
+        /// `"Normal"`, `"Additive"`, `"Multiply"` or `"Screen"`.
+        blend_mode: &'static str,
         selected: bool,
     },
     Group {
@@ -171,6 +226,12 @@ pub struct ModalView {
 #[serde(rename_all = "camelCase")]
 pub struct ViewModel {
     pub title: String,
+    pub project_name: String,
+    pub project_type: ProjectKind,
+    pub fps: f32,
+    pub skeleton_name: String,
+    pub bone_count: usize,
+    pub slot_count: usize,
     pub status: String,
     pub dirty: bool,
     pub pixel_mode: bool,
@@ -215,6 +276,7 @@ fn layer_views(
                             .bones
                             .get(&slot.bone)
                             .map_or_else(|| "?".to_string(), |b| b.name.clone()),
+                        blend_mode: blend_label(slot.blend_mode),
                         selected: editor.selection.contains(slot.bone),
                     });
                 }
@@ -302,6 +364,7 @@ pub fn build_view(editor: &Editor) -> ViewModel {
         layers: Vec::new(),
     };
     let mut properties = None;
+    let (mut skeleton_name, mut bone_count, mut slot_count) = (String::new(), 0, 0);
     if let Some(sk) = editor.skeleton() {
         let poses = editor.poses();
         for (&id, pose) in &poses {
@@ -326,10 +389,19 @@ pub fn build_view(editor: &Editor) -> ViewModel {
             layers: layer_views(sk, &sk.layers, editor, 0),
         };
         properties = properties_view(sk, editor);
+        skeleton_name = sk.name.clone();
+        bone_count = sk.bones.len();
+        slot_count = sk.slots.len();
     }
     let cam = &editor.camera;
     ViewModel {
         title: editor.title(),
+        project_name: editor.doc.settings.name.clone(),
+        project_type: editor.doc.settings.project_type.into(),
+        fps: editor.doc.settings.default_fps,
+        skeleton_name,
+        bone_count,
+        slot_count,
         status: editor.status_text(),
         dirty: editor.is_dirty(),
         pixel_mode: editor.doc.settings.pixel_mode,
@@ -394,5 +466,45 @@ mod tests {
         assert!(v.bones.iter().all(|b| b.id.len() == 16));
         assert!(v.properties.is_some());
         assert!(v.modal.is_none());
+    }
+
+    #[test]
+    fn view_reports_project_and_counts() {
+        let mut ed = Editor::new_project();
+        let v = build_view(&ed);
+        let sk = ed.skeleton().unwrap();
+        assert_eq!(v.bone_count, sk.bones.len());
+        assert_eq!(v.slot_count, sk.slots.len());
+        assert_eq!(v.skeleton_name, sk.name);
+        assert_eq!(v.project_name, ed.doc.settings.name);
+        assert_eq!(v.project_type, ProjectKind::TwoD);
+        assert_eq!(v.fps, ed.doc.settings.default_fps);
+        ed.set_project_type(ProjectKind::Mixed.into());
+        let json = serde_json::to_value(build_view(&ed)).unwrap();
+        assert_eq!(json["projectType"], "mixed");
+        assert_eq!(json["boneCount"], v.bone_count);
+    }
+
+    #[test]
+    fn layer_rows_carry_blend_mode() {
+        let ed = Editor::new_project();
+        let v = build_view(&ed);
+        fn first_layer(n: &[LayerNodeView]) -> Option<&'static str> {
+            n.iter().find_map(|x| match x {
+                LayerNodeView::Layer { blend_mode, .. } => Some(*blend_mode),
+                LayerNodeView::Group { children, .. } => first_layer(children),
+            })
+        }
+        assert!(first_layer(&v.outliner.layers).is_some());
+        let json = serde_json::to_value(&v.outliner.layers).unwrap();
+        assert!(json.to_string().contains("blendMode"));
+    }
+
+    #[test]
+    fn project_kind_parses_wire_names() {
+        assert_eq!(ProjectKind::parse("2d"), Some(ProjectKind::TwoD));
+        assert_eq!(ProjectKind::parse("3d"), Some(ProjectKind::ThreeD));
+        assert_eq!(ProjectKind::parse("mixed"), Some(ProjectKind::Mixed));
+        assert_eq!(ProjectKind::parse("4d"), None);
     }
 }

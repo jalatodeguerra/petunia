@@ -71,7 +71,7 @@ export interface TreeNode {
   children: TreeNode[];
 }
 export type LayerNodeView =
-  | { kind: "layer"; name: string; boneId: string; boneName: string; selected: boolean }
+  | { kind: "layer"; name: string; boneId: string; boneName: string; blendMode: string; selected: boolean }
   | { kind: "group"; name: string; children: LayerNodeView[] };
 export interface PropertiesView {
   boneId: string;
@@ -93,8 +93,16 @@ export interface ModalView {
   pivot: [number, number];
   cursor: [number, number];
 }
+export type ProjectKind = "2d" | "3d" | "mixed";
+export type ModalOpName = "grab" | "rotate" | "scale";
 export interface ViewModel {
   title: string;
+  projectName: string;
+  projectType: ProjectKind;
+  fps: number;
+  skeletonName: string;
+  boneCount: number;
+  slotCount: number;
   status: string;
   dirty: boolean;
   pixelMode: boolean;
@@ -143,6 +151,10 @@ export const api = {
     call<InputResult>("input", { events, textFocus, pointerInViewport }),
   selectBone: (id: string, shift: boolean) => call<ViewModel>("select_bone", { id, shift }),
   addBone: () => call<ViewModel>("add_bone"),
+  deselectAll: () => call<ViewModel>("deselect_all"),
+  setProjectType: (kind: ProjectKind) => call<ViewModel>("set_project_type", { kind }),
+  setProjectName: (name: string) => call<ViewModel>("set_project_name", { name }),
+  startModal: (op: ModalOpName) => call<ViewModel>("start_modal", { op }),
   selectAll: () => call<ViewModel>("select_all"),
   frameAll: () => call<ViewModel>("frame_all"),
   undo: () => call<ViewModel>("undo"),

@@ -2,18 +2,18 @@ import * as THREE from "three";
 import type { ViewModel } from "../api";
 import { boneOutline, circlePoints, gridLines, orthoBounds, worldToScreen, type Vec2 } from "./geometry";
 
+// Palette from the UI mockup: near-black canvas, faint grid, red X / green Y axes, light bones, orange selection.
 const COL = {
-  bg: 0x26262a,
-  minor: 0x303030,
-  major: 0x3e3e3e,
-  axisX: 0x963c3c,
-  axisY: 0x468c46,
-  fill: { normal: 0x6e8cbe, selected: 0xdc7828, active: 0xffaa3c },
-  edge: { normal: 0x191919, selected: 0xe6e6e6, active: 0xffffff },
-  guide: 0xffc864,
+  bg: 0x1a1a1a,
+  minor: 0x242424,
+  major: 0x2e2e2e,
+  axisX: 0x5a2e2e,
+  axisY: 0x3b5a2e,
+  fill: { normal: 0xd9d9d9, selected: 0xf0b45a, active: 0xffb347 },
+  edge: { normal: 0x111111, selected: 0xfff0d0, active: 0xffffff },
+  joint: { normal: 0xd9d9d9, selected: 0xffb347, active: 0xffb347 },
+  guide: 0xffb347,
 };
-
-export const HINT = "G grab  R rotate  S scale  X/Y axis  A select all  Home frame  MMB pan  wheel zoom";
 
 /** three.js viewport. Renders on demand; scene content is rebuilt from the ViewModel. */
 export class ViewportRenderer {
@@ -138,9 +138,10 @@ export class ViewportRenderer {
       this.addPoly(outline, COL.fill[k], z, true);
       this.addLoop(outline, COL.edge[k], z + 0.001);
     }
-    const dot = circlePoints(head, 3.5, scale, 16);
-    this.addPoly(dot, COL.edge[k], z + 0.002, true);
-    this.addLoop(dot, 0x000000, z + 0.003);
+    // Joint dot at the head: bone colour with a dark ring, like the mockup.
+    const dot = circlePoints(head, 4.5, scale, 20);
+    this.addPoly(dot, COL.joint[k], z + 0.002, true);
+    this.addLoop(dot, 0x111111, z + 0.003);
   }
 
   private addPoly(pts: Vec2[], color: number, z: number, _fill = true): void {
