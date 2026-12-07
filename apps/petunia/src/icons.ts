@@ -47,6 +47,10 @@ const PATHS = {
   last: '<path d="M12.5 3v10M3 3l7 5-7 5z"/>',
   loop: '<path d="M3 7V6a2 2 0 0 1 2-2h7l-2-2M13 9v1a2 2 0 0 1-2 2H4l2 2"/>',
   folderGroup: '<path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/>',
+  pause: '<path d="M5.5 3v10M10.5 3v10" stroke-width="2.2"/>',
+  key: '<path d="M8 2l5 6-5 6-5-6z"/>',
+  plus: '<path d="M8 3v10M3 8h10"/>',
+  trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>',
 } as const;
 
 export type IconName = keyof typeof PATHS;

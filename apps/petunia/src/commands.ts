@@ -23,6 +23,22 @@ export interface Actions {
   openPalette(): void;
   setMode(m: Mode): void;
   setProjectType(k: ProjectKind): void;
+  togglePlay(): void;
+  insertKey(): void;
+  deleteKey(): void;
+  newClip(): void;
+  toggleAutoKey(): void;
+  addIk(): void;
+  bakeIk(): void;
+  toggleFlip(axis: "x" | "y"): void;
+  toggleOnion(): void;
+  importAseprite(): void;
+  importPng(): void;
+  importAsepriteAsNewProject(): void;
+  liveReloadSources(): void;
+  exportSheet(): void;
+  exportGif(): void;
+  exportRuntime(): void;
 }
 
 export interface Entry extends Cmd {
@@ -35,6 +51,7 @@ export type MenuItem = Entry | "sep";
 export const MENU_NAMES = ["File", "Edit", "View", "Select", "Rig", "Animate", "Paint", "Export", "Help"] as const;
 
 const idle = (c: CmdCtx) => c.view !== null && c.view.modal === null;
+const animating = (c: CmdCtx) => idle(c) && c.mode === "animate";
 
 /** Build the menus. Anything without `run` is listed but disabled with its phase in the label. */
 export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], MenuItem[]> {
@@ -59,7 +76,12 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       real("File", "Save", a.save, { key: "Ctrl+S" }),
       real("File", "Save As...", a.saveAs, { key: "Ctrl+Shift+S" }),
       "sep",
-      later("File", "Import image", "P1"),
+      real("File", "Import Aseprite...", a.importAseprite, { enabled: idle }),
+      real("File", "Import PNG...", a.importPng, { enabled: idle }),
+      real("File", "Import Aseprite as new project...", a.importAsepriteAsNewProject, { enabled: idle }),
+      real("File", "Live reload sources...", a.liveReloadSources, {
+        enabled: (c) => (c.view?.sources.length ?? 0) > 0,
+      }),
       "sep",
       real("File", "Quit", a.quit),
     ],
@@ -75,8 +97,11 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       real("View", "Frame All", a.frameAll, { key: "Home" }),
       real("View", "Pixel mode", a.togglePixelMode, { enabled: idle, checked: (c) => !!c.view?.pixelMode }),
       "sep",
+      real("View", "Flip X", () => a.toggleFlip("x"), { checked: (c) => !!c.view?.flip[0], enabled: idle }),
+      real("View", "Flip Y", () => a.toggleFlip("y"), { checked: (c) => !!c.view?.flip[1], enabled: idle }),
+      "sep",
       later("View", "3D view", "P4"),
-      later("View", "Toggle onion skin", "P1"),
+      real("View", "Toggle onion skin", a.toggleOnion, { enabled: animating, checked: (c) => !!c.view?.onion.on }),
     ],
     Select: [
       real("Select", "Select All", a.selectAll, { key: "A", enabled: idle }),
@@ -87,15 +112,19 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
     Rig: [
       later("Rig", "Set parent", "P1", "Ctrl+P"),
       later("Rig", "Clear parent", "P1", "Alt+P"),
-      later("Rig", "Add IK constraint", "P1", "K"),
+      real("Rig", "Add IK constraint", a.addIk, { key: "Shift+I", enabled: idle }),
       later("Rig", "Add physics constraint", "P3"),
       later("Rig", "Auto weights", "P2", "Ctrl+P"),
     ],
     Animate: [
-      later("Animate", "Insert key", "P1", "K"),
-      later("Animate", "New clip", "P1"),
-      later("Animate", "Play / pause", "P1", "Space"),
-      later("Animate", "Toggle auto-key", "P1"),
+      real("Animate", "Insert key", a.insertKey, { key: "I", enabled: animating }),
+      real("Animate", "Delete key", a.deleteKey, { key: "Alt+I", enabled: animating }),
+      "sep",
+      real("Animate", "New clip", a.newClip, { enabled: animating }),
+      real("Animate", "Play / pause", a.togglePlay, { key: "Space", enabled: animating }),
+      real("Animate", "Auto-key", a.toggleAutoKey, { checked: (c) => !!c.view?.animation.autoKey, enabled: animating }),
+      "sep",
+      real("Animate", "Bake IK", a.bakeIk, { enabled: (c) => animating(c) && (c.view?.constraints.length ?? 0) > 0 }),
     ],
     Paint: [
       later("Paint", "New layer", "P2"),
@@ -105,8 +134,9 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       later("Paint", "Fill", "P2", "G"),
     ],
     Export: [
-      later("Export", "Spritesheet and atlas", "P3"),
-      later("Export", "Runtime JSON", "P3"),
+      real("Export", "Sprite sheet (PNG + JSON)...", a.exportSheet, { enabled: idle }),
+      real("Export", "GIF animation...", a.exportGif, { enabled: idle }),
+      real("Export", "Runtime JSON (Godot)...", a.exportRuntime, { enabled: idle }),
       later("Export", "PNG sequence", "P3"),
     ],
     Help: [
