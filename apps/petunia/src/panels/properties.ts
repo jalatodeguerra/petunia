@@ -1,24 +1,36 @@
-import { INHERIT_NAMES, type BoneField, type InheritName, type PropertiesView, type ViewModel } from "../api";
-import { el, section } from "../dom";
+import { INHERIT_NAMES, type BoneField, type InheritName, type ProjectKind, type PropertiesView, type ViewModel } from "../api";
+import { button, el } from "../dom";
+import { icon, type IconName } from "../icons";
+import { PROJECT_LABEL, formatField, formatNumber, type FieldKind } from "../logic";
 
 export interface PropertiesActions {
   editBegin(field: string): void;
   editEnd(field: string): void;
   set(bone: string, field: BoneField, value: number | string): void;
+  setProjectName(name: string): void;
+  setProjectType(kind: ProjectKind): void;
+  setPixelMode(on: boolean): void;
 }
 
 const DRAG_THRESHOLD = 3;
 
-export function formatNumber(v: number): string {
-  if (!Number.isFinite(v)) return "0";
-  const s = v.toFixed(3);
-  return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
-}
+export type TabId = "tool" | "project" | "skeleton" | "bone" | "constraint" | "image" | "physics" | "paint";
+const TABS: Array<{ id: TabId; icon: IconName; title: string; phase?: string } | "gap"> = [
+  { id: "tool", icon: "tool", title: "Active tool", phase: "P1" },
+  { id: "project", icon: "project", title: "Project" },
+  "gap",
+  { id: "skeleton", icon: "skeleton", title: "Skeleton", phase: "P1" },
+  { id: "bone", icon: "bone", title: "Bone" },
+  { id: "constraint", icon: "constraint", title: "Bone constraints", phase: "P1" },
+  { id: "image", icon: "image", title: "Slot and attachment", phase: "P2" },
+  "gap",
+  { id: "physics", icon: "physics", title: "Physics", phase: "P3" },
+  { id: "paint", icon: "paint", title: "Paint", phase: "P2" },
+];
 
-/** Blender-style number field: drag to scrub, click to type. */
+/** Blender-style number field: drag to scrub, click to type. One undo step per drag (edit_begin / edit_end). */
 class NumberField {
-  readonly root = el("div", "field");
-  private readonly label = el("span", "flabel");
+  readonly root = el("div", "frow");
   private readonly display = el("div", "fvalue");
   private readonly input = el("input", "finput");
   private value = 0;
@@ -29,14 +41,22 @@ class NumberField {
     label: string,
     private readonly field: BoneField,
     private readonly speed: number,
+    private readonly kind: FieldKind,
     private readonly bone: () => string | null,
     private readonly a: PropertiesActions,
+    opts: { lock: boolean; gap?: boolean } = { lock: true },
   ) {
-    this.label.textContent = label;
+    if (opts.gap) this.root.classList.add("gap");
     this.input.type = "text";
     this.input.hidden = true;
     this.input.spellcheck = false;
-    this.root.append(this.label, this.display, this.input);
+    const lock = button("lock", "", { disabled: true, title: "Channel locks arrive in P1" });
+    lock.append(icon("lock", 13));
+    const key = el("span", "keydot");
+    key.title = "Keyframes arrive in P1";
+    this.root.append(el("span", "flabel", label), this.display, this.input);
+    if (opts.lock) this.root.append(lock, key);
+    else this.root.append(el("span"), el("span"));
     this.display.addEventListener("pointerdown", (e) => this.down(e));
     this.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") this.input.blur();
@@ -58,7 +78,7 @@ class NumberField {
     this.root.classList.toggle("disabled", !enabled);
     if (this.busy) return;
     this.value = v;
-    this.display.textContent = formatNumber(v);
+    this.display.textContent = formatField(this.kind, v);
   }
 
   private down(e: PointerEvent): void {
@@ -81,7 +101,7 @@ class NumberField {
       }
       const prec = m.shiftKey ? 0.1 : 1;
       this.value = v0 + dx * this.speed * prec;
-      this.display.textContent = formatNumber(this.value);
+      this.display.textContent = formatField(this.kind, this.value);
       this.a.set(id, this.field, this.value);
     };
     const up = () => {
@@ -122,41 +142,147 @@ class NumberField {
     this.input.hidden = true;
     this.display.hidden = false;
     this.busy = false;
-    this.display.textContent = formatNumber(this.value);
+    this.display.textContent = formatField(this.kind, this.value);
     this.a.editEnd(this.field);
   }
 }
 
+/** Collapsible card like the mockup's "Transform" panel. */
+function card(title: string, open = true): { root: HTMLElement; body: HTMLElement } {
+  const root = el("div", "card");
+  const head = button("card-head", "");
+  const arrow = el("span", `arrow${open ? " open" : ""}`);
+  arrow.append(icon("chevronRight", 12));
+  const grip = el("span", "grip");
+  grip.append(icon("grip", 14));
+  head.append(arrow, el("span", "grow lbl", title), grip);
+  const body = el("div", "card-body");
+  body.hidden = !open;
+  head.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+    arrow.classList.toggle("open", !body.hidden);
+  });
+  root.append(head, body);
+  return { root, body };
+}
+
+function titleRow(ic: IconName, text: string, pin = false): { root: HTMLElement; text: HTMLElement } {
+  const r = el("div", "ptitle");
+  const t = el("span", "grow", text);
+  r.append(icon(ic, 15), t);
+  if (pin) {
+    const p = el("span", "pin");
+    p.title = "Pinning arrives in P1";
+    p.append(icon("pin", 14));
+    r.append(p);
+  }
+  return { root: r, text: t };
+}
+
 export class Properties {
-  private readonly empty = el("div", "empty pad", "No bone selected");
-  private readonly content = el("div", "");
+  private readonly strip = el("div", "ptabs");
+  private readonly tabBtns = new Map<TabId, HTMLButtonElement>();
+  private readonly typeChip = el("span", "chip");
+  private readonly content = el("div", "pcontent scroll");
+  private tab: TabId = "bone";
+  private view: ViewModel | null = null;
+
+  // bone tab
+  private readonly boneRoot = el("div");
+  private readonly boneEmpty = el("div", "empty pad", "No bone selected");
+  private readonly boneBody = el("div");
+  private readonly boneTitle: { root: HTMLElement; text: HTMLElement };
   private readonly note = el("div", "note");
-  private readonly name = el("input", "text-input");
+  private readonly name = el("input", "pname-in");
   private readonly inherit = el("select", "select-input");
   private readonly nums = new Map<BoneField, NumberField>();
   private boneId: string | null = null;
   private nameBusy = false;
 
-  constructor(root: HTMLElement, a: PropertiesActions) {
-    const bone = section("Bone");
-    const xf = section("Transform");
-    const row = (label: string, w: HTMLElement) => {
-      const r = el("div", "prop-row");
-      r.append(el("span", "plabel", label), w);
-      return r;
-    };
+  // project tab
+  private readonly projectRoot = el("div");
+  private readonly projectTitle: { root: HTMLElement; text: HTMLElement };
+  private readonly projName = el("input", "pname-in");
+  private readonly pixel = el("input");
+  private readonly typeSeg = el("div", "seg seg-sm");
+  private readonly typeBtns = new Map<ProjectKind, HTMLButtonElement>();
+  private readonly fps = el("div", "fvalue ro");
+  private projBusy = false;
+
+  constructor(root: HTMLElement, private readonly a: PropertiesActions) {
+    const head = el("div", "pane-head");
+    this.typeChip.append(icon("bone", 14), icon("chevronDown", 10));
+    this.typeChip.title = "Properties editor";
+    const search = el("div", "searchbox center off");
+    search.title = "Property search arrives in P1";
+    search.append(icon("search", 12), el("span", "", "Search"));
+    head.append(this.typeChip, search);
+
+    const body = el("div", "pbody");
+    for (const t of TABS) {
+      if (t === "gap") {
+        this.strip.append(el("span", "pgap"));
+        continue;
+      }
+      const b = button("ptab", "", { title: t.phase ? `${t.title} (${t.phase})` : t.title });
+      b.setAttribute("aria-label", t.title);
+      b.append(icon(t.icon, 15));
+      b.addEventListener("click", () => this.setTab(t.id));
+      this.tabBtns.set(t.id, b);
+      this.strip.append(b);
+    }
+    body.append(this.strip, this.content);
+    root.append(head, body);
+
+    this.boneTitle = titleRow("bone", "", true);
+    this.projectTitle = titleRow("project", "");
+    this.buildBone();
+    this.buildProject();
+    this.setTab("bone");
+  }
+
+  /** Paint mode jumps to the Paint tab (like the mockup); leaving it returns to Bone. */
+  setMode(mode: string): void {
+    if (mode === "paint") this.setTab("paint");
+    else if (this.tab === "paint") this.setTab("bone");
+  }
+
+  private setTab(t: TabId): void {
+    this.tab = t;
+    for (const [id, b] of this.tabBtns) b.classList.toggle("on", id === t);
+    const def = TABS.find((x) => x !== "gap" && x.id === t);
+    if (def && def !== "gap") {
+      const ic = this.typeChip.firstElementChild;
+      if (ic) ic.replaceWith(icon(def.icon, 14));
+    }
+    this.content.replaceChildren();
+    if (t === "bone") this.content.append(this.boneRoot);
+    else if (t === "project") this.content.append(this.projectRoot);
+    else {
+      const d = def && def !== "gap" ? def : undefined;
+      const box = el("div", "tab-empty");
+      box.append(icon(d?.icon ?? "tool", 22));
+      box.append(el("div", "t", d?.title ?? ""), el("div", "dim", `${d?.title ?? "This tab"} arrives in ${d?.phase ?? "a later phase"}.`));
+      this.content.append(box);
+    }
+    if (this.view) this.update(this.view);
+  }
+
+  private buildBone(): void {
+    const nameBox = el("div", "namebox");
+    nameBox.append(icon("bone", 13), this.name);
     this.name.type = "text";
     this.name.spellcheck = false;
     this.name.addEventListener("focus", () => {
       this.nameBusy = true;
-      a.editBegin("name");
+      this.a.editBegin("name");
     });
     this.name.addEventListener("input", () => {
-      if (this.boneId) a.set(this.boneId, "name", this.name.value);
+      if (this.boneId) this.a.set(this.boneId, "name", this.name.value);
     });
     this.name.addEventListener("blur", () => {
       this.nameBusy = false;
-      a.editEnd("name");
+      this.a.editEnd("name");
     });
     this.name.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === "Escape") this.name.blur();
@@ -168,38 +294,94 @@ export class Properties {
     }
     this.inherit.addEventListener("change", () => {
       if (!this.boneId) return;
-      a.editBegin("inherit");
-      a.set(this.boneId, "inherit", this.inherit.value as InheritName);
-      a.editEnd("inherit");
+      this.a.editBegin("inherit");
+      this.a.set(this.boneId, "inherit", this.inherit.value as InheritName);
+      this.a.editEnd("inherit");
     });
-    const num = (label: string, f: BoneField, speed: number) => {
-      const nf = new NumberField(label, f, speed, () => this.boneId, a);
+    const num = (label: string, f: BoneField, speed: number, kind: FieldKind, gap = false, lock = true) => {
+      const nf = new NumberField(label, f, speed, kind, () => this.boneId, this.a, { lock, gap });
       this.nums.set(f, nf);
       return nf.root;
     };
-    bone.body.append(row("Name", this.name), num("Length", "length", 0.5), row("Inherit", this.inherit));
+    const xf = card("Transform");
     xf.body.append(
-      num("X", "x", 0.5),
-      num("Y", "y", 0.5),
-      num("Rotation °", "rotation", 0.5),
-      num("Scale X", "scale_x", 0.01),
-      num("Scale Y", "scale_y", 0.01),
-      num("Shear X °", "shear_x", 0.5),
-      num("Shear Y °", "shear_y", 0.5),
+      num("Location X", "x", 0.5, "px"),
+      num("Y", "y", 0.5, "px"),
+      num("Rotation", "rotation", 0.5, "deg", true),
+      num("Scale X", "scale_x", 0.01, "scale", true),
+      num("Y", "scale_y", 0.01, "scale"),
+      num("Shear X", "shear_x", 0.5, "deg", true),
+      num("Y", "shear_y", 0.5, "deg"),
     );
-    this.content.append(this.note, bone.root, xf.root);
-    root.append(this.empty, this.content);
+    const bone = card("Bone");
+    const inh = el("div", "frow");
+    inh.append(el("span", "flabel", "Inherit"), this.inherit, el("span"), el("span"));
+    bone.body.append(num("Length", "length", 0.5, "px", false, false), inh);
+    this.boneBody.append(this.boneTitle.root, nameBox, this.note, xf.root, bone.root);
+    this.boneRoot.append(this.boneEmpty, this.boneBody);
+  }
+
+  private buildProject(): void {
+    const nameBox = el("div", "namebox");
+    nameBox.append(icon("project", 13), this.projName);
+    this.projName.type = "text";
+    this.projName.spellcheck = false;
+    this.projName.addEventListener("focus", () => {
+      this.projBusy = true;
+      this.a.editBegin("project_name");
+    });
+    this.projName.addEventListener("input", () => this.a.setProjectName(this.projName.value));
+    this.projName.addEventListener("blur", () => {
+      this.projBusy = false;
+      this.a.editEnd("project_name");
+      if (this.view) this.projName.value = this.view.projectName;
+    });
+    this.projName.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === "Escape") this.projName.blur();
+    });
+    const set = card("Project");
+    this.pixel.type = "checkbox";
+    this.pixel.addEventListener("change", () => this.a.setPixelMode(this.pixel.checked));
+    const pixelRow = el("div", "frow");
+    const lab = el("label", "check-row");
+    lab.append(this.pixel, el("span", "", "Pixel mode"));
+    pixelRow.append(el("span", "flabel", ""), lab, el("span"), el("span"));
+    const typeRow = el("div", "frow");
+    for (const k of ["2d", "3d", "mixed"] as const) {
+      const b = button("seg-btn", PROJECT_LABEL[k]);
+      b.addEventListener("click", () => this.a.setProjectType(k));
+      this.typeBtns.set(k, b);
+      this.typeSeg.append(b);
+    }
+    typeRow.append(el("span", "flabel", "Type"), this.typeSeg, el("span"), el("span"));
+    const fpsRow = el("div", "frow");
+    this.fps.title = "Frame rate is read-only for now";
+    fpsRow.append(el("span", "flabel", "FPS"), this.fps, el("span"), el("span"));
+    set.body.append(pixelRow, typeRow, fpsRow);
+    this.projectRoot.append(this.projectTitle.root, nameBox, set.root);
   }
 
   update(v: ViewModel): void {
+    this.view = v;
+    this.projectTitle.text.textContent = v.projectName;
+    if (!this.projBusy) this.projName.value = v.projectName;
+    this.pixel.checked = v.pixelMode;
+    this.pixel.disabled = v.modal !== null;
+    for (const [k, b] of this.typeBtns) {
+      b.classList.toggle("on", v.projectType === k);
+      b.disabled = v.modal !== null;
+    }
+    this.fps.textContent = `${Number(v.fps.toFixed(2))} fps`;
+
     const p: PropertiesView | null = v.properties;
-    this.empty.hidden = p !== null;
-    this.content.hidden = p === null;
+    this.boneEmpty.hidden = p !== null;
+    this.boneBody.hidden = p === null;
     if (!p) {
       this.boneId = null;
       return;
     }
     this.boneId = p.boneId;
+    this.boneTitle.text.textContent = p.name;
     this.note.hidden = p.selectedCount <= 1;
     this.note.textContent = `${p.selectedCount} bones selected (showing the active one)`;
     const en = p.editable;

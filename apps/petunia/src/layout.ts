@@ -1,24 +1,23 @@
 import { el } from "./dom";
 
 export interface Areas {
+  root: HTMLElement;
   menubar: HTMLElement;
-  outliner: HTMLElement;
+  modebar: HTMLElement;
+  vpHeader: HTMLElement;
+  /** Position:relative frame; overlays (tool shelf, placeholders) are siblings of `viewport`. */
+  vpFrame: HTMLElement;
+  /** The three.js host and the coordinate origin for input. */
   viewport: HTMLElement;
+  outliner: HTMLElement;
   properties: HTMLElement;
-  timeline: HTMLElement;
+  bottomHead: HTMLElement;
+  bottomBody: HTMLElement;
   statusbar: HTMLElement;
 }
 
-function areaWithHeader(cls: string, title: string): { area: HTMLElement; body: HTMLElement } {
-  const area = el("div", `area ${cls}`);
-  const head = el("div", "area-head", title);
-  const body = el("div", "area-body");
-  area.append(head, body);
-  return { area, body };
-}
-
 /** Make `handle` resize `target` along an axis. `sign` flips drag direction. */
-function splitter(
+export function splitter(
   handle: HTMLElement,
   target: HTMLElement,
   axis: "x" | "y",
@@ -53,39 +52,46 @@ function splitter(
 export function buildLayout(root: HTMLElement): Areas {
   root.replaceChildren();
   const menubar = el("div", "menubar");
+  const modebar = el("div", "modebar");
   const main = el("div", "main");
   const statusbar = el("div", "statusbar");
 
-  const outliner = areaWithHeader("outliner-area", "Outliner");
-  outliner.area.style.width = "230px";
-  const properties = areaWithHeader("properties-area", "Properties");
-  properties.area.style.width = "270px";
-  const timeline = areaWithHeader("timeline-area", "Timeline");
-  timeline.area.style.height = "130px";
-
-  const viewportArea = el("div", "area viewport-area");
+  // viewport column
+  const vcol = el("div", "vcol");
+  const vpHeader = el("div", "vp-head");
+  const vpFrame = el("div", "vp-frame");
   const viewport = el("div", "viewport");
-  viewportArea.append(viewport);
+  vpFrame.append(viewport, el("div", "vp-ring"));
+  vcol.append(vpHeader, vpFrame);
 
-  const center = el("div", "center");
-  const hsplit = el("div", "splitter h");
-  center.append(viewportArea, hsplit, timeline.area);
+  // right column: outliner over properties
+  const rcol = el("div", "rcol");
+  const outlinerPane = el("div", "pane outliner-pane");
+  const outliner = el("div", "pane-fill");
+  outlinerPane.append(outliner);
+  outlinerPane.style.height = "250px";
+  const propsPane = el("div", "pane props-pane");
+  const properties = el("div", "pane-fill");
+  propsPane.append(properties);
+  const splitOP = el("div", "splitter h");
+  rcol.append(outlinerPane, splitOP, propsPane);
+  rcol.style.width = "330px";
 
-  const vsplitL = el("div", "splitter v");
-  const vsplitR = el("div", "splitter v");
-  main.append(outliner.area, vsplitL, center, vsplitR, properties.area);
+  const splitV = el("div", "splitter v");
+  main.append(vcol, splitV, rcol);
 
-  splitter(vsplitL, outliner.area, "x", 1, 120, () => main.clientWidth - 500);
-  splitter(vsplitR, properties.area, "x", -1, 180, () => main.clientWidth - 400);
-  splitter(hsplit, timeline.area, "y", -1, 60, () => center.clientHeight - 120);
+  // bottom panel
+  const bottom = el("div", "bottom");
+  const bottomHead = el("div", "bottom-head");
+  const bottomBody = el("div", "bottom-body");
+  bottom.append(bottomHead, bottomBody);
+  bottom.style.height = "236px";
+  const splitH = el("div", "splitter h");
 
-  root.append(menubar, main, statusbar);
-  return {
-    menubar,
-    outliner: outliner.body,
-    viewport,
-    properties: properties.body,
-    timeline: timeline.body,
-    statusbar,
-  };
+  splitter(splitV, rcol, "x", -1, 220, () => main.clientWidth - 360);
+  splitter(splitOP, outlinerPane, "y", 1, 90, () => rcol.clientHeight - 140);
+  splitter(splitH, bottom, "y", -1, 70, () => root.clientHeight - 30 - 40 - 24 - 140);
+
+  root.append(menubar, modebar, main, splitH, bottom, statusbar);
+  return { root, menubar, modebar, vpHeader, vpFrame, viewport, outliner, properties, bottomHead, bottomBody, statusbar };
 }

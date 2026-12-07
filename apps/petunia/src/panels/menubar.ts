@@ -1,58 +1,26 @@
-import type { ViewModel } from "../api";
+import type { ProjectKind, ViewModel } from "../api";
+import { MENU_NAMES, buildMenus, isEnabled, type Actions, type Entry, type MenuItem } from "../commands";
 import { el } from "../dom";
-
-export interface MenuActions {
-  newProject(): void;
-  open(): void;
-  save(): void;
-  saveAs(): void;
-  quit(): void;
-  undo(): void;
-  redo(): void;
-  addBone(): void;
-  frameAll(): void;
-  togglePixelMode(): void;
-}
-
-interface Item {
-  label: string;
-  shortcut?: string;
-  run: () => void;
-  enabled?: (v: ViewModel) => boolean;
-  checked?: (v: ViewModel) => boolean;
-  sep?: boolean;
-}
+import { LOGO_SVG } from "../icons";
+import { PROJECT_LABEL, documentTitle, type Mode } from "../logic";
 
 export class MenuBar {
   private view: ViewModel | null = null;
+  private mode: Mode = "setup";
   private openMenu: string | null = null;
   private readonly title = el("div", "menu-title");
-  private readonly menus: Array<{ name: string; items: Item[]; btn: HTMLElement; pop: HTMLElement }> = [];
+  private readonly seg = el("div", "seg seg-sm");
+  private readonly segBtns = new Map<ProjectKind, HTMLButtonElement>();
+  private readonly menus: Array<{ name: string; items: MenuItem[]; btn: HTMLElement; pop: HTMLElement }> = [];
 
-  constructor(root: HTMLElement, a: MenuActions) {
-    const defs: Record<string, Item[]> = {
-      File: [
-        { label: "New", run: a.newProject },
-        { label: "Open...", run: a.open },
-        { label: "Save", shortcut: "Ctrl+S", run: a.save },
-        { label: "Save As...", shortcut: "Ctrl+Shift+S", run: a.saveAs },
-        { label: "", run: () => {}, sep: true },
-        { label: "Quit", run: a.quit },
-      ],
-      Edit: [
-        { label: "Undo", shortcut: "Ctrl+Z", run: a.undo, enabled: (v) => v.canUndo },
-        { label: "Redo", shortcut: "Ctrl+Shift+Z", run: a.redo, enabled: (v) => v.canRedo },
-        { label: "", run: () => {}, sep: true },
-        { label: "Add Bone", run: a.addBone, enabled: (v) => v.modal === null },
-      ],
-      View: [
-        { label: "Frame All", shortcut: "Home", run: a.frameAll },
-        { label: "Pixel mode", run: a.togglePixelMode, checked: (v) => v.pixelMode },
-      ],
-    };
-    root.append(el("span", "logo", "❀"));
-    for (const [name, items] of Object.entries(defs)) {
+  constructor(root: HTMLElement, actions: Actions) {
+    const defs = buildMenus(actions);
+    const logo = el("div", "logo");
+    logo.innerHTML = LOGO_SVG;
+    root.append(logo);
+    for (const name of MENU_NAMES) {
       const btn = el("button", "menu-btn", name);
+      btn.type = "button";
       const pop = el("div", "menu-pop");
       pop.hidden = true;
       const wrap = el("div", "menu-wrap");
@@ -65,9 +33,20 @@ export class MenuBar {
       btn.addEventListener("pointerenter", () => {
         if (this.openMenu && this.openMenu !== name) this.toggle(name);
       });
-      this.menus.push({ name, items, btn, pop });
+      this.menus.push({ name, items: defs[name], btn, pop });
     }
-    root.append(this.title);
+    root.append(this.title, el("span", "menu-dim", "Project"));
+    this.seg.setAttribute("role", "group");
+    this.seg.setAttribute("aria-label", "Project type");
+    for (const k of ["2d", "3d", "mixed"] as const) {
+      const b = el("button", "seg-btn", PROJECT_LABEL[k]);
+      b.type = "button";
+      b.title = `Project type: ${PROJECT_LABEL[k]} (undoable)`;
+      b.addEventListener("click", () => actions.setProjectType(k));
+      this.segBtns.set(k, b);
+      this.seg.append(b);
+    }
+    root.append(this.seg);
     window.addEventListener("pointerdown", () => this.close());
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") this.close();
@@ -95,31 +74,39 @@ export class MenuBar {
     }
   }
 
-  private fill(m: { items: Item[]; pop: HTMLElement }): void {
+  private fill(m: { items: MenuItem[]; pop: HTMLElement }): void {
     m.pop.replaceChildren();
+    const ctx = { view: this.view, mode: this.mode };
     for (const it of m.items) {
-      if (it.sep) {
+      if (it === "sep") {
         m.pop.append(el("div", "menu-sep"));
         continue;
       }
-      const enabled = !this.view || !it.enabled || it.enabled(this.view);
+      const e: Entry = it;
       const row = el("button", "menu-item");
-      row.disabled = !enabled;
-      const check = el("span", "check", this.view && it.checked?.(this.view) ? "✓" : "");
-      row.append(check, el("span", "lbl", it.label), el("span", "key", it.shortcut ?? ""));
-      row.addEventListener("pointerdown", (e) => e.stopPropagation());
+      row.type = "button";
+      row.disabled = !isEnabled(e, ctx);
+      const check = el("span", "check");
+      if (e.checked?.(ctx)) check.textContent = "\u2713";
+      row.append(check, el("span", "lbl", e.label), el("span", "key", e.key ?? ""));
+      row.addEventListener("pointerdown", (ev) => ev.stopPropagation());
       row.addEventListener("click", () => {
         this.openMenu = null;
         this.sync();
-        it.run();
+        e.run?.();
       });
       m.pop.append(row);
     }
   }
 
-  update(v: ViewModel): void {
+  update(v: ViewModel, mode: Mode): void {
     this.view = v;
-    this.title.textContent = v.title;
+    this.mode = mode;
+    this.title.textContent = documentTitle(v);
+    for (const [k, b] of this.segBtns) {
+      b.classList.toggle("on", v.projectType === k);
+      b.disabled = v.modal !== null;
+    }
     if (this.openMenu) this.sync();
   }
 }

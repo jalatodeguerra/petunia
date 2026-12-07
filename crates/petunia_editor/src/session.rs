@@ -12,7 +12,8 @@ use serde::Deserialize;
 use crate::editor::{Editor, Request, ViewRect};
 use crate::gesture::{Gesture, Step};
 use crate::input::{Button, InputEvent, InputRouter, Key, Mods, RouterCtx};
-use crate::view::{InheritName, ViewModel, build_view};
+use crate::modal::Op;
+use crate::view::{InheritName, ProjectKind, ViewModel, build_view};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct WireMods {
@@ -283,6 +284,13 @@ impl EditorSession {
         self.editor.select_all();
     }
 
+    pub fn deselect_all(&mut self) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.selection.clear();
+        }
+    }
+
     pub fn frame_all(&mut self) {
         self.end_gesture();
         self.editor.frame_all();
@@ -306,6 +314,26 @@ impl EditorSession {
         self.end_gesture();
         if self.editor.modal.is_none() && self.editor.doc.settings.pixel_mode != on {
             self.editor.set_pixel_mode(on);
+        }
+    }
+
+    /// Start G / R / S from a shell button, at the last known pointer position.
+    pub fn start_modal(&mut self, op: Op) {
+        self.end_gesture();
+        self.editor.start_modal(op, self.last_cursor);
+    }
+
+    pub fn set_project_type(&mut self, kind: ProjectKind) {
+        self.end_gesture();
+        if self.editor.modal.is_none() {
+            self.editor.set_project_type(kind.into());
+        }
+    }
+
+    /// Rename the project. Call between `edit_begin("project_name")` / `edit_end` while typing.
+    pub fn set_project_name(&mut self, name: &str) {
+        if self.editor.modal.is_none() {
+            self.editor.set_project_name(name);
         }
     }
 
@@ -828,5 +856,62 @@ mod tests {
         assert!(parse_bone_id("zz").is_err());
         let id = s.editor.skeleton().unwrap().root_bone;
         assert_eq!(parse_bone_id(&id.to_string()), Ok(id));
+    }
+
+    #[test]
+    fn deselect_all_clears_selection_but_not_during_modal() {
+        let mut s = session();
+        assert!(!s.editor.selection.is_empty());
+        s.start_modal(Op::Grab);
+        s.deselect_all();
+        assert!(!s.editor.selection.is_empty());
+        s.editor.cancel_modal();
+        s.deselect_all();
+        assert!(s.editor.selection.is_empty());
+    }
+
+    #[test]
+    fn start_modal_uses_last_cursor_and_needs_a_selection() {
+        let mut s = session();
+        s.input(
+            evs(json!([{"type":"pointer_moved","x":420.0,"y":300.0}])),
+            false,
+            false,
+        );
+        s.start_modal(Op::Grab);
+        let m = s.editor.modal.as_ref().expect("modal started");
+        assert_eq!(m.op, Op::Grab);
+        assert_eq!(m.cursor, s.editor.cursor_world(Vec2::new(420.0, 300.0)));
+        // A second start while running is ignored; Esc cancels cleanly.
+        s.start_modal(Op::Rotate);
+        assert_eq!(s.editor.modal_op(), Some(Op::Grab));
+        s.input(evs(json!([{"type":"key","key":"escape"}])), false, true);
+        assert!(s.editor.modal.is_none());
+        s.editor.selection.clear();
+        s.start_modal(Op::Scale);
+        assert!(s.editor.modal.is_none());
+    }
+
+    #[test]
+    fn project_type_and_name_are_undoable() {
+        let mut s = session();
+        let name0 = s.editor.doc.settings.name.clone();
+        s.set_project_type(ProjectKind::Mixed);
+        assert_eq!(s.view().project_type, ProjectKind::Mixed);
+        assert!(s.editor.is_dirty());
+        s.set_project_type(ProjectKind::ThreeD);
+        s.undo();
+        assert_eq!(s.view().project_type, ProjectKind::Mixed);
+        s.undo();
+        assert_eq!(s.view().project_type, ProjectKind::TwoD);
+        // Typing a name inside one edit gesture is a single undo step.
+        s.edit_begin("project_name");
+        s.set_project_name("k");
+        s.set_project_name("kn");
+        s.set_project_name("   ");
+        s.edit_end("project_name");
+        assert_eq!(s.view().project_name, "kn");
+        s.undo();
+        assert_eq!(s.view().project_name, name0);
     }
 }

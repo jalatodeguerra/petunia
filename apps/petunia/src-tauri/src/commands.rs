@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::MutexGuard;
 
 use petunia_editor::editor::{Editor, Request};
+use petunia_editor::modal::Op;
 use petunia_editor::session::{BoneField, EditorSession, FieldValue, WireEvent, parse_bone_id};
-use petunia_editor::view::ViewModel;
+use petunia_editor::view::{ProjectKind, ViewModel};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -110,12 +111,44 @@ macro_rules! simple {
         }
     )*};
 }
-simple!(add_bone, select_all, frame_all, undo, redo);
+simple!(add_bone, select_all, deselect_all, frame_all, undo, redo);
 
 #[tauri::command]
 pub fn set_pixel_mode(app: AppHandle, state: State<'_, AppState>, on: bool) -> ViewModel {
     let mut s = lock(&state);
     s.set_pixel_mode(on);
+    finish(&app, &s)
+}
+
+/// `kind`: `"2d"`, `"3d"` or `"mixed"`. Undoable.
+#[tauri::command]
+pub fn set_project_type(app: AppHandle, state: State<'_, AppState>, kind: String) -> ViewModel {
+    let mut s = lock(&state);
+    match ProjectKind::parse(&kind) {
+        Some(k) => s.set_project_type(k),
+        None => s.editor.message = format!("Unknown project type {kind:?}"),
+    }
+    finish(&app, &s)
+}
+
+/// Rename the project (wrap in `edit_begin("project_name")` / `edit_end` while typing).
+#[tauri::command]
+pub fn set_project_name(app: AppHandle, state: State<'_, AppState>, name: String) -> ViewModel {
+    let mut s = lock(&state);
+    s.set_project_name(&name);
+    finish(&app, &s)
+}
+
+/// Start a G / R / S operator from a toolbar button. `op`: `"grab"`, `"rotate"` or `"scale"`.
+#[tauri::command]
+pub fn start_modal(app: AppHandle, state: State<'_, AppState>, op: String) -> ViewModel {
+    let mut s = lock(&state);
+    match op.as_str() {
+        "grab" => s.start_modal(Op::Grab),
+        "rotate" => s.start_modal(Op::Rotate),
+        "scale" => s.start_modal(Op::Scale),
+        _ => s.editor.message = format!("Unknown operator {op:?}"),
+    }
     finish(&app, &s)
 }
 

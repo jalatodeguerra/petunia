@@ -1,15 +1,28 @@
 import "./styles.css";
-import { api, inTauri, type ViewModel } from "./api";
+import { api, inTauri, type ProjectKind, type ViewModel } from "./api";
+import { buildCommands, type Actions } from "./commands";
+import { el } from "./dom";
 import { buildLayout } from "./layout";
+import {
+  MODE_ACCENT,
+  formatZoom,
+  nextMode,
+  shouldCycleModeOnTab,
+  shouldPreventTabDefault,
+  viewportLabel,
+  type Mode,
+} from "./logic";
 import { MenuBar } from "./panels/menubar";
+import { Modebar } from "./panels/modebar";
 import { Outliner } from "./panels/outliner";
+import { Palette } from "./panels/palette";
 import { Properties } from "./panels/properties";
 import { StatusBar } from "./panels/statusbar";
-import { mountTimeline } from "./panels/timeline";
+import { BottomPanel } from "./panels/bottom";
+import { ToolShelf } from "./panels/toolshelf";
 import { confirmOverwrite, confirmUnsaved } from "./panels/dialogs";
-import { ViewportRenderer, HINT } from "./viewport/renderer";
-import { attachInput } from "./viewport/input";
-import { el } from "./dom";
+import { ViewportRenderer } from "./viewport/renderer";
+import { attachInput, isTextFocus } from "./viewport/input";
 
 const root = document.getElementById("app")!;
 
@@ -20,19 +33,56 @@ function report(e: unknown): void {
 function start(): void {
   const areas = buildLayout(root);
   let view: ViewModel | null = null;
+  let mode: Mode = "setup";
+  let pointerInViewport = false;
   const renderer = new ViewportRenderer(areas.viewport);
-  const hint = el("div", "vp-hint", HINT);
-  areas.viewport.append(hint);
+
+  // Viewport chrome: header (title, projection label, zoom) and mode placeholders.
+  const vpLabel = el("span", "dim");
+  const zoomValue = el("span", "mono");
+  areas.vpHeader.append(el("span", "strong", "Viewport"), vpLabel, el("div", "grow"), el("span", "dim", "Zoom"), zoomValue);
+  const placeholder = el("div", "vp-placeholder");
+  placeholder.hidden = true;
+  placeholder.append(
+    el("div", "t", "Pixel editor"),
+    el("div", "dim", "Pixel painting, layers and cels arrive in P2. The rig is hidden in Paint mode."),
+  );
+  const banner = el("div", "vp-banner", "Weight painting arrives in P2 · showing the rig");
+  banner.hidden = true;
+  areas.vpFrame.append(placeholder, banner);
 
   const apply = (v: ViewModel) => {
     view = v;
-    menubar.update(v);
+    refresh();
+  };
+  const refresh = () => {
+    const v = view;
+    if (!v) return;
+    menubar.update(v, mode);
+    modebar.update(v, mode);
     outliner.update(v);
     props.update(v);
-    status.update(v);
+    bottom.update(v, mode);
+    status.update(v, mode);
+    shelf.update(v, mode);
+    palette.setContext({ view: v, mode });
+    vpLabel.textContent = viewportLabel(mode, v.pixelMode);
+    zoomValue.textContent = mode === "paint" ? "\u2014" : formatZoom(v.camera.scale);
     renderer.setView(v);
   };
   const run = (p: Promise<ViewModel>) => p.then(apply).catch(report);
+
+  const setMode = (m: Mode) => {
+    if (m === mode) return;
+    mode = m;
+    areas.root.style.setProperty("--mode", MODE_ACCENT[m]);
+    areas.root.dataset.mode = m;
+    placeholder.hidden = m !== "paint";
+    banner.hidden = m !== "weights";
+    renderer.canvas.style.visibility = m === "paint" ? "hidden" : "visible";
+    props.setMode(m);
+    refresh();
+  };
 
   const doSaveAs = async (): Promise<boolean> => {
     const r = await api.saveAs();
@@ -64,7 +114,7 @@ function start(): void {
   };
   const quit = () => guarded("quitting", () => api.quit());
 
-  const menubar = new MenuBar(areas.menubar, {
+  const actions: Actions = {
     newProject: () => void guarded("creating a new project", async () => apply(await api.newProject())),
     open: () => void guarded("opening another project", async () => apply(await api.openProject())),
     save: () => void doSave().catch(report),
@@ -73,20 +123,33 @@ function start(): void {
     undo: () => void run(api.undo()),
     redo: () => void run(api.redo()),
     addBone: () => void run(api.addBone()),
+    selectAll: () => void run(api.selectAll()),
+    deselectAll: () => void run(api.deselectAll()),
     frameAll: () => void run(api.frameAll()),
     togglePixelMode: () => void run(api.setPixelMode(!view?.pixelMode)),
-  });
+    openPalette: () => palette.open(),
+    setMode,
+    setProjectType: (k: ProjectKind) => void run(api.setProjectType(k)),
+  };
+
+  const menubar = new MenuBar(areas.menubar, actions);
+  const modebar = new Modebar(areas.modebar, { setMode, openPalette: () => palette.open() });
   const outliner = new Outliner(areas.outliner, {
     select: (id, shift) => void run(api.selectBone(id, shift)),
-    addBone: () => void run(api.addBone()),
   });
   const props = new Properties(areas.properties, {
     editBegin: (f) => void run(api.editBegin(f)),
     editEnd: (f) => void run(api.editEnd(f)),
     set: (b, f, v) => void run(api.setBoneField(b, f, v)),
+    setProjectName: (n) => void run(api.setProjectName(n)),
+    setProjectType: actions.setProjectType,
+    setPixelMode: (on) => void run(api.setPixelMode(on)),
   });
+  const bottom = new BottomPanel(areas.bottomHead, areas.bottomBody);
   const status = new StatusBar(areas.statusbar);
-  mountTimeline(areas.timeline);
+  const shelf = new ToolShelf(areas.vpFrame, (op) => void run(api.startModal(op)));
+  const palette = new Palette(areas.root);
+  palette.setCommands(buildCommands(actions));
 
   attachInput({
     viewport: areas.viewport,
@@ -96,8 +159,31 @@ function start(): void {
       if (r.request === "save_as") await doSaveAs();
     },
   });
-  areas.viewport.addEventListener("pointerenter", () => hint.classList.add("on"));
-  areas.viewport.addEventListener("pointerleave", () => hint.classList.remove("on"));
+  areas.viewport.addEventListener("pointerenter", () => (pointerInViewport = true));
+  areas.viewport.addEventListener("pointerleave", () => (pointerInViewport = false));
+
+  // UI-only keys: F3 opens the command palette, Tab cycles the mode (never while typing or in a dialog).
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "F3") {
+      e.preventDefault();
+      if (palette.isOpen) palette.close();
+      else palette.open();
+      return;
+    }
+    if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const ctx = {
+      textFocus: isTextFocus(),
+      dialogOpen: palette.isOpen || document.querySelector(".modal-back") !== null,
+      pointerInViewport,
+      nothingFocused: document.activeElement === null || document.activeElement === document.body,
+    };
+    if (!shouldCycleModeOnTab(ctx)) return;
+    if (shouldPreventTabDefault(ctx)) {
+      e.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    }
+    if (!e.repeat) setMode(nextMode(mode, e.shiftKey));
+  });
 
   const ro = new ResizeObserver(() => {
     const r = areas.viewport.getBoundingClientRect();
@@ -107,6 +193,8 @@ function start(): void {
   ro.observe(areas.viewport);
 
   void api.onCloseRequested(() => void quit()).catch(report);
+  areas.root.style.setProperty("--mode", MODE_ACCENT.setup);
+  areas.root.dataset.mode = "setup";
   void run(api.getView());
 }
 
