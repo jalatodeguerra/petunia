@@ -163,6 +163,8 @@ pub enum CompileError {
     RigHasNoIds,
     UnknownTarget(String),
     TrackKindMismatch(String),
+    /// A track's keys are not sorted by time with unique times.
+    UnsortedKeys(String),
 }
 
 impl core::fmt::Display for CompileError {
@@ -641,9 +643,27 @@ fn map_keys<T, U>(keys: &[Keyframe<T>], f: impl Fn(&T) -> U) -> Vec<Keyframe<U>>
         .collect()
 }
 
+/// Keys sorted by strictly increasing time (what the runtime loader requires).
+fn keys_sorted<T>(keys: &[Keyframe<T>]) -> bool {
+    keys.windows(2).all(|w| w[0].time < w[1].time)
+}
+
+fn keys_finite<T>(keys: &[Keyframe<T>], value: impl Fn(&T) -> bool) -> bool {
+    keys.iter().all(|k| {
+        value(&k.value)
+            && k.in_handle.dt.is_finite()
+            && k.in_handle.dv.is_finite()
+            && k.out_handle.dt.is_finite()
+            && k.out_handle.dv.is_finite()
+    })
+}
+
 /// Lower an authoring clip onto a compiled rig. Keys stay relative to rest.
 /// Tracks that name bones/slots/constraints the rig does not have are an error;
-/// a cel key whose cel is missing from its layer compiles to `-1` (empty).
+/// a cel key whose cel is missing from its layer compiles to `-1` (empty), and a cel
+/// track whose attachment is not in the default skin is skipped. Keys must be sorted
+/// by strictly increasing time and finite on every track kind, the same checks the
+/// runtime loader applies, so the output always round-trips through the runtime file.
 pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledClip, CompileError> {
     let ids = rig.ids.as_ref().ok_or(CompileError::RigHasNoIds)?;
     let bone = |id: &BoneId| {
@@ -678,12 +698,29 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
         if target.value_kind() != track.value_kind() {
             return Err(mismatch());
         }
-        let finite_keys = |k: &[Keyframe<f32>]| k.iter().all(|k| k.value.is_finite());
+        let ok = match track {
+            Track::Scalar(k) => keys_sorted(k) && keys_finite(k, |v| v.is_finite()),
+            Track::Color(k) => {
+                keys_sorted(k) && keys_finite(k, |v| v.iter().all(|c| c.is_finite()))
+            }
+            Track::Attachment(k) => keys_sorted(k),
+            Track::Cel(k) => keys_sorted(k),
+            Track::Flags(k) => keys_sorted(k),
+            Track::DrawOrder(k) => keys_sorted(k),
+            // Events are sorted by time at compile; equal times are fine.
+            Track::Events(_) => true,
+        };
+        if !ok {
+            return Err(match track {
+                Track::Scalar(k) if keys_sorted(k) => {
+                    CompileError::NonFinite(format!("{target:?}"))
+                }
+                Track::Color(k) if keys_sorted(k) => CompileError::NonFinite(format!("{target:?}")),
+                _ => CompileError::UnsortedKeys(format!("{target:?}")),
+            });
+        }
         match (target, track) {
             (_, Track::Scalar(keys)) if target.bone().is_some() => {
-                if !finite_keys(keys) {
-                    return Err(CompileError::NonFinite(format!("{target:?}")));
-                }
                 let channel = match target {
                     TrackTarget::BoneX(_) => BoneChannel::X,
                     TrackTarget::BoneY(_) => BoneChannel::Y,
@@ -736,11 +773,15 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             }
             (TrackTarget::Cel(s, a), Track::Cel(keys)) => {
                 let si = slot(s)?;
-                let ai = ids
+                // The attachment may live only in a non-default skin, which the rig does
+                // not carry: there is nothing to drive, so skip the track.
+                let Some(ai) = ids
                     .attachments
                     .iter()
                     .position(|(sl, at)| sl == s && at == a)
-                    .ok_or_else(|| CompileError::UnknownTarget(format!("{target:?}")))?;
+                else {
+                    continue;
+                };
                 let cels = &ids.cels[ai];
                 let keys = map_keys(keys, |v| {
                     v.and_then(|c| cels.iter().position(|x| *x == c))

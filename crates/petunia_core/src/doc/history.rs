@@ -251,19 +251,26 @@ impl CommandHistory {
     }
 
     /// Revert the open transaction's ops without touching the undo history.
-    pub fn cancel_transaction(&mut self, doc: &mut Document) -> DirtySet {
+    ///
+    /// Inverses are raw restores, so this cannot fail on a state produced by the
+    /// transaction's own ops. If one does fail anyway, reverting stops and
+    /// `RollbackFailed` is returned (the document may be partly reverted).
+    /// The `Undo` journal event of an op is emitted only after its revert succeeded.
+    pub fn cancel_transaction(&mut self, doc: &mut Document) -> Result<DirtySet, CommandError> {
         let mut dirty = DirtySet::default();
         let Some(tx) = self.tx.take() else {
-            return dirty;
+            return Ok(dirty);
         };
         for op in tx.ops.into_iter().rev() {
-            self.emit(|| HistoryEvent::Undo(op.inverse.clone()));
-            match doc.apply(op.inverse) {
-                Ok(a) => dirty.merge(a.dirty),
-                Err(e) => debug_assert!(false, "cancel failed: {e}"),
+            match doc.apply(op.inverse.clone()) {
+                Ok(a) => {
+                    self.emit(|| HistoryEvent::Undo(op.inverse.clone()));
+                    dirty.merge(a.dirty);
+                }
+                Err(e) => return Err(CommandError::RollbackFailed(format!("cancel: {e}"))),
             }
         }
-        dirty
+        Ok(dirty)
     }
 
     /// Undo the last step. `None` if there is nothing to undo or a transaction is open.

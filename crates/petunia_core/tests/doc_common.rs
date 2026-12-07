@@ -1,4 +1,5 @@
 //! Shared fixture for the doc tests (included with `mod doc_common;`).
+#![cfg(feature = "authoring")]
 #![allow(dead_code)]
 
 use glam::Vec2;

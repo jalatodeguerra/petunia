@@ -1,3 +1,4 @@
+#![cfg(feature = "authoring")]
 mod doc_common;
 use doc_common::*;
 use petunia_core::clip::*;

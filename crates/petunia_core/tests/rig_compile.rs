@@ -395,3 +395,114 @@ fn cel_tracks_compile_to_stepped_index_tracks() {
             .all(|k| k.interp == Interp::Stepped)
     );
 }
+
+fn arm_rig() -> (Builder, BoneId, CompiledRig) {
+    let mut b = Builder::new();
+    let arm = b.bone("arm", b.root, t(3.0, 4.0), 5.0);
+    let rig = compile_rig(&b.sk).unwrap();
+    (b, arm, rig)
+}
+
+#[test]
+fn compile_clip_rejects_unsorted_duplicate_and_non_finite_keys() {
+    let (mut b, arm, _) = arm_rig();
+    let (slot, att) = b.sprite_slot("hand", arm);
+    let rig = compile_rig(&b.sk).unwrap();
+    let sk: SkeletonId = b.ids.mint();
+    let clip_with = |target: TrackTarget, track: Track| {
+        let mut c = AnimationClip::new("c", sk, Ticks(600), 60.0);
+        c.tracks.insert(target, track);
+        c
+    };
+    let k = |t: i64| Keyframe::linear(Ticks(t), 1.0f32);
+    let unsorted = [
+        clip_with(TrackTarget::BoneX(arm), Track::Scalar(vec![k(10), k(0)])),
+        clip_with(TrackTarget::BoneX(arm), Track::Scalar(vec![k(10), k(10)])),
+        clip_with(
+            TrackTarget::SlotColor(slot),
+            Track::Color(vec![
+                Keyframe::linear(Ticks(5), [1.0; 4]),
+                Keyframe::linear(Ticks(5), [1.0; 4]),
+            ]),
+        ),
+        clip_with(
+            TrackTarget::SlotAttachment(slot),
+            Track::Attachment(vec![
+                Keyframe::stepped(Ticks(9), Some(att)),
+                Keyframe::stepped(Ticks(3), None),
+            ]),
+        ),
+        clip_with(
+            TrackTarget::DrawOrder,
+            Track::DrawOrder(vec![
+                Keyframe::stepped(Ticks(1), vec![]),
+                Keyframe::stepped(Ticks(1), vec![]),
+            ]),
+        ),
+    ];
+    for c in &unsorted {
+        assert!(
+            matches!(compile_clip(&rig, c), Err(CompileError::UnsortedKeys(_))),
+            "{c:?}"
+        );
+    }
+    let nan = [
+        clip_with(
+            TrackTarget::BoneX(arm),
+            Track::Scalar(vec![Keyframe::linear(Ticks(0), f32::NAN)]),
+        ),
+        clip_with(
+            TrackTarget::SlotColor(slot),
+            Track::Color(vec![Keyframe::linear(Ticks(0), [f32::INFINITY; 4])]),
+        ),
+    ];
+    for c in &nan {
+        assert!(
+            matches!(compile_clip(&rig, c), Err(CompileError::NonFinite(_))),
+            "{c:?}"
+        );
+    }
+}
+
+#[test]
+fn cel_track_of_non_default_skin_attachment_is_skipped() {
+    let (mut b, arm, _) = arm_rig();
+    let (slot, _att) = b.sprite_slot("hand", arm);
+    let other_att: AttachmentId = b.ids.mint();
+    let rig = compile_rig(&b.sk).unwrap();
+    let mut clip = AnimationClip::new("c", b.ids.mint(), Ticks(100), 60.0);
+    clip.tracks.insert(
+        TrackTarget::Cel(slot, other_att),
+        Track::Cel(vec![Keyframe::stepped(Ticks(0), None)]),
+    );
+    clip.tracks.insert(
+        TrackTarget::BoneX(arm),
+        Track::Scalar(vec![Keyframe::linear(Ticks(0), 1.0)]),
+    );
+    let c = compile_clip(&rig, &clip).unwrap();
+    assert!(c.cel_tracks.is_empty());
+    assert_eq!(c.bone_tracks.len(), 1);
+}
+
+#[cfg(feature = "runtime-json")]
+#[test]
+fn compiled_clips_always_load_back() {
+    use petunia_core::runtime_format::v1::{clip_from_v1, clip_to_v1};
+    let (mut b, arm, _) = arm_rig();
+    let (slot, _) = b.sprite_slot("hand", arm);
+    let rig = compile_rig(&b.sk).unwrap();
+    let mut clip = AnimationClip::new("c", b.ids.mint(), Ticks(100), 60.0);
+    clip.tracks.insert(
+        TrackTarget::BoneX(arm),
+        Track::Scalar(vec![
+            Keyframe::linear(Ticks(0), 1.0),
+            Keyframe::linear(Ticks(5), 2.0),
+        ]),
+    );
+    clip.tracks.insert(
+        TrackTarget::SlotColor(slot),
+        Track::Color(vec![Keyframe::linear(Ticks(0), [0.5; 4])]),
+    );
+    let c = compile_clip(&rig, &clip).unwrap();
+    assert_eq!(clip_from_v1(&clip_to_v1(&c), &rig).unwrap(), c);
+}

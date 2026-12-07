@@ -285,6 +285,99 @@ pub enum Command {
         skeleton: SkeletonId,
         order: Vec<ConstraintId>,
     },
+    // Every inverse that `apply` returns is made of these raw restores (or of simple
+    // setters that cannot fail on the state they undo), so undo and transaction
+    // rollback work even when the document holds invalid data (load never refuses).
+    // Each sets exactly the prior value, or removes the entry (`None`), and its own
+    // inverse is another restore.
+    RestoreProjectSettings {
+        settings: ProjectSettings,
+    },
+    RestoreAsset {
+        id: AssetId,
+        asset: Option<AssetRef>,
+    },
+    RestoreSkeleton {
+        id: SkeletonId,
+        skeleton: Option<Skeleton>,
+    },
+    RestoreSkeletonSettings {
+        skeleton: SkeletonId,
+        name: String,
+        pixels_per_unit: f32,
+    },
+    /// Put a whole bone back (`Some`, replacing any) or remove it (`None`).
+    RestoreBone {
+        skeleton: SkeletonId,
+        id: BoneId,
+        bone: Option<Bone>,
+    },
+    /// Slot map entry only; the layer tree is restored by `RestoreLayers`.
+    RestoreSlot {
+        skeleton: SkeletonId,
+        id: SlotId,
+        slot: Option<Slot>,
+    },
+    /// Replace the top-level layer list and the whole group map (names, opacity, children).
+    RestoreLayers {
+        skeleton: SkeletonId,
+        layers: Vec<LayerNode>,
+        groups: std::collections::BTreeMap<LayerGroupId, LayerGroup>,
+    },
+    RestoreSkin {
+        skeleton: SkeletonId,
+        id: SkinId,
+        skin: Option<Skin>,
+    },
+    RestoreAttachment {
+        skeleton: SkeletonId,
+        skin: SkinId,
+        slot: SlotId,
+        attachment: AttachmentId,
+        payload: Option<Attachment>,
+    },
+    /// The attachment must exist and be a `Sequence`.
+    RestoreCel {
+        skeleton: SkeletonId,
+        skin: SkinId,
+        slot: SlotId,
+        attachment: AttachmentId,
+        cel: CelId,
+        payload: Option<Cel>,
+    },
+    /// Constraint map entry only; `RestoreConstraintOrder` restores the order.
+    RestoreConstraint {
+        skeleton: SkeletonId,
+        id: ConstraintId,
+        constraint: Option<Constraint>,
+    },
+    RestoreClip {
+        id: ClipId,
+        clip: Option<AnimationClip>,
+    },
+    RestoreClipSettings {
+        clip: ClipId,
+        name: String,
+        duration: Ticks,
+        fps_hint: f32,
+        looping: bool,
+    },
+    /// Put one key back (`Some`, creating the track if missing) or remove the key at
+    /// `time` (`None`, leaving the track in place even when it ends up empty).
+    RestoreKey {
+        clip: ClipId,
+        target: TrackTarget,
+        time: Ticks,
+        key: Option<KeyValue>,
+    },
+    RestoreImage {
+        image: ImageId,
+        payload: Option<RasterImage>,
+    },
+    RestoreTiles {
+        image: ImageId,
+        tiles: Vec<(TileCoord, Option<TileData>)>,
+    },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -305,6 +398,9 @@ pub enum CommandError {
         index: usize,
         error: Box<CommandError>,
     },
+    /// Reverting already-applied ops failed, so the document may be partly changed.
+    /// Raw restores make this unreachable for states produced by `apply`.
+    RollbackFailed(String),
 }
 
 impl core::fmt::Display for CommandError {
@@ -318,6 +414,7 @@ impl core::fmt::Display for CommandError {
             CommandError::InTransaction { index, error } => {
                 write!(f, "transaction op {index}: {error}")
             }
+            CommandError::RollbackFailed(s) => write!(f, "rollback failed: {s}"),
         }
     }
 }
@@ -496,6 +593,32 @@ fn group_contains(sk: &Skeleton, g: LayerGroupId, candidate: LayerGroupId) -> bo
     false
 }
 
+fn put<K: Ord, V>(m: &mut std::collections::BTreeMap<K, V>, k: K, v: Option<V>) -> Option<V> {
+    match v {
+        Some(v) => m.insert(k, v),
+        None => m.remove(&k),
+    }
+}
+
+/// Snapshot of the layer tree, the payload of `RestoreLayers`.
+fn layers_of(
+    sk: &Skeleton,
+) -> (
+    Vec<LayerNode>,
+    std::collections::BTreeMap<LayerGroupId, LayerGroup>,
+) {
+    (sk.layers.clone(), sk.layer_groups.clone())
+}
+
+fn restore_layers(skeleton: SkeletonId, sk: &Skeleton) -> Command {
+    let (layers, groups) = layers_of(sk);
+    Command::RestoreLayers {
+        skeleton,
+        layers,
+        groups,
+    }
+}
+
 fn dirty_parent(d: &mut DirtySet, sk: SkeletonId, parent: Option<LayerGroupId>) {
     if let Some(g) = parent {
         d.layer_groups.insert((sk, g));
@@ -659,11 +782,11 @@ impl Document {
                         }
                         Err(error) => {
                             for inv in inverses.into_iter().rev() {
-                                let undone = self.apply(inv);
-                                debug_assert!(
-                                    undone.is_ok(),
-                                    "transaction rollback failed: {undone:?}"
-                                );
+                                if let Err(e) = self.apply(inv) {
+                                    return Err(CommandError::RollbackFailed(format!(
+                                        "{e} (while undoing after op {index}: {error})"
+                                    )));
+                                }
                             }
                             return Err(CommandError::InTransaction {
                                 index,
@@ -696,14 +819,14 @@ impl Document {
                 fin(settings.default_fps, "default_fps")?;
                 let old = std::mem::replace(&mut self.settings, settings);
                 d.settings = true;
-                Command::SetProjectSettings { settings: old }
+                Command::RestoreProjectSettings { settings: old }
             }
             Command::SetAsset { id, asset } => match asset {
                 Some(a) => {
                     let old = self.assets.insert(id, a);
                     d.assets.insert(id);
                     d.structure_changed = old.is_none();
-                    Command::SetAsset { id, asset: old }
+                    Command::RestoreAsset { id, asset: old }
                 }
                 None => {
                     let Some(old) = self.assets.get(&id).cloned() else {
@@ -722,7 +845,7 @@ impl Document {
                     self.assets.remove(&id);
                     d.assets.insert(id);
                     d.structure_changed = true;
-                    Command::SetAsset {
+                    Command::RestoreAsset {
                         id,
                         asset: Some(old),
                     }
@@ -751,7 +874,7 @@ impl Document {
                 self.skeletons.insert(id, skeleton);
                 d.skeletons.insert(id);
                 d.structure_changed = true;
-                Command::RemoveSkeleton { id }
+                Command::RestoreSkeleton { id, skeleton: None }
             }
             Command::RemoveSkeleton { id } => {
                 self.sk(id)?;
@@ -763,7 +886,10 @@ impl Document {
                 let skeleton = self.skeletons.remove(&id).expect("checked");
                 d.skeletons.insert(id);
                 d.structure_changed = true;
-                Command::AddSkeleton { id, skeleton }
+                Command::RestoreSkeleton {
+                    id,
+                    skeleton: Some(skeleton),
+                }
             }
             Command::SetSkeletonSettings {
                 skeleton,
@@ -778,7 +904,7 @@ impl Document {
                 let old_name = std::mem::replace(&mut sk.name, name);
                 let old_ppu = std::mem::replace(&mut sk.pixels_per_unit, pixels_per_unit);
                 d.skeletons.insert(skeleton);
-                Command::SetSkeletonSettings {
+                Command::RestoreSkeletonSettings {
                     skeleton,
                     name: old_name,
                     pixels_per_unit: old_ppu,
@@ -805,7 +931,11 @@ impl Document {
                 self.sk_mut(skeleton)?.bones.insert(id, bone);
                 d.bones.insert((skeleton, id));
                 d.structure_changed = true;
-                Command::RemoveBone { skeleton, bone: id }
+                Command::RestoreBone {
+                    skeleton,
+                    id,
+                    bone: None,
+                }
             }
             Command::RemoveBone { skeleton, bone } => {
                 let sk = self.sk(skeleton)?;
@@ -827,10 +957,10 @@ impl Document {
                 let old = self.sk_mut(skeleton)?.bones.remove(&bone).expect("checked");
                 d.bones.insert((skeleton, bone));
                 d.structure_changed = true;
-                Command::AddBone {
+                Command::RestoreBone {
                     skeleton,
                     id: bone,
-                    bone: old,
+                    bone: Some(old),
                 }
             }
             Command::SetBoneRest {
@@ -846,12 +976,13 @@ impl Document {
                     .bones
                     .get_mut(&bone)
                     .ok_or_else(|| CommandError::NotFound(format!("bone {bone}")))?;
-                let old = std::mem::replace(&mut b.rest, rest);
+                let before = b.clone();
+                b.rest = rest;
                 d.bones.insert((skeleton, bone));
-                Command::SetBoneRest {
+                Command::RestoreBone {
                     skeleton,
-                    bone,
-                    rest: old,
+                    id: bone,
+                    bone: Some(before),
                 }
             }
             Command::SetBoneLength {
@@ -865,12 +996,13 @@ impl Document {
                     .bones
                     .get_mut(&bone)
                     .ok_or_else(|| CommandError::NotFound(format!("bone {bone}")))?;
-                let old = std::mem::replace(&mut b.length, length);
+                let before = b.clone();
+                b.length = length;
                 d.bones.insert((skeleton, bone));
-                Command::SetBoneLength {
+                Command::RestoreBone {
                     skeleton,
-                    bone,
-                    length: old,
+                    id: bone,
+                    bone: Some(before),
                 }
             }
             Command::SetInheritMode {
@@ -966,6 +1098,7 @@ impl Document {
                 if sk.is_descendant_or_self(new_parent, bone) {
                     return invalid("reparenting would create a parent cycle");
                 }
+                let before = sk.bones.get(&bone).expect("checked").clone();
                 sk.bones.get_mut(&bone).expect("checked").parent = Some(new_parent);
                 let bad = sk
                     .constraints
@@ -977,10 +1110,10 @@ impl Document {
                 }
                 d.bones.insert((skeleton, bone));
                 d.structure_changed = true;
-                Command::ReparentBone {
+                Command::RestoreBone {
                     skeleton,
-                    bone,
-                    new_parent: old_parent,
+                    id: bone,
+                    bone: Some(before),
                 }
             }
 
@@ -1008,6 +1141,7 @@ impl Document {
                     }
                 }
                 let sk = self.sk_mut(skeleton)?;
+                let before = restore_layers(skeleton, sk);
                 sk.slots.insert(id, slot);
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
@@ -1015,7 +1149,17 @@ impl Document {
                 d.slots.insert((skeleton, id));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
-                Command::RemoveSlot { skeleton, slot: id }
+                Command::Transaction {
+                    label: "Remove slot".into(),
+                    ops: vec![
+                        Command::RestoreSlot {
+                            skeleton,
+                            id,
+                            slot: None,
+                        },
+                        before,
+                    ],
+                }
             }
             Command::RemoveSlot { skeleton, slot } => {
                 let sk = self.sk(skeleton)?;
@@ -1045,17 +1189,22 @@ impl Document {
                     return invalid(format!("slot {slot} is missing from the layer tree"));
                 };
                 let sk = self.sk_mut(skeleton)?;
+                let before = restore_layers(skeleton, sk);
                 list_mut(sk, parent).remove(index);
                 let old = sk.slots.remove(&slot).expect("checked");
                 d.slots.insert((skeleton, slot));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
-                Command::AddSlot {
-                    skeleton,
-                    id: slot,
-                    slot: old,
-                    parent,
-                    index: index as u32,
+                Command::Transaction {
+                    label: "Restore slot".into(),
+                    ops: vec![
+                        Command::RestoreSlot {
+                            skeleton,
+                            id: slot,
+                            slot: Some(old),
+                        },
+                        before,
+                    ],
                 }
             }
             Command::RenameSlot {
@@ -1107,12 +1256,13 @@ impl Document {
                     .slots
                     .get_mut(&slot)
                     .ok_or_else(|| CommandError::NotFound(format!("slot {slot}")))?;
-                let old = std::mem::replace(&mut s.color, color);
+                let before = s.clone();
+                s.color = color;
                 d.slots.insert((skeleton, slot));
-                Command::SetSlotColor {
+                Command::RestoreSlot {
                     skeleton,
-                    slot,
-                    color: old,
+                    id: slot,
+                    slot: Some(before),
                 }
             }
             Command::SetSlotBlendMode {
@@ -1155,6 +1305,7 @@ impl Document {
                         }
                     }
                 }
+                let before = restore_layers(skeleton, sk);
                 list_mut(sk, old_parent).remove(old_index);
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
@@ -1170,12 +1321,7 @@ impl Document {
                 dirty_parent(&mut d, skeleton, parent);
                 dirty_parent(&mut d, skeleton, old_parent);
                 d.structure_changed = true;
-                Command::MoveLayerNode {
-                    skeleton,
-                    node,
-                    parent: old_parent,
-                    index: old_index as u32,
-                }
+                before
             }
             Command::AddLayerGroup {
                 skeleton,
@@ -1198,6 +1344,7 @@ impl Document {
                     }
                 }
                 let sk = self.sk_mut(skeleton)?;
+                let before = restore_layers(skeleton, sk);
                 sk.layer_groups.insert(
                     id,
                     LayerGroup {
@@ -1212,10 +1359,7 @@ impl Document {
                 d.layer_groups.insert((skeleton, id));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
-                Command::RemoveLayerGroup {
-                    skeleton,
-                    group: id,
-                }
+                before
             }
             Command::RemoveLayerGroup { skeleton, group } => {
                 let sk = self.sk(skeleton)?;
@@ -1231,34 +1375,13 @@ impl Document {
                     return invalid(format!("group {group} is missing from the layer tree"));
                 };
                 let sk = self.sk_mut(skeleton)?;
+                let before = restore_layers(skeleton, sk);
                 list_mut(sk, parent).remove(index);
-                let old = sk.layer_groups.remove(&group).expect("checked");
+                sk.layer_groups.remove(&group).expect("checked");
                 d.layer_groups.insert((skeleton, group));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
-                let add = Command::AddLayerGroup {
-                    skeleton,
-                    id: group,
-                    name: old.name.clone(),
-                    parent,
-                    index: index as u32,
-                };
-                if old.opacity == 1.0 {
-                    add
-                } else {
-                    Command::Transaction {
-                        label: "Restore layer group".into(),
-                        ops: vec![
-                            add,
-                            Command::SetLayerGroup {
-                                skeleton,
-                                group,
-                                name: old.name,
-                                opacity: old.opacity,
-                            },
-                        ],
-                    }
-                }
+                before
             }
             Command::SetLayerGroup {
                 skeleton,
@@ -1267,20 +1390,16 @@ impl Document {
                 opacity,
             } => {
                 fin(opacity, "group opacity")?;
-                let g = self
-                    .sk_mut(skeleton)?
+                let sk = self.sk_mut(skeleton)?;
+                let before = restore_layers(skeleton, sk);
+                let g = sk
                     .layer_groups
                     .get_mut(&group)
                     .ok_or_else(|| CommandError::NotFound(format!("layer group {group}")))?;
-                let old_name = std::mem::replace(&mut g.name, name);
-                let old_opacity = std::mem::replace(&mut g.opacity, opacity);
+                g.name = name;
+                g.opacity = opacity;
                 d.layer_groups.insert((skeleton, group));
-                Command::SetLayerGroup {
-                    skeleton,
-                    group,
-                    name: old_name,
-                    opacity: old_opacity,
-                }
+                before
             }
 
             // ---- skins ----
@@ -1301,23 +1420,30 @@ impl Document {
                 self.sk_mut(skeleton)?.skins.insert(id, skin);
                 d.skins.insert((skeleton, id));
                 d.structure_changed = true;
-                Command::RemoveSkin { skeleton, skin: id }
+                Command::RestoreSkin {
+                    skeleton,
+                    id,
+                    skin: None,
+                }
             }
             Command::RemoveSkin { skeleton, skin } => {
-                let sk = self.sk_mut(skeleton)?;
+                let sk = self.sk(skeleton)?;
                 if skin == sk.default_skin {
                     return invalid("the default skin cannot be removed");
                 }
-                let old = sk
-                    .skins
-                    .remove(&skin)
-                    .ok_or_else(|| CommandError::NotFound(format!("skin {skin}")))?;
+                let Some(s) = sk.skins.get(&skin) else {
+                    return not_found(format!("skin {skin}"));
+                };
+                for ((slot, att), a) in &s.attachments {
+                    self.check_cels_unkeyed(skeleton, skin, *slot, *att, Some(a), None)?;
+                }
+                let old = self.sk_mut(skeleton)?.skins.remove(&skin).expect("checked");
                 d.skins.insert((skeleton, skin));
                 d.structure_changed = true;
-                Command::AddSkin {
+                Command::RestoreSkin {
                     skeleton,
                     id: skin,
-                    skin: old,
+                    skin: Some(old),
                 }
             }
             Command::SetAttachment {
@@ -1350,7 +1476,7 @@ impl Document {
                 };
                 d.skins.insert((skeleton, skin));
                 d.slots.insert((skeleton, slot));
-                Command::SetAttachment {
+                Command::RestoreAttachment {
                     skeleton,
                     skin,
                     slot,
@@ -1418,7 +1544,7 @@ impl Document {
                 };
                 d.skins.insert((skeleton, skin));
                 d.slots.insert((skeleton, slot));
-                Command::SetCel {
+                Command::RestoreCel {
                     skeleton,
                     skin,
                     slot,
@@ -1446,13 +1572,24 @@ impl Document {
                     return Err(problem_err(m));
                 }
                 let sk = self.sk_mut(skeleton)?;
+                let old_order = sk.constraint_order.clone();
                 sk.constraints.insert(id, constraint);
                 sk.constraint_order.push(id);
                 d.constraints.insert((skeleton, id));
                 d.structure_changed = true;
-                Command::RemoveConstraint {
-                    skeleton,
-                    constraint: id,
+                Command::Transaction {
+                    label: "Remove constraint".into(),
+                    ops: vec![
+                        Command::RestoreConstraint {
+                            skeleton,
+                            id,
+                            constraint: None,
+                        },
+                        Command::RestoreConstraintOrder {
+                            skeleton,
+                            order: old_order,
+                        },
+                    ],
                 }
             }
             Command::RemoveConstraint {
@@ -1477,26 +1614,19 @@ impl Document {
                 let old = sk.constraints.remove(&constraint).expect("checked");
                 d.constraints.insert((skeleton, constraint));
                 d.structure_changed = true;
-                let mut after_add = sk.constraint_order.clone();
-                after_add.push(constraint);
-                let add = Command::AddConstraint {
-                    skeleton,
-                    id: constraint,
-                    constraint: old,
-                };
-                if after_add == old_order {
-                    add
-                } else {
-                    Command::Transaction {
-                        label: "Restore constraint".into(),
-                        ops: vec![
-                            add,
-                            Command::SetConstraintOrder {
-                                skeleton,
-                                order: old_order,
-                            },
-                        ],
-                    }
+                Command::Transaction {
+                    label: "Restore constraint".into(),
+                    ops: vec![
+                        Command::RestoreConstraint {
+                            skeleton,
+                            id: constraint,
+                            constraint: Some(old),
+                        },
+                        Command::RestoreConstraintOrder {
+                            skeleton,
+                            order: old_order,
+                        },
+                    ],
                 }
             }
             Command::SetConstraint {
@@ -1517,10 +1647,10 @@ impl Document {
                     .insert(constraint, value)
                     .expect("checked");
                 d.constraints.insert((skeleton, constraint));
-                Command::SetConstraint {
+                Command::RestoreConstraint {
                     skeleton,
-                    constraint,
-                    value: old,
+                    id: constraint,
+                    constraint: Some(old),
                 }
             }
             Command::SetConstraintOrder { skeleton, order } => {
@@ -1537,7 +1667,7 @@ impl Document {
                 for c in sk.constraints.keys() {
                     d.constraints.insert((skeleton, *c));
                 }
-                Command::SetConstraintOrder {
+                Command::RestoreConstraintOrder {
                     skeleton,
                     order: old,
                 }
@@ -1552,7 +1682,7 @@ impl Document {
                 self.clips.insert(id, clip);
                 d.clips.insert(id);
                 d.structure_changed = true;
-                Command::RemoveClip { id }
+                Command::RestoreClip { id, clip: None }
             }
             Command::RemoveClip { id } => {
                 let clip = self
@@ -1561,7 +1691,10 @@ impl Document {
                     .ok_or_else(|| CommandError::NotFound(format!("clip {id}")))?;
                 d.clips.insert(id);
                 d.structure_changed = true;
-                Command::AddClip { id, clip }
+                Command::RestoreClip {
+                    id,
+                    clip: Some(clip),
+                }
             }
             Command::SetClipSettings {
                 clip,
@@ -1583,7 +1716,7 @@ impl Document {
                 let old_fps = std::mem::replace(&mut c.fps_hint, fps_hint);
                 let old_loop = std::mem::replace(&mut c.looping, looping);
                 d.clips.insert(clip);
-                Command::SetClipSettings {
+                Command::RestoreClipSettings {
                     clip,
                     name: old_name,
                     duration: old_duration,
@@ -1618,24 +1751,18 @@ impl Document {
                 let time = key.time();
                 let c = self.clips.get_mut(&clip).expect("checked");
                 let inverse = match c.tracks.get_mut(&target) {
-                    Some(track) => match track_upsert(track, key).expect("kind checked") {
-                        Some(old) => Command::SetKeyframe {
-                            clip,
-                            target: target.clone(),
-                            key: old,
-                        },
-                        None => Command::RemoveKeyframe {
-                            clip,
-                            target: target.clone(),
-                            time,
-                        },
+                    Some(track) => Command::RestoreKey {
+                        clip,
+                        target: target.clone(),
+                        time,
+                        key: track_upsert(track, key).expect("kind checked"),
                     },
                     None => {
                         c.tracks.insert(target.clone(), track_from_key(key));
-                        Command::RemoveKeyframe {
+                        Command::RestoreTrack {
                             clip,
                             target: target.clone(),
-                            time,
+                            track: None,
                         }
                     }
                 };
@@ -1656,14 +1783,21 @@ impl Document {
                 let Some(old) = track_remove(track, time) else {
                     return not_found(format!("key at {}", time.0));
                 };
+                d.clips.insert(clip);
                 if track.is_empty() {
                     c.tracks.remove(&target);
-                }
-                d.clips.insert(clip);
-                Command::SetKeyframe {
-                    clip,
-                    target,
-                    key: old,
+                    Command::RestoreTrack {
+                        clip,
+                        target,
+                        track: Some(track_from_key(old)),
+                    }
+                } else {
+                    Command::RestoreKey {
+                        clip,
+                        target,
+                        time,
+                        key: Some(old),
+                    }
                 }
             }
             Command::RemoveTrack { clip, target } => {
@@ -1731,7 +1865,7 @@ impl Document {
                     let old = self.images.insert(image, img);
                     d.images.insert(image);
                     d.structure_changed = old.is_none();
-                    Command::SetImage {
+                    Command::RestoreImage {
                         image,
                         payload: old,
                     }
@@ -1756,7 +1890,7 @@ impl Document {
                     let old = self.images.remove(&image);
                     d.images.insert(image);
                     d.structure_changed = true;
-                    Command::SetImage {
+                    Command::RestoreImage {
                         image,
                         payload: old,
                     }
@@ -1789,7 +1923,7 @@ impl Document {
                     }
                 }
                 d.images.insert(image);
-                Command::SetTiles { image, tiles: prev }
+                Command::RestoreTiles { image, tiles: prev }
             }
 
             // ---- raw restores ----
@@ -1820,6 +1954,253 @@ impl Document {
                     layers: old_layers,
                     groups: old_groups,
                 }
+            }
+            Command::RestoreProjectSettings { settings } => {
+                let old = std::mem::replace(&mut self.settings, settings);
+                d.settings = true;
+                Command::RestoreProjectSettings { settings: old }
+            }
+            Command::RestoreAsset { id, asset } => {
+                let old = put(&mut self.assets, id, asset);
+                d.assets.insert(id);
+                d.structure_changed = true;
+                Command::RestoreAsset { id, asset: old }
+            }
+            Command::RestoreSkeleton { id, skeleton } => {
+                let old = put(&mut self.skeletons, id, skeleton);
+                d.skeletons.insert(id);
+                d.structure_changed = true;
+                Command::RestoreSkeleton { id, skeleton: old }
+            }
+            Command::RestoreSkeletonSettings {
+                skeleton,
+                name,
+                pixels_per_unit,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old_name = std::mem::replace(&mut sk.name, name);
+                let old_ppu = std::mem::replace(&mut sk.pixels_per_unit, pixels_per_unit);
+                d.skeletons.insert(skeleton);
+                Command::RestoreSkeletonSettings {
+                    skeleton,
+                    name: old_name,
+                    pixels_per_unit: old_ppu,
+                }
+            }
+            Command::RestoreBone { skeleton, id, bone } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = put(&mut sk.bones, id, bone);
+                d.bones.insert((skeleton, id));
+                d.structure_changed = true;
+                Command::RestoreBone {
+                    skeleton,
+                    id,
+                    bone: old,
+                }
+            }
+            Command::RestoreSlot { skeleton, id, slot } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = put(&mut sk.slots, id, slot);
+                d.slots.insert((skeleton, id));
+                d.structure_changed = true;
+                Command::RestoreSlot {
+                    skeleton,
+                    id,
+                    slot: old,
+                }
+            }
+            Command::RestoreLayers {
+                skeleton,
+                layers,
+                groups,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                for g in sk.layer_groups.keys().chain(groups.keys()) {
+                    d.layer_groups.insert((skeleton, *g));
+                }
+                let old_layers = std::mem::replace(&mut sk.layers, layers);
+                let old_groups = std::mem::replace(&mut sk.layer_groups, groups);
+                for s in sk.slots.keys() {
+                    d.slots.insert((skeleton, *s));
+                }
+                d.structure_changed = true;
+                Command::RestoreLayers {
+                    skeleton,
+                    layers: old_layers,
+                    groups: old_groups,
+                }
+            }
+            Command::RestoreSkin { skeleton, id, skin } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = put(&mut sk.skins, id, skin);
+                d.skins.insert((skeleton, id));
+                d.structure_changed = true;
+                Command::RestoreSkin {
+                    skeleton,
+                    id,
+                    skin: old,
+                }
+            }
+            Command::RestoreAttachment {
+                skeleton,
+                skin,
+                slot,
+                attachment,
+                payload,
+            } => {
+                let s = self
+                    .sk_mut(skeleton)?
+                    .skins
+                    .get_mut(&skin)
+                    .ok_or_else(|| CommandError::NotFound(format!("skin {skin}")))?;
+                let old = put(&mut s.attachments, (slot, attachment), payload);
+                d.skins.insert((skeleton, skin));
+                d.slots.insert((skeleton, slot));
+                Command::RestoreAttachment {
+                    skeleton,
+                    skin,
+                    slot,
+                    attachment,
+                    payload: old,
+                }
+            }
+            Command::RestoreCel {
+                skeleton,
+                skin,
+                slot,
+                attachment,
+                cel,
+                payload,
+            } => {
+                let s = self
+                    .sk_mut(skeleton)?
+                    .skins
+                    .get_mut(&skin)
+                    .ok_or_else(|| CommandError::NotFound(format!("skin {skin}")))?;
+                let Some(Attachment::Sequence { cels, .. }) =
+                    s.attachments.get_mut(&(slot, attachment))
+                else {
+                    return not_found(format!("sequence attachment {attachment} of slot {slot}"));
+                };
+                let old = put(cels, cel, payload);
+                d.skins.insert((skeleton, skin));
+                d.slots.insert((skeleton, slot));
+                Command::RestoreCel {
+                    skeleton,
+                    skin,
+                    slot,
+                    attachment,
+                    cel,
+                    payload: old,
+                }
+            }
+            Command::RestoreConstraint {
+                skeleton,
+                id,
+                constraint,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = put(&mut sk.constraints, id, constraint);
+                d.constraints.insert((skeleton, id));
+                d.structure_changed = true;
+                Command::RestoreConstraint {
+                    skeleton,
+                    id,
+                    constraint: old,
+                }
+            }
+            Command::RestoreClip { id, clip } => {
+                let old = put(&mut self.clips, id, clip);
+                d.clips.insert(id);
+                d.structure_changed = true;
+                Command::RestoreClip { id, clip: old }
+            }
+            Command::RestoreClipSettings {
+                clip,
+                name,
+                duration,
+                fps_hint,
+                looping,
+            } => {
+                let c = self
+                    .clips
+                    .get_mut(&clip)
+                    .ok_or_else(|| CommandError::NotFound(format!("clip {clip}")))?;
+                let old_name = std::mem::replace(&mut c.name, name);
+                let old_duration = std::mem::replace(&mut c.duration, duration);
+                let old_fps = std::mem::replace(&mut c.fps_hint, fps_hint);
+                let old_loop = std::mem::replace(&mut c.looping, looping);
+                d.clips.insert(clip);
+                Command::RestoreClipSettings {
+                    clip,
+                    name: old_name,
+                    duration: old_duration,
+                    fps_hint: old_fps,
+                    looping: old_loop,
+                }
+            }
+            Command::RestoreKey {
+                clip,
+                target,
+                time,
+                key,
+            } => {
+                let c = self
+                    .clips
+                    .get_mut(&clip)
+                    .ok_or_else(|| CommandError::NotFound(format!("clip {clip}")))?;
+                d.clips.insert(clip);
+                match (c.tracks.get_mut(&target), key) {
+                    (Some(track), Some(k)) => match track_upsert(track, k) {
+                        Ok(old) => Command::RestoreKey {
+                            clip,
+                            target,
+                            time,
+                            key: old,
+                        },
+                        Err(()) => return invalid("key kind does not match the track"),
+                    },
+                    (Some(track), None) => Command::RestoreKey {
+                        clip,
+                        target,
+                        time,
+                        key: track_remove(track, time),
+                    },
+                    (None, Some(k)) => {
+                        c.tracks.insert(target.clone(), track_from_key(k));
+                        Command::RestoreTrack {
+                            clip,
+                            target,
+                            track: None,
+                        }
+                    }
+                    (None, None) => return not_found(format!("track {target:?}")),
+                }
+            }
+            Command::RestoreImage { image, payload } => {
+                let old = put(&mut self.images, image, payload);
+                d.images.insert(image);
+                d.structure_changed = true;
+                Command::RestoreImage {
+                    image,
+                    payload: old,
+                }
+            }
+            Command::RestoreTiles { image, tiles } => {
+                let img = self
+                    .images
+                    .get_mut(&image)
+                    .ok_or_else(|| CommandError::NotFound(format!("image {image}")))?;
+                let coords: BTreeSet<TileCoord> = tiles.iter().map(|(c, _)| *c).collect();
+                let prev = coords
+                    .into_iter()
+                    .map(|c| (c, img.tiles.get(&c).cloned()))
+                    .collect();
+                for (c, t) in tiles {
+                    put(&mut img.tiles, c, t);
+                }
+                d.images.insert(image);
+                Command::RestoreTiles { image, tiles: prev }
             }
             Command::RestoreConstraintOrder { skeleton, order } => {
                 let sk = self.sk_mut(skeleton)?;

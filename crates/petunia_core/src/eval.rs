@@ -40,6 +40,12 @@ pub struct ClipSample<'a> {
     /// `0..=1`.
     pub weight: f32,
     pub mode: SampleMode,
+    /// Playback direction hint, used only for the first `evaluate` after construction,
+    /// `reset` or `clear_prev` (afterwards the direction is the sign of the playhead
+    /// delta). Forward start behaves as `prev = -1 tick`; reverse start (`true`) mirrors
+    /// it as `prev = duration + 1 tick`, so an event at `duration` fires once at the
+    /// start of reverse play. Set it with [`ClipSample::reversed`].
+    pub reverse: bool,
 }
 
 impl<'a> ClipSample<'a> {
@@ -49,7 +55,14 @@ impl<'a> ClipSample<'a> {
             time,
             weight: 1.0,
             mode: SampleMode::Override,
+            reverse: false,
         }
+    }
+
+    /// Mark this sample as playing in reverse (see [`ClipSample::reverse`]).
+    pub fn reversed(mut self) -> Self {
+        self.reverse = true;
+        self
     }
 }
 
@@ -475,21 +488,54 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
 
 // ------------------------------------------------------------ events
 
-/// Fire events of `clip` in the interval `(prev, curr]` (forward) or
-/// `[curr, prev)` (reverse), on the unwrapped tick axis.
-fn collect_events(clip: &CompiledClip, sample: usize, prev: f64, curr: f64, pose: &mut PoseBuffer) {
-    if clip.events.is_empty() || prev == curr || !prev.is_finite() || !curr.is_finite() {
+/// Fire events of `clip` between the previous and the current playhead, on the
+/// unwrapped tick axis: `(prev, curr]` forward, `[curr, prev)` in reverse.
+///
+/// `prev == None` means play start (no previous playhead). Forward start behaves as
+/// `prev = -1 tick` and only loop 0 counts (so an event at `d` of "loop -1", which sits
+/// at tick 0, never fires at start). Reverse start (`reverse_hint`) mirrors it:
+/// `prev = d + 1 tick`, only loop 0 counts. Once started, the direction is the sign of
+/// `curr - prev`, and negative playhead times use the negative loops.
+fn collect_events(
+    clip: &CompiledClip,
+    sample: usize,
+    prev: Option<f64>,
+    reverse_hint: bool,
+    curr: f64,
+    pose: &mut PoseBuffer,
+) {
+    if clip.events.is_empty() || !curr.is_finite() || prev.is_some_and(|p| !p.is_finite()) {
         return;
     }
     let d = clip.duration.0 as f64;
     let looped = clip.looping && d > 0.0;
     let sample = sample.min(u16::MAX as usize) as u16;
-    let forward = curr > prev;
-    let hit = |x: f64| {
+    let start = prev.is_none();
+    let (prev, forward) = match prev {
+        Some(p) => (p, curr > p),
+        None if reverse_hint => (d + 1.0, false),
+        None => (-1.0, true),
+    };
+    if prev == curr || (start && (if forward { curr <= prev } else { curr >= prev })) {
+        return;
+    }
+    let fire = |pose: &mut PoseBuffer, hit: &dyn Fn(f64) -> bool, base: f64| {
+        let mut one = |i: usize, t: i64| {
+            if hit(base + t as f64) {
+                pose.push_event(FiredEvent {
+                    sample,
+                    event: i as u32,
+                });
+            }
+        };
         if forward {
-            prev < x && x <= curr
+            for (i, e) in clip.events.iter().enumerate() {
+                one(i, e.time.0);
+            }
         } else {
-            curr <= x && x < prev
+            for (i, e) in clip.events.iter().enumerate().rev() {
+                one(i, e.time.0);
+            }
         }
     };
     if !looped {
@@ -507,69 +553,52 @@ fn collect_events(clip: &CompiledClip, sample: usize, prev: f64, curr: f64, pose
                 c <= x && x < p
             }
         };
-        if forward {
-            for (i, e) in clip.events.iter().enumerate() {
-                if hit(e.time.0 as f64) {
-                    pose.push_event(FiredEvent {
-                        sample,
-                        event: i as u32,
-                    });
-                }
-            }
-        } else {
-            for (i, e) in clip.events.iter().enumerate().rev() {
-                if hit(e.time.0 as f64) {
-                    pose.push_event(FiredEvent {
-                        sample,
-                        event: i as u32,
-                    });
-                }
-            }
-        }
+        fire(pose, &hit, 0.0);
         return;
     }
     // Looping: event `e` of loop `n` sits at `n*d + e`, for e in [0, d].
+    let hit = |x: f64| {
+        if forward {
+            prev < x && x <= curr
+        } else {
+            curr <= x && x < prev
+        }
+    };
     let (lo, hi) = if forward { (prev, curr) } else { (curr, prev) };
-    let n_lo = if forward {
-        (lo / d).floor().max(0.0)
-    } else {
-        ((lo / d).ceil() - 1.0).max(0.0)
-    } as i64;
-    let n_hi = (hi / d).floor().max(0.0) as i64;
-    if forward {
-        let mut n = n_lo;
-        while n <= n_hi {
-            for (i, e) in clip.events.iter().enumerate() {
-                if hit(n as f64 * d + e.time.0 as f64) {
-                    pose.push_event(FiredEvent {
-                        sample,
-                        event: i as u32,
-                    });
-                }
-            }
-            if pose.events.len() >= pose.event_cap {
-                pose.dropped_events += 1; // more loops than room: stop early
-                break;
-            }
-            n += 1;
+    let mut n_lo = (lo / d).floor() as i64 - 1;
+    let mut n_hi = (hi / d).floor() as i64;
+    if start {
+        // Only loop 0 exists at play start.
+        if forward {
+            n_lo = 0;
+        } else {
+            n_hi = 0;
         }
+    }
+    // Loops whose events all lie inside the interval: once the buffer is full they
+    // are counted as dropped in bulk instead of one by one.
+    let (int_a, int_b) = if forward {
+        ((lo / d).floor() as i64 + 1, (hi / d).floor() as i64 - 1)
     } else {
-        let mut n = n_hi;
-        while n >= n_lo {
-            for (i, e) in clip.events.iter().enumerate().rev() {
-                if hit(n as f64 * d + e.time.0 as f64) {
-                    pose.push_event(FiredEvent {
-                        sample,
-                        event: i as u32,
-                    });
-                }
-            }
-            if pose.events.len() >= pose.event_cap {
-                pose.dropped_events += 1;
-                break;
-            }
-            n -= 1;
+        ((lo / d).ceil() as i64, (hi / d).ceil() as i64 - 2)
+    };
+    let (int_a, int_b) = (int_a.max(n_lo), int_b.min(n_hi));
+    let per_loop = clip.events.len() as u64;
+    let mut n = if forward { n_lo } else { n_hi };
+    while n >= n_lo && n <= n_hi {
+        if pose.events.len() >= pose.event_cap && n >= int_a && n <= int_b {
+            let (count, next) = if forward {
+                ((int_b - n + 1) as u64, int_b + 1)
+            } else {
+                ((n - int_a + 1) as u64, int_a - 1)
+            };
+            let add = count.saturating_mul(per_loop).min(u32::MAX as u64) as u32;
+            pose.dropped_events = pose.dropped_events.saturating_add(add);
+            n = next;
+            continue;
         }
+        fire(pose, &hit, n as f64 * d);
+        n = if forward { n + 1 } else { n - 1 };
     }
 }
 
@@ -738,10 +767,10 @@ pub fn evaluate(
         let curr = s.time * TICKS_PER_SECOND as f64;
         apply_clip(rig, s, curr, pose);
         if let Some(slot) = state.prev_ticks.get_mut(i) {
-            let prev = if slot.is_nan() { -1.0 } else { *slot };
+            let prev = (!slot.is_nan()).then_some(*slot);
             *slot = curr;
             if s.weight > 0.0 {
-                collect_events(s.clip, i, prev, curr, pose);
+                collect_events(s.clip, i, prev, s.reverse, curr, pose);
             }
         }
     }

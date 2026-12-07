@@ -155,3 +155,83 @@ fn zero_weight_and_overflow_are_safe() {
     assert_eq!(pose.events.len(), 3);
     assert!(pose.dropped_events > 0);
 }
+
+#[test]
+fn negative_playhead_fires_in_both_directions() {
+    let c = clip(600, true, &[(0, "a"), (450, "b")]);
+    let mut h = Harness::new();
+    // Reverse across tick 0 into the previous loop: a@0, then b@-150.
+    h.state.set_prev_ticks(0, 300.0);
+    assert_eq!(h.at(&c, -300), ["a", "b"]);
+    // Forward across tick 0 from the previous loop: b@-150, then a@0.
+    h.state.set_prev_ticks(0, -300.0);
+    assert_eq!(h.at(&c, 300), ["b", "a"]);
+    // Entirely negative: a@-600 and b@-150.
+    h.state.set_prev_ticks(0, -700.0);
+    assert_eq!(h.at(&c, -100), ["a", "b"]);
+    h.state.set_prev_ticks(0, -100.0);
+    assert_eq!(h.at(&c, -700), ["b", "a"]);
+}
+
+#[test]
+fn event_at_duration_does_not_fire_at_forward_start() {
+    let c = clip(600, true, &[(0, "a"), (600, "z")]);
+    let mut h = Harness::new();
+    assert_eq!(h.at(&c, 0), ["a"]);
+    let mut h = Harness::new();
+    assert!(h.at(&c, -300).is_empty(), "start before 0 fires nothing");
+    // Now a normal step across tick 0: z of the previous loop and a of this one.
+    assert_eq!(h.at(&c, 0), ["z", "a"]);
+}
+
+#[test]
+fn reverse_start_mirrors_forward_start() {
+    for looping in [true, false] {
+        let c = clip(600, looping, &[(0, "a"), (300, "b"), (600, "z")]);
+        let mut h = Harness::new();
+        let s = [ClipSample::new(&c, 600.0 / 6000.0).reversed()];
+        evaluate(&h.rig, &s, &mut h.pose, &mut h.state, 0.0);
+        let names: Vec<_> = h
+            .pose
+            .events
+            .iter()
+            .map(|e| &c.events[e.event as usize].name)
+            .collect();
+        assert_eq!(names, ["z"], "event at the end fires once at reverse start");
+        assert_eq!(h.at(&c, 300), ["b"]);
+        if looping {
+            // Wrapping backwards: a@0 and z@0 (end of the previous loop) share the instant.
+            assert_eq!(h.at(&c, 0), ["a", "z"]);
+            assert_eq!(h.at(&c, -300), ["b"]);
+        } else {
+            assert_eq!(h.at(&c, 0), ["a"]);
+            assert!(h.at(&c, -300).is_empty());
+        }
+    }
+}
+
+#[test]
+fn dropped_events_counts_only_what_was_dropped() {
+    let rig = mini_rig(&[("root", None, Transform2D::IDENTITY, 1.0)]);
+    let c = clip(600, true, &[(0, "a"), (300, "b")]);
+    let run = |cap: usize, prev: Option<f64>, to_ticks: f64| {
+        let mut pose = PoseBuffer::with_event_capacity(&rig, cap);
+        let mut st = InstanceState::new(1);
+        if let Some(p) = prev {
+            st.set_prev_ticks(0, p);
+        }
+        let s = [ClipSample::new(&c, to_ticks / 6000.0)];
+        evaluate(&rig, &s, &mut pose, &mut st, 0.0);
+        (pose.events.len(), pose.dropped_events)
+    };
+    // Exactly fitting: a@0, b@300 -> nothing dropped.
+    assert_eq!(run(2, None, 300.0), (2, 0));
+    // Fewer events than capacity.
+    assert_eq!(run(2, Some(10.0), 500.0), (1, 0));
+    // 8 hits at 0..=2100 with room for 3.
+    assert_eq!(run(3, None, 2100.0), (3, 5));
+    // Thousands of loops: 20001 hits in [0, 6e6], 3 kept.
+    assert_eq!(run(3, None, 6_000_000.0), (3, 19_998));
+    // Reverse: 20000 hits in [0, 6e6), 3 kept.
+    assert_eq!(run(3, Some(6_000_000.0), 0.0), (3, 19_997));
+}

@@ -1,3 +1,4 @@
+#![cfg(feature = "authoring")]
 mod doc_common;
 use doc_common::*;
 use petunia_core::clip::*;
@@ -152,13 +153,15 @@ fn coalescing_merges_to_two_ops() {
         panic!()
     };
     // first inverse kept: the original rest transform
+    let Command::RestoreBone {
+        bone: Some(orig), ..
+    } = &ops[1]
+    else {
+        panic!("{:?}", ops[1])
+    };
     assert_eq!(
-        ops[1],
-        Command::SetBoneRest {
-            skeleton: f.sk,
-            bone: f.arm,
-            rest: LocalTransform::D2(Transform2D::from_xy(5.0, 0.0))
-        }
+        orig.rest,
+        LocalTransform::D2(Transform2D::from_xy(5.0, 0.0))
     );
 }
 
@@ -207,7 +210,7 @@ fn cancel_restores_exact_state_without_touching_history() {
     )
     .unwrap();
     assert!(h.is_dirty());
-    let dirty = h.cancel_transaction(&mut doc);
+    let dirty = h.cancel_transaction(&mut doc).unwrap();
     assert!(!dirty.is_empty());
     assert_eq!(doc, before);
     assert_eq!(ron_of(&doc), before_ron);
@@ -359,7 +362,7 @@ fn save_point_tracking() {
     )
     .unwrap();
     assert!(h.is_dirty());
-    h.cancel_transaction(&mut doc);
+    h.cancel_transaction(&mut doc).unwrap();
     assert!(!h.is_dirty());
 }
 
@@ -396,7 +399,7 @@ fn journal_events_replay_to_live_state() {
         },
     )
     .unwrap();
-    h.cancel_transaction(&mut doc);
+    h.cancel_transaction(&mut doc).unwrap();
     h.execute(
         &mut doc,
         Command::RenameSlot {
