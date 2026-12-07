@@ -1,0 +1,259 @@
+mod common;
+use common::*;
+
+use petunia_bake::*;
+use petunia_core::runtime::CompiledAttachmentKind;
+use petunia_core::runtime_format::v1;
+
+/// Rebuild a region's original image from the exported page, as a runtime would.
+fn region_pixels(ex: &RuntimeExport, i: usize) -> Image {
+    let r = &ex.file.atlas.regions[i];
+    let page = Image::from_png(&ex.pages[r.page as usize].bytes).unwrap();
+    let mut img = Image::new(r.original_size[0], r.original_size[1]);
+    let part = page.crop(Rect::new(
+        r.rect[0] as i32,
+        r.rect[1] as i32,
+        r.rect[2],
+        r.rect[3],
+    ));
+    img.blit(&part, r.trim_offset[0], r.trim_offset[1]);
+    img
+}
+
+#[test]
+fn runtime_json_round_trips_through_load_json() {
+    let f = fixture();
+    let ex = export_runtime(
+        &f.doc,
+        f.sk,
+        None,
+        &f.images,
+        &RuntimeExportOptions {
+            name: "hero".into(),
+            include_bone_ids: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(ex.json_path, "hero.json");
+    assert_eq!(ex.pages.len(), 1);
+    assert_eq!(ex.pages[0].path, "hero.atlas.png");
+    assert_eq!(ex.file.atlas.pages[0].image_path, "hero.atlas.png");
+
+    let (rig, clips) = v1::load_json(&ex.json).unwrap();
+    assert_eq!(rig.name, "hero");
+    assert_eq!(rig.bones.len(), 2);
+    assert_eq!(rig.slots.len(), 3);
+    let mut names: Vec<_> = clips.iter().map(|c| c.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["bob", "flip", "wave"]);
+    assert_eq!(clips.len(), 3);
+
+    // The loaded rig equals the compiled one (minus the id tables) and re-serialises identically.
+    let scene = Scene::new(&f.doc, f.sk, &f.images).unwrap();
+    assert_eq!(rig.bones, scene.rig.bones);
+    assert_eq!(rig.draw_order, scene.rig.draw_order);
+    let again = v1::to_json(&v1::parse_json(&ex.json).unwrap());
+    assert_eq!(again, ex.json);
+    assert_eq!(ex.file.bone_ids.as_ref().unwrap().len(), 2);
+}
+
+#[test]
+fn every_region_can_be_recovered_from_the_atlas() {
+    let f = fixture();
+    let ex = export_runtime(&f.doc, f.sk, None, &f.images, &Default::default()).unwrap();
+    let scene = Scene::new(&f.doc, f.sk, &f.images).unwrap();
+    assert_eq!(ex.file.atlas.regions.len(), scene.regions.len());
+    assert_eq!(scene.regions.len(), 5, "body, arm and three cels");
+    for (i, r) in scene.regions.iter().enumerate() {
+        assert_eq!(region_pixels(&ex, i), r.image, "region {i}");
+    }
+    // Every attachment region exists in the atlas.
+    let (rig, _) = v1::load_json(&ex.json).unwrap();
+    for a in &rig.attachments {
+        match &a.kind {
+            CompiledAttachmentKind::Sprite { region, .. } => {
+                assert!((*region as usize) < ex.file.atlas.regions.len())
+            }
+            CompiledAttachmentKind::Sequence { cels } => {
+                for c in cels {
+                    assert!((c.region as usize) < ex.file.atlas.regions.len())
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn clip_selection_trimming_and_dedupe() {
+    let mut f = fixture();
+    // Two sprites with identical pixels share one rectangle but keep separate regions.
+    let twin = f.doc.assets.keys().copied().next().unwrap();
+    let copy = f.images.0[&twin].clone();
+    let other = f.doc.assets.keys().copied().nth(1).unwrap();
+    f.images.insert(other, copy);
+    // And a sprite with transparent borders gets trimmed.
+    let mut bordered = Image::new(6, 6);
+    bordered.blit(&Image::solid(2, 2, RED), 2, 3);
+    f.images.insert(f.body_asset, bordered);
+
+    let ex = export_runtime(
+        &f.doc,
+        f.sk,
+        Some(&[f.wave]),
+        &f.images,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(ex.file.clips.len(), 1);
+    assert_eq!(ex.file.clips[0].name, "wave");
+    let scene = Scene::new(&f.doc, f.sk, &f.images).unwrap();
+    for (i, r) in scene.regions.iter().enumerate() {
+        assert_eq!(region_pixels(&ex, i), r.image);
+    }
+    // The bordered body: stored 2x2, offset (2, 3), original 6x6.
+    let body_region = match &scene.rig.attachments
+        [scene.rig.slots[0].default_attachment.unwrap() as usize]
+        .kind
+    {
+        CompiledAttachmentKind::Sprite { region, .. } => *region as usize,
+        _ => unreachable!(),
+    };
+    let r = &ex.file.atlas.regions[body_region];
+    assert_eq!((r.rect[2], r.rect[3]), (2, 2));
+    assert_eq!(r.trim_offset, [2, 3]);
+    assert_eq!(r.original_size, [6, 6]);
+    assert!(!r.rotated);
+    // Selecting a clip of another skeleton or an unknown clip fails.
+    let ghost = petunia_core::id::ClipId::from_u64(77);
+    assert!(matches!(
+        export_runtime(&f.doc, f.sk, Some(&[ghost]), &f.images, &Default::default()),
+        Err(BakeError::MissingClip(_))
+    ));
+}
+
+#[test]
+fn identical_images_share_a_rect_and_pages_split_at_the_limit() {
+    let f = fixture();
+    let ex = export_runtime(&f.doc, f.sk, None, &f.images, &Default::default()).unwrap();
+    // Nothing here is identical (5 distinct colours): 5 distinct rects.
+    let rects: std::collections::BTreeSet<_> = ex
+        .file
+        .atlas
+        .regions
+        .iter()
+        .map(|r| (r.page, r.rect))
+        .collect();
+    assert_eq!(rects.len(), 5);
+
+    let mut g = fixture();
+    let a = g.doc.assets.keys().copied().next().unwrap();
+    let b = g.doc.assets.keys().copied().nth(1).unwrap();
+    let img = g.images.0[&a].clone();
+    g.images.insert(b, img);
+    let ex = export_runtime(&g.doc, g.sk, None, &g.images, &Default::default()).unwrap();
+    let rects: std::collections::BTreeSet<_> = ex
+        .file
+        .atlas
+        .regions
+        .iter()
+        .map(|r| (r.page, r.rect))
+        .collect();
+    assert_eq!(rects.len(), 4, "two equal images share a rectangle");
+
+    // A tiny page limit forces several pages; every region still round-trips.
+    let ex = export_runtime(
+        &f.doc,
+        f.sk,
+        None,
+        &f.images,
+        &RuntimeExportOptions {
+            max_page_size: 8,
+            padding: 0,
+            extrude: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(ex.pages.len() > 1);
+    assert_eq!(ex.pages[1].path, "skeleton.atlas1.png");
+    let scene = Scene::new(&f.doc, f.sk, &f.images).unwrap();
+    for (i, r) in scene.regions.iter().enumerate() {
+        assert_eq!(region_pixels(&ex, i), r.image, "region {i}");
+    }
+    v1::load_json(&ex.json).unwrap();
+    // An image larger than a page is an error.
+    assert!(matches!(
+        export_runtime(
+            &f.doc,
+            f.sk,
+            None,
+            &f.images,
+            &RuntimeExportOptions {
+                max_page_size: 3,
+                padding: 0,
+                extrude: 0,
+                ..Default::default()
+            }
+        ),
+        Err(BakeError::TooLarge(_))
+    ));
+}
+
+#[test]
+fn export_is_deterministic_and_writes_files() {
+    let f = fixture();
+    let opts = RuntimeExportOptions::default();
+    let a = export_runtime(&f.doc, f.sk, None, &f.images, &opts).unwrap();
+    let b = export_runtime(&f.doc, f.sk, None, &f.images, &opts).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.json, b.json);
+    let dir = std::env::temp_dir().join(format!("petunia_bake_export_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    a.write_to_dir(&dir).unwrap();
+    let json = std::fs::read_to_string(dir.join("skeleton.json")).unwrap();
+    assert_eq!(json, a.json);
+    let png = std::fs::read(dir.join("skeleton.atlas.png")).unwrap();
+    assert_eq!(png, a.pages[0].bytes);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(
+        export_runtime(
+            &f.doc,
+            f.sk,
+            None,
+            &f.images,
+            &RuntimeExportOptions {
+                name: "../x".into(),
+                ..Default::default()
+            }
+        ),
+        Err(BakeError::Invalid(_))
+    ));
+}
+
+#[test]
+fn project_folder_round_trip_with_dir_images() {
+    let f = fixture();
+    let dir = std::env::temp_dir().join(format!("petunia_bake_project_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    for (id, a) in &f.doc.assets {
+        std::fs::write(dir.join(&a.path), f.images.0[id].to_png().unwrap()).unwrap();
+    }
+    petunia_format::save_project(&f.doc, &dir).unwrap();
+    let loaded = petunia_format::load_project(&dir).unwrap();
+    let src = DirImages::new(&dir, &loaded.doc);
+    let sk = *loaded.doc.skeletons.keys().next().unwrap();
+    let from_disk = Scene::new(&loaded.doc, sk, &src).unwrap();
+    let from_mem = Scene::new(&f.doc, f.sk, &f.images).unwrap();
+    assert_eq!(from_disk.regions.len(), from_mem.regions.len());
+    for (a, b) in from_disk.regions.iter().zip(&from_mem.regions) {
+        assert_eq!(a.image, b.image);
+    }
+    // Paths that leave the folder are refused.
+    let mut evil = loaded.doc.clone();
+    let id = *evil.assets.keys().next().unwrap();
+    evil.assets.get_mut(&id).unwrap().path = "../secret.png".into();
+    assert!(DirImages::new(&dir, &evil).load(id).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
