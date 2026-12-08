@@ -3,7 +3,8 @@
 use bevy::math::{Mat4, Vec2 as BVec2};
 use bevy::prelude::*;
 use petunia_core::eval::{ClipSample, InstanceState, PoseBuffer, evaluate, hitbox_world, reset};
-use petunia_core::runtime::CompiledAttachmentKind;
+use petunia_core::runtime::{CompiledAttachmentKind, CompiledRig};
+use petunia_core::runtime_format::v2::IdTable;
 use petunia_core::time::TICKS_PER_SECOND;
 
 use crate::asset::PetuniaRig;
@@ -134,7 +135,18 @@ pub struct PetuniaSkeleton {
     pub flip_y: bool,
     /// Round each attachment's world origin to a whole pixel when drawing (see the crate docs).
     pub pixel_snap: bool,
-    skin: Option<String>,
+    /// Requested skin layers by name, later ones winning (see [`PetuniaSkeleton::set_skins`]).
+    skins: Vec<String>,
+    /// `skins` resolved against the loaded rig (indices into `CompiledRig::skins`).
+    skin_layers: Vec<u16>,
+    /// The rig with `skin_layers` applied (`None` = the default skin).
+    skinned: Option<CompiledRig>,
+    skins_dirty: bool,
+    /// Names and IDs of the rig this skeleton was last stepped against: what a hot reload
+    /// remaps from (the asset itself already holds the new contents when the event arrives).
+    seen: Option<RigInfo>,
+    /// Set by a hot reload: the tracks were already remapped, do not reset them on the rebuild.
+    keep_tracks: bool,
     tracks: Vec<Option<Track>>,
     runtime: Option<Runtime>,
     /// Reused per step (no allocation after the first frames).
@@ -151,7 +163,12 @@ impl PetuniaSkeleton {
             flip_x: false,
             flip_y: false,
             pixel_snap: false,
-            skin: None,
+            skins: Vec::new(),
+            skin_layers: Vec::new(),
+            skinned: None,
+            skins_dirty: false,
+            seen: None,
+            keep_tracks: false,
             tracks: Vec::new(),
             runtime: None,
             active: Vec::new(),
@@ -167,6 +184,91 @@ impl PetuniaSkeleton {
         for t in self.tracks.iter_mut().flatten() {
             t.reset_rig_state();
         }
+    }
+
+    /// Whether the clips, masks, skins or IDs of `new` differ from the rig this skeleton last
+    /// stepped against: the contents were replaced and names may have moved.
+    fn rig_changed(&self, new: &PetuniaRig) -> bool {
+        self.seen.as_ref().is_some_and(|s| *s != RigInfo::of(new))
+    }
+
+    /// A hot reload of the rig asset: carry the tracks (clip, playhead, weight, mask, mode), the
+    /// selected skins and the settings over to the new contents. Clips, masks and skins are
+    /// matched by their stable IDs when both files have an ID table (a renamed clip still maps),
+    /// by name otherwise (and when an ID is gone but the name still exists). Tracks whose clip is gone are dropped, a gone mask runs unmasked and a
+    /// gone skin layer is dropped; the report says what was lost. Events do not replay: each
+    /// track continues from its playhead.
+    pub fn reload(&mut self, new: &PetuniaRig) -> ReloadReport {
+        let mut report = ReloadReport::default();
+        let new_info = RigInfo::of(new);
+
+        if let Some(old) = self.seen.take() {
+            let by_id = |o: Option<&Vec<String>>, n: Option<&Vec<String>>| matches!((o, n), (Some(a), Some(b)) if !a.is_empty() && !b.is_empty());
+            let (oi, ni) = (old.ids.as_ref(), new_info.ids.as_ref());
+            report.by_id = by_id(oi.map(|i| &i.clips), ni.map(|i| &i.clips));
+            for (ti, slot) in self.tracks.iter_mut().enumerate() {
+                let Some(t) = slot else { continue };
+                let Some(clip) = carry(
+                    oi.map(|i| &i.clips),
+                    ni.map(|i| &i.clips),
+                    &old.clips,
+                    &new_info.clips,
+                    &t.clip,
+                ) else {
+                    report.dropped_tracks.push(ti);
+                    *slot = None;
+                    continue;
+                };
+                t.clip = clip;
+                if let Some(m) = t.mask.take() {
+                    t.mask = carry(
+                        oi.map(|i| &i.masks),
+                        ni.map(|i| &i.masks),
+                        &old.masks,
+                        &new_info.masks,
+                        &m,
+                    );
+                    if t.mask.is_none() {
+                        report.dropped_masks.push(m);
+                    }
+                }
+            }
+            let skins = std::mem::take(&mut self.skins);
+            for name in skins {
+                match carry(
+                    oi.map(|i| &i.skins),
+                    ni.map(|i| &i.skins),
+                    &old.skins,
+                    &new_info.skins,
+                    &name,
+                ) {
+                    Some(n) => self.skins.push(n),
+                    // The default skin is not in the list; it is always present.
+                    None if name == old.default_skin => self.skins.push(name),
+                    None => report.dropped_skins.push(name),
+                }
+            }
+        }
+        for t in self.tracks.iter_mut().flatten() {
+            t.clip_index = None;
+            if let Some(i) = new.clip_index(&t.clip) {
+                let d = new.clips[i].duration.0 as f64 / TICKS_PER_SECOND as f64;
+                if !t.looping {
+                    t.time = t.time.clamp(0.0, d);
+                }
+            }
+            // Continue from the playhead: no event replay for what already played.
+            if t.seek_to.is_none() && !t.prev_ticks.is_nan() {
+                t.prev_ticks = t.time * TICKS_PER_SECOND as f64;
+            }
+        }
+        self.runtime = None;
+        self.skinned = None;
+        self.skin_layers.clear();
+        self.skins_dirty = true;
+        self.keep_tracks = true;
+        self.seen = Some(new_info);
+        report
     }
 
     /// Start `clip` on track 0 at spawn time.
@@ -235,14 +337,55 @@ impl PetuniaSkeleton {
         }
     }
 
-    /// Select a skin by name (`None` = the default). Skins are registered on the rig with
-    /// [`PetuniaRig::add_skin`]; an unknown name draws the default pages.
-    pub fn set_skin(&mut self, skin: Option<impl Into<String>>) {
-        self.skin = skin.map(Into::into);
+    /// Show the named skin over the default one (the rig's compiled skins, exported by the
+    /// editor). An unknown name logs a warning once the rig is loaded and is ignored.
+    pub fn set_skin(&mut self, skin: &str) {
+        self.set_skins(&[skin]);
     }
 
-    pub fn skin(&self) -> Option<&str> {
-        self.skin.as_deref()
+    /// Layer several skins over the default skin, later ones winning (`&["red", "tall"]`).
+    /// The default skin's own name and unknown names are ignored. Takes effect at the next step.
+    pub fn set_skins(&mut self, skins: &[&str]) {
+        let skins: Vec<String> = skins.iter().map(|s| s.to_string()).collect();
+        if skins != self.skins {
+            self.skins = skins;
+            self.skins_dirty = true;
+        }
+    }
+
+    /// Back to the default skin.
+    pub fn clear_skins(&mut self) {
+        self.set_skins(&[]);
+    }
+
+    /// The requested skin layers by name.
+    pub fn skins(&self) -> &[String] {
+        &self.skins
+    }
+
+    /// The rig as this skeleton shows it: `rig.rig` with the selected skins applied. Use it
+    /// (not `rig.rig`) for attachment payloads and geometry.
+    pub fn effective_rig<'a>(&'a self, rig: &'a PetuniaRig) -> &'a CompiledRig {
+        match &self.skinned {
+            Some(s) if !self.skins_dirty && s.attachments.len() == rig.rig.attachments.len() => s,
+            _ => &rig.rig,
+        }
+    }
+
+    fn resolve_skins(&mut self, rig: &PetuniaRig) {
+        self.skin_layers.clear();
+        for name in &self.skins {
+            if *name == rig.rig.default_skin {
+                continue;
+            }
+            match rig.rig.skin_index(name) {
+                Some(i) => self.skin_layers.push(i),
+                None => warn!("petunia: rig {:?} has no skin {:?}", rig.rig.name, name),
+            }
+        }
+        self.skinned =
+            (!self.skin_layers.is_empty()).then(|| rig.rig.with_skins(&self.skin_layers));
+        self.skins_dirty = false;
     }
 
     /// The evaluated pose in skeleton space (Y-up art pixels, Bevy's identity axes), once the
@@ -270,10 +413,11 @@ impl PetuniaSkeleton {
 
     /// Whether the named hitbox is the active attachment of its slot (animations can switch it).
     pub fn hitbox_active(&self, rig: &PetuniaRig, name: &str) -> bool {
-        let (Some(pose), Some(i)) = (self.pose(), hitbox_index(rig, name)) else {
+        let (Some(pose), Some(i)) = (self.pose(), hitbox_index(self.effective_rig(rig), name))
+        else {
             return false;
         };
-        let slot = rig.rig.attachments[i as usize].slot as usize;
+        let slot = self.effective_rig(rig).attachments[i as usize].slot as usize;
         pose.attachments.get(slot).copied().flatten() == Some(i)
     }
 
@@ -281,9 +425,10 @@ impl PetuniaSkeleton {
     /// bone's world matrix). Independent of whether the hitbox is currently active.
     pub fn hitbox_polygon(&self, rig: &PetuniaRig, name: &str) -> Option<Vec<BVec2>> {
         let pose = self.pose()?;
-        let i = hitbox_index(rig, name)?;
+        let eff = self.effective_rig(rig);
+        let i = hitbox_index(eff, name)?;
         let mut out = Vec::new();
-        hitbox_world(&rig.rig, pose, i, &mut out)
+        hitbox_world(eff, pose, i, &mut out)
             .then(|| out.iter().map(|p| BVec2::new(p.x, p.y)).collect())
     }
 
@@ -318,16 +463,30 @@ impl PetuniaSkeleton {
                 || r.pose.local.len() != rig.rig.bones.len()
                 || r.pose.attachments.len() != rig.rig.slots.len()
         });
+        let skins_changed = std::mem::take(&mut self.skins_dirty);
+        if rebuild || skins_changed {
+            self.resolve_skins(rig);
+        }
+        let eff: &CompiledRig = self.skinned.as_ref().unwrap_or(&rig.rig);
         if rebuild {
             self.runtime = Some(Runtime {
                 rig: rig_id,
-                pose: PoseBuffer::new(&rig.rig),
+                pose: PoseBuffer::new(eff),
                 state: InstanceState::new(self.tracks.len().max(1)),
                 state_cap: self.tracks.len().max(1),
                 at_rest: false,
             });
-            for t in self.tracks.iter_mut().flatten() {
-                t.reset_rig_state();
+            self.seen = Some(RigInfo::of(rig));
+            // After a hot reload the tracks were remapped already and keep their playheads.
+            if !std::mem::take(&mut self.keep_tracks) {
+                for t in self.tracks.iter_mut().flatten() {
+                    t.reset_rig_state();
+                }
+            }
+        } else if skins_changed {
+            // Deform buffers follow the active meshes.
+            if let Some(rt) = self.runtime.as_mut() {
+                rt.pose = PoseBuffer::new(eff);
             }
         }
         let rt = self.runtime.as_mut().expect("runtime was just built");
@@ -400,7 +559,7 @@ impl PetuniaSkeleton {
         );
 
         if active.is_empty() {
-            reset(&mut rt.state, &mut rt.pose, &rig.rig);
+            reset(&mut rt.state, &mut rt.pose, eff);
             rt.at_rest = true;
             self.active = active;
             return out;
@@ -426,7 +585,7 @@ impl PetuniaSkeleton {
             rt.state.set_prev_ticks(i, t.prev_ticks);
             samples.push(s);
         }
-        evaluate(&rig.rig, &samples, &mut rt.pose, &mut rt.state, dt);
+        evaluate(eff, &samples, &mut rt.pose, &mut rt.state, dt);
         for (i, &ti) in active.iter().enumerate() {
             if let Some(t) = self.tracks[ti].as_mut() {
                 t.prev_ticks = samples[i].time * TICKS_PER_SECOND as f64;
@@ -454,6 +613,63 @@ impl PetuniaSkeleton {
     }
 }
 
+/// What a hot reload kept and dropped (see [`PetuniaSkeleton::reload`]).
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct ReloadReport {
+    /// Tracks dropped because their clip no longer exists.
+    pub dropped_tracks: Vec<usize>,
+    /// Skin layers dropped because the skin no longer exists.
+    pub dropped_skins: Vec<String>,
+    /// Masks that no longer exist: their tracks now run unmasked.
+    pub dropped_masks: Vec<String>,
+    /// True if stable IDs (not names) were used to match.
+    pub by_id: bool,
+}
+
+/// Names (and IDs) of what live state refers to by name, kept to remap on a hot reload.
+#[derive(Clone, PartialEq, Debug)]
+struct RigInfo {
+    ids: Option<IdTable>,
+    clips: Vec<String>,
+    masks: Vec<String>,
+    /// Skins other than the default.
+    skins: Vec<String>,
+    default_skin: String,
+}
+
+impl RigInfo {
+    fn of(rig: &PetuniaRig) -> Self {
+        RigInfo {
+            ids: rig.ids.clone(),
+            clips: rig.clips.iter().map(|c| c.name.clone()).collect(),
+            masks: rig.rig.masks.iter().map(|m| m.name.clone()).collect(),
+            skins: rig.rig.skins.iter().map(|s| s.name.clone()).collect(),
+            default_skin: rig.rig.default_skin.clone(),
+        }
+    }
+}
+
+/// The new name of `name`: through the IDs when both lists have them (so a rename still maps),
+/// else (or when the ID is gone) the same name if the new list has it. `None` = gone.
+fn carry(
+    old_ids: Option<&Vec<String>>,
+    new_ids: Option<&Vec<String>>,
+    old_names: &[String],
+    new_names: &[String],
+    name: &str,
+) -> Option<String> {
+    if let (Some(a), Some(b)) = (old_ids, new_ids)
+        && !a.is_empty()
+        && !b.is_empty()
+        && a.len() == old_names.len()
+        && let Some(i) = old_names.iter().position(|n| n == name)
+        && let Some(to) = IdTable::remap(a, b).get(i).copied().flatten()
+    {
+        return new_names.get(to as usize).cloned();
+    }
+    new_names.iter().find(|n| *n == name).cloned()
+}
+
 /// Empty `v` and reuse its allocation under another lifetime (the in-place `collect` of an
 /// identical element type does not allocate).
 fn recycle<'a, 'b>(mut v: Vec<ClipSample<'a>>) -> Vec<ClipSample<'b>> {
@@ -461,9 +677,8 @@ fn recycle<'a, 'b>(mut v: Vec<ClipSample<'a>>) -> Vec<ClipSample<'b>> {
     v.into_iter().map(|_| unreachable!()).collect()
 }
 
-fn hitbox_index(rig: &PetuniaRig, name: &str) -> Option<u16> {
-    rig.rig
-        .attachments
+fn hitbox_index(rig: &CompiledRig, name: &str) -> Option<u16> {
+    rig.attachments
         .iter()
         .position(
             |a| matches!(&a.kind, CompiledAttachmentKind::Hitbox { name: n, .. } if n == name),
@@ -505,7 +720,31 @@ pub fn animate_skeletons(
     if !reloaded.is_empty() {
         for (_, mut sk) in &mut skeletons {
             if reloaded.contains(&sk.rig.id()) {
-                sk.invalidate_rig();
+                match rigs.get(&sk.rig) {
+                    Some(new) => {
+                        let r = sk.reload(new);
+                        if r != ReloadReport::default() && (r.by_id || !r.dropped_tracks.is_empty())
+                        {
+                            debug!("petunia: reloaded {:?}: {r:?}", new.rig.name);
+                        }
+                        for t in &r.dropped_tracks {
+                            warn!("petunia: reload dropped track {t}: its clip is gone");
+                        }
+                    }
+                    None => sk.invalidate_rig(),
+                }
+            }
+        }
+    }
+    // The new contents are visible to this frame's step, but the `Modified` event only arrives
+    // with the next frame. Remap right away when what live state refers to has changed, so the
+    // step does not see tracks that name clips of the old file.
+    if rigs.is_changed() {
+        for (_, mut sk) in &mut skeletons {
+            if let Some(new) = rigs.get(&sk.rig)
+                && sk.rig_changed(new)
+            {
+                sk.reload(new);
             }
         }
     }

@@ -61,16 +61,64 @@ fn rejects_bad_files() {
 }
 
 #[test]
-fn skins_select_alternative_pages() {
+fn binary_files_are_detected_by_their_magic_and_load_like_json() {
     let t = common::build();
-    let mut rig = PetuniaRig::from_json(&t.json).unwrap();
-    let base = Handle::<Image>::default();
-    let alt: Handle<Image> = Handle::Uuid(uuid::Uuid::from_u128(7), std::marker::PhantomData);
-    rig.pages = vec![base.clone()];
-    rig.add_skin("red", vec![alt.clone()]);
-    assert_eq!(rig.pages_for(None), std::slice::from_ref(&base));
-    assert_eq!(rig.pages_for(Some("red")), [alt]);
-    assert_eq!(rig.pages_for(Some("unknown")), [base]);
+    let file = petunia_core::runtime_format::v2::parse_json(&t.json).unwrap();
+    let bytes = petunia_core::runtime_format::bin::encode_file(&file);
+    assert!(bytes.starts_with(b"PTNB"));
+    let from_bin = PetuniaRig::from_bytes(&bytes).unwrap();
+    let from_json = PetuniaRig::from_bytes(t.json.as_bytes()).unwrap();
+    assert_eq!(from_bin.rig.bones.len(), from_json.rig.bones.len());
+    assert_eq!(from_bin.rig.name, from_json.rig.name);
+    assert_eq!(from_bin.atlas, from_json.atlas);
+    assert_eq!(
+        from_bin.clip_names().collect::<Vec<_>>(),
+        from_json.clip_names().collect::<Vec<_>>()
+    );
+    // A truncated binary file is an error, not a JSON parse attempt.
+    assert!(PetuniaRig::from_bytes(&bytes[..bytes.len() / 2]).is_err());
+}
+
+#[test]
+fn asset_server_loads_binary_exports_by_extension() {
+    let t = common::build();
+    let file = petunia_core::runtime_format::v2::parse_json(&t.json).unwrap();
+    let bytes = petunia_core::runtime_format::bin::encode_file(&file);
+    let dir = std::env::temp_dir().join(format!("petunia_bevy_bin_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("rig.petunia.bin"), &bytes).unwrap();
+    std::fs::write(dir.join("other.bin"), &bytes).unwrap();
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin {
+            file_path: dir.to_string_lossy().into_owned(),
+            ..default()
+        },
+    ))
+    .init_asset::<Image>()
+    .add_plugins(PetuniaPlugin);
+    let a: Handle<PetuniaRig> = app
+        .world()
+        .resource::<AssetServer>()
+        .load("rig.petunia.bin");
+    let b: Handle<PetuniaRig> = app.world().resource::<AssetServer>().load("other.bin");
+    for _ in 0..2000 {
+        app.update();
+        let server = app.world().resource::<AssetServer>();
+        if matches!(server.load_state(&a), LoadState::Loaded)
+            && matches!(server.load_state(&b), LoadState::Loaded)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let rigs = app.world().resource::<Assets<PetuniaRig>>();
+    for h in [&a, &b] {
+        let rig = rigs.get(h).expect("binary rig loaded");
+        assert_eq!(rig.rig.name, t.rig.name);
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

@@ -40,6 +40,12 @@ jobs:
         run: cargo build -p petunia_app
       - name: Test (all features)
         run: cargo test --workspace --all-features
+      # petunia_bevy needs rustc >= 1.97 (stable is fine). `windowed` (--all-features) only adds
+      # winit/x11, which loads its libraries at run time: no system packages are needed to build.
+      - name: Build petunia_bevy (all features, examples)
+        run: cargo build -p petunia_bevy --all-features --all-targets
+      - name: Test petunia_bevy headless (no render feature)
+        run: cargo test -p petunia_bevy --no-default-features
       - name: Test core as a runtime (no authoring)
         run: cargo test -p petunia_core --no-default-features --features runtime-json
       - name: Test core binary runtime format (no authoring)

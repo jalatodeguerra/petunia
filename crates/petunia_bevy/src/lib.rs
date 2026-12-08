@@ -1,4 +1,4 @@
-//! `petunia_bevy`: Bevy 0.20 runtime for Petunia exports (runtime JSON v1 and v2).
+//! `petunia_bevy`: Bevy 0.20 runtime for Petunia exports (runtime JSON v1 and v2, and the binary format).
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -77,8 +77,17 @@
 //!
 //! # Skins
 //!
-//! The runtime format carries only the default skin. [`PetuniaRig::add_skin`] registers
-//! alternative atlas pages with the same layout; [`PetuniaSkeleton::set_skin`] picks one.
+//! The export carries every skin (compiled, with the atlas regions of the skin images).
+//! [`PetuniaSkeleton::set_skin`] / [`PetuniaSkeleton::set_skins`] layer them over the default
+//! skin per instance (`CompiledRig::with_skins`); [`PetuniaSkeleton::effective_rig`] is the rig
+//! as that instance shows it.
+//!
+//! # Hot reload
+//!
+//! When the asset is modified, each skeleton keeps its tracks, playheads, weights, masks and
+//! skins: clips, masks and skins are matched by the stable IDs of the file's `ids` table when
+//! both versions have one (a renamed clip still maps), by name otherwise
+//! ([`PetuniaSkeleton::reload`]). Tracks whose clip is gone are dropped.
 
 pub mod asset;
 pub mod clip;
@@ -99,7 +108,7 @@ pub use asset::{Atlas, PetuniaLoadError, PetuniaRig, PetuniaRigLoader, Region};
 pub use render::{ClipMaskScale, PetuniaMaterial, PetuniaRenderPlugin};
 pub use skeleton::{
     AnimEvent, MixMode, PetuniaAnimationEvent, PetuniaAnimationFinished, PetuniaSkeleton,
-    StepOutput, Track, TrackFinished,
+    ReloadReport, StepOutput, Track, TrackFinished,
 };
 
 /// System sets of the plugin, for ordering your own systems.

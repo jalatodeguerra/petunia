@@ -430,14 +430,14 @@ fn update_visuals(
         {
             continue;
         }
-        let pages = rig.pages_for(sk.skin());
+        let pages = rig.pages.as_slice();
         let page_size = |p: usize| -> Option<[u32; 2]> {
             let img = images.get(pages.get(p)?)?;
             Some([img.width(), img.height()])
         };
         let v = &mut *visuals;
         build_draw_list_with(
-            &rig.rig,
+            sk.effective_rig(rig),
             pose,
             &rig.atlas,
             sk.pixel_snap,

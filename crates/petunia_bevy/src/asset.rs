@@ -1,6 +1,5 @@
 //! The `PetuniaRig` asset: a compiled rig, its clips and the atlas, loaded from runtime JSON.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use bevy::asset::io::Reader;
@@ -9,7 +8,8 @@ use bevy::image::{ImageLoaderSettings, ImageSampler};
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use petunia_core::runtime::{CompiledClip, CompiledRig};
-use petunia_core::runtime_format::{self, v1};
+use petunia_core::runtime_format::v2::IdTable;
+use petunia_core::runtime_format::{self, Loaded, bin, v1};
 
 /// One packed image. `rect` is in page pixels (origin top-left, Y down).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,21 +96,63 @@ pub struct PetuniaRig {
     /// `play(.., looping)` picks the variant that matches the request.
     clips_inverted: Vec<CompiledClip>,
     pub atlas: Atlas,
-    /// One image per atlas page (the default skin).
+    /// One image per atlas page. Skin images live on the same pages (their regions come from
+    /// the export), so skins need no pages of their own.
     pub pages: Vec<Handle<Image>>,
-    /// Alternative page images with the same layout, by skin name (see [`PetuniaRig::add_skin`]).
-    pub skins: BTreeMap<String, Vec<Handle<Image>>>,
+    /// The hot-reload ID table of the file (v2.2+; for older files only the bone ids, if any).
+    /// Used to carry live state across a reload.
+    pub ids: Option<IdTable>,
 }
 
 impl PetuniaRig {
     /// Parse runtime JSON (format v1 or v2). The page handles are left empty: the asset loader
     /// fills them in, tests and tools that never draw can leave them out.
     pub fn from_json(text: &str) -> Result<PetuniaRig, PetuniaLoadError> {
-        let runtime_format::Loaded {
-            rig, clips, atlas, ..
-        } = runtime_format::load_file_json(text)
+        let loaded = runtime_format::load_file_json(text)
             .map_err(|e| PetuniaLoadError::Format(e.to_string()))?;
+        PetuniaRig::from_loaded(loaded)
+    }
+
+    /// Parse the binary runtime format (magic `PTNB`, see `petunia_core::runtime_format::bin`).
+    pub fn from_bin(bytes: &[u8]) -> Result<PetuniaRig, PetuniaLoadError> {
+        let loaded = bin::load_bin(bytes).map_err(|e| PetuniaLoadError::Format(e.to_string()))?;
+        PetuniaRig::from_loaded(loaded)
+    }
+
+    /// Like [`PetuniaRig::from_json`] for raw bytes: the binary format if the bytes start with
+    /// its magic, JSON otherwise.
+    pub fn from_bytes(bytes: &[u8]) -> Result<PetuniaRig, PetuniaLoadError> {
+        if bin::is_binary(bytes) {
+            return PetuniaRig::from_bin(bytes);
+        }
+        let text = std::str::from_utf8(bytes).map_err(PetuniaLoadError::Utf8)?;
+        PetuniaRig::from_json(text)
+    }
+
+    fn from_loaded(loaded: Loaded) -> Result<PetuniaRig, PetuniaLoadError> {
+        let Loaded {
+            rig,
+            clips,
+            atlas,
+            bone_ids,
+            ids,
+            ..
+        } = loaded;
         let atlas = Atlas::from_v1(&atlas)?;
+        // Skins are selected by name, so a name must mean one skin.
+        let mut seen = std::collections::BTreeSet::from([rig.default_skin.as_str()]);
+        if let Some(s) = rig.skins.iter().find(|s| !seen.insert(s.name.as_str())) {
+            return Err(PetuniaLoadError::Unsupported(format!(
+                "duplicate skin name {:?}",
+                s.name
+            )));
+        }
+        let ids = ids.or_else(|| {
+            bone_ids.map(|bones| IdTable {
+                bones,
+                ..IdTable::default()
+            })
+        });
         let clips_inverted = clips
             .iter()
             .map(|c| {
@@ -125,14 +167,8 @@ impl PetuniaRig {
             clips_inverted,
             atlas,
             pages: Vec::new(),
-            skins: BTreeMap::new(),
+            ids,
         })
-    }
-
-    /// Like [`PetuniaRig::from_json`] for raw bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Result<PetuniaRig, PetuniaLoadError> {
-        let text = std::str::from_utf8(bytes).map_err(PetuniaLoadError::Utf8)?;
-        PetuniaRig::from_json(text)
     }
 
     pub fn clip_index(&self, name: &str) -> Option<usize> {
@@ -152,24 +188,12 @@ impl PetuniaRig {
             self.clips_inverted.get(index)
         }
     }
-
-    /// Register a skin: page images that share the atlas layout of the default pages (a palette
-    /// swap or a re-skin painted on the same regions). The runtime format only carries the
-    /// default skin, so alternatives are supplied by the game.
-    pub fn add_skin(&mut self, name: impl Into<String>, pages: Vec<Handle<Image>>) {
-        self.skins.insert(name.into(), pages);
-    }
-
-    /// Page images for `skin` (`None` or an unknown name give the default pages).
-    pub fn pages_for(&self, skin: Option<&str>) -> &[Handle<Image>] {
-        skin.and_then(|s| self.skins.get(s))
-            .map_or(&self.pages, |p| p.as_slice())
-    }
 }
 
-/// Loads runtime JSON into a [`PetuniaRig`] and requests its atlas pages (nearest sampling).
+/// Loads runtime JSON or binary files into a [`PetuniaRig`] and requests its atlas pages (nearest sampling).
 ///
-/// Registered for `.petunia.json` and `.petunia`. `petunia_bake` writes `<name>.json`; load those
+/// Registered for `.petunia.json`, `.petunia`, `.petunia.bin` and `.bin`; the content decides the
+/// format (binary files start with the magic `PTNB`). `petunia_bake` writes `<name>.json`; load those
 /// with a typed handle (`asset_server.load::<PetuniaRig>("hero.json")`), which selects this
 /// loader by asset type.
 #[derive(Default, TypePath)]
@@ -209,6 +233,6 @@ impl AssetLoader for PetuniaRigLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["petunia.json", "petunia"]
+        &["petunia.json", "petunia", "petunia.bin", "bin"]
     }
 }

@@ -341,7 +341,7 @@ fn unknown_clip_is_dropped_not_fatal() {
 }
 
 #[test]
-fn headless_hot_reload_resets_finished_tracks_and_stale_clip_indices() {
+fn headless_hot_reload_keeps_tracks_by_name_when_ids_do_not_match_and_survives_stale_indices() {
     let (mut app, handle) = app();
     // "wave" (clip index 1, not looping) plays to its end.
     let e = app
@@ -352,7 +352,8 @@ fn headless_hot_reload_resets_finished_tracks_and_stale_clip_indices() {
         app.update();
     }
     assert!(skeleton(&app, e).track(0).unwrap().finished());
-    // Swap in a rig that has "wave" at index 0 only and fewer bones: no panic, wave restarts.
+    // Swap in a rig that has "wave" at index 0 only and fewer bones: no panic. The rig's
+    // ids do not match the old file's, so "wave" is carried over by name.
     let small = common::build_small();
     let mut json: serde_json::Value = serde_json::from_str(&small.json).unwrap();
     json["clips"][0]["name"] = "wave".into();
@@ -367,6 +368,5 @@ fn headless_hot_reload_resets_finished_tracks_and_stale_clip_indices() {
     let sk = skeleton(&app, e);
     assert_eq!(sk.pose().unwrap().local.len(), small.rig.bones.len());
     let t = sk.track(0).unwrap();
-    assert!(!t.finished(), "finished was reset on the rig change");
-    assert!(t.time() < 0.2);
+    assert_eq!(t.clip(), "wave");
 }

@@ -23,7 +23,7 @@ render = [
 windowed = ["render", "bevy/bevy_window", "bevy/bevy_winit", "bevy/x11"]
 
 [dependencies]
-petunia_core = { workspace = true, features = ["runtime-json"] }
+petunia_core = { workspace = true, features = ["runtime-json", "runtime-bin"] }
 glam.workspace = true
 serde_json.workspace = true
 serde.workspace = true
@@ -43,7 +43,7 @@ bevy = { version = "~0.20.1", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-petunia_core = { workspace = true, features = ["authoring", "runtime-json"] }
+petunia_core = { workspace = true, features = ["authoring", "runtime-json", "runtime-bin", "conformance"] }
 petunia_bake = { path = "../petunia_bake" }
 # Validates petunia.wgsl in a test (the version Bevy's wgpu uses).
 uuid = "1"

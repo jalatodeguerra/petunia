@@ -91,7 +91,7 @@ fn modified_rig_with_fewer_bones_slots_and_clips_does_not_panic_and_rebuilds() {
 }
 
 #[test]
-fn modified_rig_with_the_same_sizes_still_rebuilds_visuals_and_restarts_tracks() {
+fn modified_rig_with_the_same_sizes_rebuilds_visuals_and_keeps_playheads() {
     let (mut app, e, handle, page) = app();
     for _ in 0..6 {
         app.update();
@@ -119,8 +119,8 @@ fn modified_rig_with_the_same_sizes_still_rebuilds_visuals_and_restarts_tracks()
     assert_eq!(after.len(), before.len());
     assert!(after.iter().all(|c| !before.contains(c)), "slots respawned");
     let sk = app.world().get::<PetuniaSkeleton>(e).unwrap();
-    // Tracks restarted from the top (3 steps of 40 ms at most).
-    assert!(sk.track(0).unwrap().time() < 0.2);
+    // The playhead carried over (by id) and kept advancing: 3 more steps of 40 ms.
+    assert!(sk.track(0).unwrap().time() >= t + 0.1, "{t}");
 }
 
 #[test]
