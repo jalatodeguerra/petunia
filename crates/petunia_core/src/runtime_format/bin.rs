@@ -79,6 +79,9 @@ const FLAG_BONE_IDS: u32 = 2;
 
 /// Vectors are never pre-sized past this many elements: corrupt counts must not buy memory.
 const PREALLOC: usize = 256;
+/// Decoded string text may be this many times the input size, plus `STR_ALLOWANCE` bytes.
+const STR_EXPANSION: usize = 4;
+const STR_ALLOWANCE: usize = 64 * 1024;
 
 // ------------------------------------------------------------------ encoder
 
@@ -638,6 +641,11 @@ fn channel_from_tag(t: u8) -> Result<Channel, FormatError> {
 struct Rd<'a> {
     b: &'a [u8],
     strs: &'a [String],
+    /// Bytes of string-table text copied out so far by [`Rd::str`] (a table entry can be
+    /// referenced any number of times), over all sections of the file.
+    spent: usize,
+    /// Most `spent` may reach: a few times the input plus a fixed allowance.
+    cap: usize,
 }
 
 fn trunc<T>() -> Result<T, FormatError> {
@@ -645,6 +653,14 @@ fn trunc<T>() -> Result<T, FormatError> {
 }
 
 impl<'a> Rd<'a> {
+    fn new(b: &'a [u8], strs: &'a [String]) -> Self {
+        Rd {
+            b,
+            strs,
+            spent: 0,
+            cap: usize::MAX,
+        }
+    }
     fn take(&mut self, n: usize) -> Result<&'a [u8], FormatError> {
         if n > self.b.len() {
             return trunc();
@@ -719,10 +735,15 @@ impl<'a> Rd<'a> {
     }
     fn str(&mut self) -> Result<String, FormatError> {
         let i = self.uv()?;
-        match usize::try_from(i).ok().and_then(|i| self.strs.get(i)) {
-            Some(s) => Ok(s.clone()),
-            None => bad("binary: string index out of range"),
+        let Some(s) = usize::try_from(i).ok().and_then(|i| self.strs.get(i)) else {
+            return bad("binary: string index out of range");
+        };
+        // Each reference copies the whole string, so a small file could expand without bound.
+        self.spent = self.spent.saturating_add(s.len());
+        if self.spent > self.cap {
+            return bad("binary: string references expand past the allowed size");
         }
+        Ok(s.clone())
     }
     /// Read `n` elements; the vector grows with the data actually read.
     fn list<T>(
@@ -1175,6 +1196,11 @@ pub fn decode_file(bytes: &[u8]) -> Result<RuntimeFile, FormatError> {
     let mut ids = None;
     let mut bone_ids = None;
     let mut last_tag = 0u8;
+    let mut spent = 0usize;
+    let str_cap = bytes
+        .len()
+        .saturating_mul(STR_EXPANSION)
+        .saturating_add(STR_ALLOWANCE);
     while !rest.is_empty() {
         if rest.len() < 5 {
             return trunc();
@@ -1195,7 +1221,7 @@ pub fn decode_file(bytes: &[u8]) -> Result<RuntimeFile, FormatError> {
             continue;
         }
         if tag == SEC_STRINGS {
-            let mut r = Rd { b: body, strs: &[] };
+            let mut r = Rd::new(body, &[]);
             let n = r.count(1)?;
             let mut list = Vec::with_capacity(n.min(PREALLOC));
             for _ in 0..n {
@@ -1211,7 +1237,9 @@ pub fn decode_file(bytes: &[u8]) -> Result<RuntimeFile, FormatError> {
         let Some(strs) = strings.as_deref() else {
             return bad("binary: the string table must come first");
         };
-        let mut r = Rd { b: body, strs };
+        let mut r = Rd::new(body, strs);
+        r.spent = spent;
+        r.cap = str_cap;
         match tag {
             SEC_ATLAS => atlas = Some(r.atlas()?),
             SEC_RIG => rig = Some(r.rig()?),
@@ -1232,6 +1260,7 @@ pub fn decode_file(bytes: &[u8]) -> Result<RuntimeFile, FormatError> {
             _ => return bad("binary: unknown section"),
         }
         r.done()?;
+        spent = r.spent;
     }
     if ids.is_some() != (flags & FLAG_IDS != 0)
         || bone_ids.is_some() != (flags & FLAG_BONE_IDS != 0)
@@ -1709,6 +1738,95 @@ mod tests {
     }
 
     #[test]
+    fn attachment_ids_are_unique_per_slot_only() {
+        let f = sample();
+        let slot_of = |i: usize| f.rig.attachments[i].slot;
+        let (a, b) = (0..4)
+            .flat_map(|a| (a + 1..4).map(move |b| (a, b)))
+            .find(|&(a, b)| slot_of(a) != slot_of(b))
+            .expect("two attachments on different slots");
+        let mut g = f.clone();
+        let ids = g.ids.as_mut().unwrap();
+        ids.attachments[b] = ids.attachments[a].clone();
+        let loaded = load_bin(&encode_file(&g)).expect("same placeholder in two slots");
+        let new = loaded.ids.unwrap();
+        // The pair (slot, attachment) still tells them apart on a hot reload.
+        let (rig, _) = v2::from_runtime_file(&g).unwrap();
+        let map = IdTable::remap_attachments(&new, &rig, &new, &rig);
+        assert_eq!(map, (0..4).map(Some).collect::<Vec<_>>());
+        // The same ID twice on one slot is still an error.
+        let same = (0..4)
+            .flat_map(|a| (a + 1..4).map(move |b| (a, b)))
+            .find(|&(a, b)| slot_of(a) == slot_of(b));
+        if let Some((a, b)) = same {
+            let mut g = f.clone();
+            let ids = g.ids.as_mut().unwrap();
+            ids.attachments[b] = ids.attachments[a].clone();
+            assert!(load_bin(&encode_file(&g)).is_err());
+        }
+    }
+
+    #[test]
+    fn non_finite_clip_floats_are_rejected() {
+        // JSON cannot carry NaN, the binary can: every float a clip stores is checked.
+        let nan = f32::NAN;
+        type Edit = fn(&mut RuntimeFile, f32);
+        let edits: [(&str, Edit); 5] = [
+            ("color", |f, v| {
+                f.clips[0].color_tracks[0].keys[0].value[2] = v
+            }),
+            ("ik mix", |f, v| {
+                f.clips[0].ik_mix_tracks[0].keys[0].value = v
+            }),
+            ("ik softness", |f, v| {
+                f.clips[0].ik_softness_tracks[0].keys[0].value = v
+            }),
+            ("bezier handle", |f, v| {
+                f.clips[0].bone_tracks[0].keys[1].in_handle = Some([v, 0.0])
+            }),
+            ("event", |f, v| f.clips[0].events[0].float = v),
+        ];
+        for (what, edit) in edits {
+            let mut f = sample();
+            edit(&mut f, nan);
+            let bytes = encode_file(&f);
+            let err = load_bin(&bytes)
+                .err()
+                .unwrap_or_else(|| panic!("{what}: accepted"));
+            assert!(err.to_string().contains("non-finite"), "{what}: {err}");
+            edit(&mut f, 0.5);
+            load_bin(&encode_file(&f)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+    }
+
+    #[test]
+    fn repeated_references_to_a_big_string_are_bounded() {
+        // One 1 MB name referenced by 400 bones: the file is ~1 MB, a naive decode 400 MB.
+        let mut f = sample();
+        let big = "x".repeat(1 << 20);
+        let bone = f.rig.bones[0].clone();
+        f.rig.bones = (0..400)
+            .map(|_| v1::Bone {
+                name: big.clone(),
+                ..bone.clone()
+            })
+            .collect();
+        let bytes = encode_file(&f);
+        assert!(bytes.len() < 2 << 20, "the string is stored once");
+        let err = decode_file(&bytes).unwrap_err().to_string();
+        assert!(err.contains("string references expand"), "{err}");
+        // A few references are fine.
+        f.rig.bones.truncate(3);
+        f.rig.slots.clear();
+        f.rig.attachments.clear();
+        f.rig.constraints.clear();
+        f.clips.clear();
+        f.ids = None;
+        f.bone_ids = None;
+        assert_eq!(decode_file(&encode_file(&f)).unwrap().rig.bones.len(), 3);
+    }
+
+    #[test]
     fn varints_round_trip_and_reject_overflow() {
         for v in [0u64, 1, 127, 128, 300, u32::MAX as u64, u64::MAX] {
             let mut e = Enc {
@@ -1716,7 +1834,7 @@ mod tests {
                 strs: Strings::default(),
             };
             e.uv(v);
-            let mut r = Rd { b: &e.b, strs: &[] };
+            let mut r = Rd::new(&e.b, &[]);
             assert_eq!(r.uv().unwrap(), v);
             r.done().unwrap();
         }
@@ -1726,27 +1844,13 @@ mod tests {
                 strs: Strings::default(),
             };
             e.iv(v);
-            let mut r = Rd { b: &e.b, strs: &[] };
+            let mut r = Rd::new(&e.b, &[]);
             assert_eq!(r.iv().unwrap(), v);
         }
         let too_long = [0xffu8; 11];
-        assert!(
-            Rd {
-                b: &too_long,
-                strs: &[]
-            }
-            .uv()
-            .is_err()
-        );
+        assert!(Rd::new(&too_long, &[]).uv().is_err());
         let overflow = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
-        assert!(
-            Rd {
-                b: &overflow,
-                strs: &[]
-            }
-            .uv()
-            .is_err()
-        );
+        assert!(Rd::new(&overflow, &[]).uv().is_err());
     }
 
     #[test]

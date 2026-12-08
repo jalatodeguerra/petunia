@@ -182,6 +182,13 @@ pub fn export_runtime(
         .rig
         .attachments
         .iter()
+        .chain(
+            scene
+                .rig
+                .skins
+                .iter()
+                .flat_map(|s| s.attachments.iter().map(|e| &e.payload)),
+        )
         .filter_map(|a| match &a.kind {
             CompiledAttachmentKind::Mesh(m) => Some(m.region as usize),
             _ => None,
@@ -255,11 +262,17 @@ pub fn export_runtime(
 
     // Fold raster tile origins into cel offsets.
     let mut rig = scene.rig.clone();
-    for a in &mut rig.attachments {
+    let skin_payloads = rig
+        .skins
+        .iter_mut()
+        .flat_map(|s| s.attachments.iter_mut().map(|e| &mut e.payload));
+    for a in rig.attachments.iter_mut().chain(skin_payloads) {
         if let CompiledAttachmentKind::Sequence { cels } = &mut a.kind {
             for c in cels {
-                let o = scene.regions[c.region as usize].origin;
-                c.offset += Vec2::new(o.0 as f32, o.1 as f32);
+                // Empty cels (a skin lacking a cel) have no region.
+                if let Some(r) = scene.regions.get(c.region as usize) {
+                    c.offset += Vec2::new(r.origin.0 as f32, r.origin.1 as f32);
+                }
             }
         }
     }

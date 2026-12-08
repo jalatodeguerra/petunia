@@ -307,7 +307,43 @@ fn mesh_skins() -> Fixture {
     let a = sprite(&mut b, Vec2::new(8.0, 0.0));
     put(&mut b, tall, hat, hat_att, a);
 
+    // Eye: a cel sequence driven by a cel track. The default skin has cels {cb, cc}; "red"
+    // swaps in {ca, cb} (cb with another image, ca only it has, cc missing so it falls back to
+    // the default's), which sort differently, so a cel key must follow the cel ID, not a position.
+    let (eye, eye_att) = slot_only(&mut b, "eye", spine);
+    let mut cel_ids: [CelId; 3] = [b.ids.mint(), b.ids.mint(), b.ids.mint()];
+    cel_ids.sort();
+    let [ca, cb, cc] = cel_ids;
+    let cel = |b: &mut Builder, x: f32| Cel {
+        source: CelSource::Asset {
+            asset: b.ids.mint(),
+            region: Some([0, 0, 16, 16]),
+            frame: None,
+        },
+        offset: Vec2::new(x, x * 0.5),
+    };
+    let seq = |cels| Attachment::Sequence {
+        cels,
+        local_transform: Transform2D::IDENTITY,
+        import: None,
+    };
+    let cels = [(cb, cel(&mut b, 1.0)), (cc, cel(&mut b, 2.0))].into();
+    put(&mut b, default, eye, eye_att, seq(cels));
+    let cels = [(ca, cel(&mut b, 3.0)), (cb, cel(&mut b, 4.0))].into();
+    put(&mut b, red, eye, eye_att, seq(cels));
+
     let skel: SkeletonId = b.ids.mint();
+    let mut blink = AnimationClip::new("blink", skel, Ticks(SEC), 60.0);
+    blink.looping = true;
+    blink.tracks.insert(
+        TrackTarget::Cel(eye, eye_att),
+        Track::Cel(vec![
+            Keyframe::stepped(Ticks(0), Some(cb)),
+            Keyframe::stepped(Ticks(SEC / 4), Some(cc)),
+            Keyframe::stepped(Ticks(SEC / 2), Some(ca)),
+            Keyframe::stepped(Ticks(SEC * 3 / 4), None),
+        ]),
+    );
     let mut sway = AnimationClip::new("sway", skel, Ticks(SEC), 60.0);
     sway.looping = true;
     sway.tracks.insert(
@@ -381,8 +417,29 @@ fn mesh_skins() -> Fixture {
             &[track("pose")],
             &[0.0, 0.2, 0.3, 0.5],
         ),
+        scenario(
+            "cels_default",
+            &[],
+            [1.0, 1.0],
+            &[track("blink")],
+            &[0.0, 0.3, 0.6, 0.8],
+        ),
+        scenario(
+            "cels_red_skin",
+            &["red"],
+            [1.0, 1.0],
+            &[track("blink")],
+            &[0.0, 0.3, 0.6, 0.8],
+        ),
+        scenario(
+            "cels_red_and_tall",
+            &["red", "tall"],
+            [-1.0, 1.0],
+            &[track("blink")],
+            &[0.0, 0.3, 0.6, 0.8],
+        ),
     ];
-    finish("mesh_skins", &mut b, vec![sway, pose], scenarios)
+    finish("mesh_skins", &mut b, vec![sway, pose, blink], scenarios)
 }
 
 // ------------------------------------------------------------------ rig 2
@@ -740,7 +797,11 @@ fn constraints_masks() -> Fixture {
 
 fn atlas_for(rig: &CompiledRig) -> Atlas {
     let mut n = 0usize;
-    let mut see = |r: u32| n = n.max(r as usize + 1);
+    let mut see = |r: u32| {
+        if r != CompiledCel::EMPTY_REGION {
+            n = n.max(r as usize + 1)
+        }
+    };
     for a in rig.attachments.iter().chain(
         rig.skins
             .iter()
@@ -768,6 +829,14 @@ fn atlas_for(rig: &CompiledRig) -> Atlas {
             })
             .collect(),
     }
+}
+
+fn region_sizes(atlas: &Atlas) -> Vec<[f32; 2]> {
+    atlas
+        .regions
+        .iter()
+        .map(|r| [r.original_size[0] as f32, r.original_size[1] as f32])
+        .collect()
 }
 
 fn rig_json(f: &Fixture) -> String {
@@ -805,8 +874,9 @@ fn generate(f: &Fixture) -> GoldenSet {
     let mut scenarios = f.scenarios.clone();
     // The goldens come from the file's rig (what runtimes will load), not the in-memory one.
     let loaded = v2::load_json(&rig_json(f)).unwrap();
+    let sizes = region_sizes(&atlas_for(&f.rig));
     for sc in &mut scenarios {
-        sc.frames = run_scenario(&loaded.0, &loaded.1, sc).unwrap();
+        sc.frames = run_scenario(&loaded.0, &loaded.1, sc, &sizes).unwrap();
     }
     GoldenSet {
         schema: SCHEMA,
@@ -852,8 +922,9 @@ fn conformance_goldens_are_current() {
         assert_eq!(committed.scenarios.len(), golden.scenarios.len());
         // Core's evaluator still produces the committed frames.
         let (rig, clips) = v2::load_json(&committed_rig(&f)).unwrap();
+        let sizes = region_sizes(&v2::parse_json(&committed_rig(&f)).unwrap().atlas);
         for sc in &committed.scenarios {
-            let frames = run_scenario(&rig, &clips, sc).unwrap();
+            let frames = run_scenario(&rig, &clips, sc, &sizes).unwrap();
             let diffs = compare_scenario(sc, &frames, committed.tolerance);
             assert!(
                 diffs.is_empty(),
@@ -901,4 +972,26 @@ fn fixtures_exercise_the_advertised_features() {
         .map(|f| f.events.len())
         .sum();
     assert!(fired >= 3, "events fired: {fired}");
+}
+
+#[test]
+fn skin_sequences_use_the_canonical_cel_order() {
+    let f = mesh_skins();
+    let rig = &f.rig;
+    let eye = rig.slot_index("eye").unwrap();
+    let ai = rig.slots[eye as usize].default_attachment.unwrap() as usize;
+    // Default cels first, then the cel only "red" has.
+    assert_eq!(rig.ids.as_ref().unwrap().cels[ai].len(), 3);
+    let CompiledAttachmentKind::Sequence { cels: def } = &rig.attachments[ai].kind else {
+        panic!()
+    };
+    let red = rig.with_skins(&[rig.skin_index("red").unwrap()]);
+    let CompiledAttachmentKind::Sequence { cels: red } = &red.attachments[ai].kind else {
+        panic!()
+    };
+    assert_eq!(red.len(), 3);
+    // cb: red's own image; cc: missing in red, the default's; ca: red only.
+    assert_ne!(red[0].region, def[0].region);
+    assert_eq!(red[1], def[1]);
+    assert_ne!(red[2].region, CompiledCel::EMPTY_REGION);
 }

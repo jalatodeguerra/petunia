@@ -171,7 +171,10 @@ pub fn region_sources(doc: &Document, skeleton: SkeletonId, rig: &CompiledRig) -
         return Vec::new();
     };
     // The default skin's payloads, then every other skin's replacements: all of them can show.
-    let mut visit = |kind: &CompiledAttachmentKind, payload: &Attachment| match (kind, payload) {
+    let mut visit = |kind: &CompiledAttachmentKind,
+                     payload: &Attachment,
+                     cel_ids: &[petunia_core::id::CelId]| match (kind, payload)
+    {
         (
             CompiledAttachmentKind::Sprite { region, .. },
             Attachment::Sprite {
@@ -199,8 +202,12 @@ pub fn region_sources(doc: &Document, skeleton: SkeletonId, rig: &CompiledRig) -
             },
         ),
         (CompiledAttachmentKind::Sequence { cels }, Attachment::Sequence { cels: src, .. }) => {
-            // Compiled cels follow the authoring cel order.
-            for (cc, cel) in cels.iter().zip(src.values()) {
+            // Compiled cels follow the attachment's canonical cel-ID order (see `RigIds::cels`);
+            // a cel the payload lacks is a fallback or empty and is covered elsewhere.
+            for (cc, cid) in cels.iter().zip(cel_ids) {
+                let Some(cel) = src.get(cid) else {
+                    continue;
+                };
                 let s = match &cel.source {
                     CelSource::Asset { asset, region, .. } => CelSource::Asset {
                         asset: *asset,
@@ -219,7 +226,7 @@ pub fn region_sources(doc: &Document, skeleton: SkeletonId, rig: &CompiledRig) -
             continue;
         };
         if let Some(payload) = sk.attachment(sk.default_skin, slot, aid) {
-            visit(&att.kind, payload);
+            visit(&att.kind, payload, &ids.cels[i]);
         }
     }
     for (skin_id, skin) in ids.skins.iter().zip(&rig.skins) {
@@ -231,7 +238,7 @@ pub fn region_sources(doc: &Document, skeleton: SkeletonId, rig: &CompiledRig) -
                 continue;
             };
             if let Some(payload) = authoring.attachments.get(&(slot, aid)) {
-                visit(&e.payload.kind, payload);
+                visit(&e.payload.kind, payload, &ids.cels[e.attachment as usize]);
             }
         }
     }

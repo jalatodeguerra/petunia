@@ -2,8 +2,11 @@ mod common;
 use common::*;
 
 use petunia_bake::*;
+use petunia_core::id::SkinId;
+use petunia_core::math::Transform2D;
 use petunia_core::runtime::CompiledAttachmentKind;
 use petunia_core::runtime_format::v2;
+use petunia_core::skeleton::Skin;
 
 const SKIN_GREEN: [u8; 4] = [10, 200, 30, 255];
 
@@ -397,4 +400,116 @@ fn non_default_skin_images_get_atlas_regions() {
     let r = &ex.file.atlas.regions[region as usize];
     assert_eq!(r.original_size, [6, 4]);
     assert_eq!(region_pixels(&ex, region as usize).pixel(0, 0), SKIN_GREEN);
+}
+
+/// Add `skin` to the fixture's skeleton and return the body placeholder and the skin's id.
+fn add_skin(f: &mut Fixture, skin: Skin) {
+    let id: SkinId = f.ids.mint();
+    f.doc
+        .skeletons
+        .get_mut(&f.sk)
+        .unwrap()
+        .skins
+        .insert(id, skin);
+}
+
+#[test]
+fn skin_only_meshes_keep_their_whole_image() {
+    use petunia_core::id::AssetId;
+    use petunia_core::skeleton::Attachment;
+    let mut f = fixture();
+    // A transparent 10x10 image with one opaque pixel in the middle: trimming would crop it.
+    let tex: AssetId = f.ids.mint();
+    let mut img = Image::new(10, 10);
+    img.set_pixel(5, 5, [200, 0, 0, 255]);
+    f.images.insert(tex, img);
+    let body_att = {
+        let sk = &f.doc.skeletons[&f.sk];
+        let d = &sk.skins[&sk.default_skin];
+        d.attachments
+            .keys()
+            .find(|(s, _)| *s == f.body_slot)
+            .copied()
+            .unwrap()
+    };
+    let mut skin = Skin {
+        name: "meshy".into(),
+        attachments: Default::default(),
+    };
+    let v = |x: f32, y: f32| glam::Vec2::new(x, y);
+    skin.attachments.insert(
+        body_att,
+        Attachment::Mesh {
+            asset: tex,
+            region: None,
+            vertices: vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)],
+            uvs: vec![v(0.0, 1.0), v(1.0, 1.0), v(1.0, 0.0), v(0.0, 0.0)],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            hull: 4,
+            weights: Vec::new(),
+            bind: None,
+            local_transform: Transform2D::IDENTITY,
+            import: None,
+        },
+    );
+    add_skin(&mut f, skin);
+    let ex = export_runtime(&f.doc, f.sk, None, &f.images, &Default::default()).unwrap();
+    let (rig, _) = v2::load_json(&ex.json).unwrap();
+    let CompiledAttachmentKind::Mesh(m) = &rig.skins[0].attachments[0].payload.kind else {
+        panic!("skin payload is a mesh");
+    };
+    let r = &ex.file.atlas.regions[m.region as usize];
+    assert_eq!(r.trim_offset, [0, 0], "a skin's mesh region is not trimmed");
+    assert_eq!(r.rect[2..], [10, 10]);
+}
+
+#[test]
+fn skin_raster_cels_fold_their_tile_origin_into_the_offset() {
+    use petunia_core::doc::{RasterImage, TileCoord, TileData};
+    use petunia_core::id::{CelId, ImageId};
+    use petunia_core::skeleton::{Attachment, Cel, CelSource};
+    let mut f = fixture();
+    // Tile (-1, 0): paint its last column, so the raster content starts at x = -1.
+    let mut tile = TileData::transparent();
+    tile.0[(63 * 4)..(63 * 4 + 4)].copy_from_slice(&[9, 8, 7, 255]);
+    let mut raster = RasterImage::default();
+    raster.tiles.insert(TileCoord { x: -1, y: 0 }, tile);
+    let img: ImageId = f.ids.mint();
+    f.doc.images.insert(img, raster);
+    let cid: CelId = f.ids.mint();
+    let mut skin = Skin {
+        name: "drawn".into(),
+        attachments: Default::default(),
+    };
+    skin.attachments.insert(
+        (f.cel_slot, f.cel_att),
+        Attachment::Sequence {
+            cels: [(
+                cid,
+                Cel {
+                    source: CelSource::Raster(img),
+                    offset: glam::Vec2::new(20.0, 3.0),
+                },
+            )]
+            .into(),
+            local_transform: Transform2D::IDENTITY,
+            import: None,
+        },
+    );
+    add_skin(&mut f, skin);
+    let scene = Scene::new(&f.doc, f.sk, &f.images).unwrap();
+    let ex = export_runtime(&f.doc, f.sk, None, &f.images, &Default::default()).unwrap();
+    let (rig, _) = v2::load_json(&ex.json).unwrap();
+    let CompiledAttachmentKind::Sequence { cels } = &rig.skins[0].attachments[0].payload.kind
+    else {
+        panic!("skin payload is a sequence");
+    };
+    // Canonical order: the default skin's three cels, then the skin's own.
+    let cel = cels.last().unwrap();
+    let origin = scene.regions[cel.region as usize].origin;
+    assert_ne!(origin, (0, 0), "the tile origin is not zero");
+    assert_eq!(
+        cel.offset,
+        glam::Vec2::new(20.0 + origin.0 as f32, 3.0 + origin.1 as f32)
+    );
 }

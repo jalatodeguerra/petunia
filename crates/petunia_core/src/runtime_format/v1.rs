@@ -780,6 +780,13 @@ pub(crate) fn check_sorted<T>(keys: &[Key<T>], what: &str) -> Result<(), FormatE
             "{what}: keys must be sorted by time with unique times"
         ));
     }
+    let finite = |h: &Option<[f32; 2]>| h.is_none_or(|h| h[0].is_finite() && h[1].is_finite());
+    if keys
+        .iter()
+        .any(|k| !finite(&k.in_handle) || !finite(&k.out_handle))
+    {
+        return bad(format!("{what}: non-finite bezier handle"));
+    }
     Ok(())
 }
 
@@ -830,6 +837,12 @@ pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
             return bad("color track: slot out of range");
         }
         check_sorted(&t.keys, "color track")?;
+        if t.keys
+            .iter()
+            .any(|k| k.value.iter().any(|v| !v.is_finite()))
+        {
+            return bad("color track: non-finite value");
+        }
         out.color_tracks.push(rt::ColorTrack {
             slot: t.slot,
             keys: keys_from(&t.keys, |v| *v),
@@ -855,6 +868,9 @@ pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
                 return bad("constraint track: constraint out of range");
             }
             check_sorted(&t.keys, "constraint track")?;
+            if t.keys.iter().any(|k| !k.value.is_finite()) {
+                return bad("constraint track: non-finite value");
+            }
             dst.push(ConstraintScalarTrack {
                 constraint: t.constraint,
                 keys: keys_from(&t.keys, |v| *v),
@@ -886,6 +902,9 @@ pub fn clip_from_v1(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
     });
     if c.events.windows(2).any(|w| w[0].time > w[1].time) {
         return bad("events must be sorted by time");
+    }
+    if c.events.iter().any(|e| !e.float.is_finite()) {
+        return bad("event: non-finite float");
     }
     out.events = c
         .events

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::eval::{
     ClipSample, InstanceState, PoseBuffer, SampleMode, evaluate, hitbox_world, skin_slot_mesh,
 };
-use crate::runtime::{CompiledAttachmentKind, CompiledClip, CompiledRig};
+use crate::runtime::{CompiledAttachmentKind, CompiledCel, CompiledClip, CompiledRig};
 
 pub const SCHEMA: u32 = 1;
 /// Absolute-or-relative tolerance every runtime is held to: `|a - b| <= tol * max(1, |a|)`.
@@ -82,6 +82,24 @@ pub struct Frame {
     /// Clip groups in this frame's draw order: a base slot and the clipping slots drawn on it.
     pub clip_groups: Vec<ClipGroup>,
     pub events: Vec<EventOut>,
+    /// Every slot showing a sprite or a non-empty cel: the cel index, the atlas region and the
+    /// image quad in world space, so skin swaps and cel tracks are compared by what they show.
+    #[serde(default)]
+    pub sprites: Vec<SpriteOut>,
+}
+
+/// A sprite or cel quad of one slot.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct SpriteOut {
+    pub slot: u16,
+    pub attachment: u16,
+    /// The slot's cel index (`PoseBuffer::cels`); `-1` for a sprite.
+    pub cel: i32,
+    /// Atlas region index shown.
+    pub region: u32,
+    /// World-space (Y up) corners of the region image, original (untrimmed) size: top-left,
+    /// top-right, bottom-right, bottom-left.
+    pub corners: [[f32; 2]; 4],
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -154,7 +172,15 @@ pub fn mat6(a: &glam::Affine3A) -> [f32; 6] {
 }
 
 /// Core's reference [`Frame`] for an evaluated pose.
-pub fn frame_of(rig: &CompiledRig, clips: &[&CompiledClip], pose: &PoseBuffer, time: f64) -> Frame {
+///
+/// `region_sizes` is the original (untrimmed) pixel size per atlas region.
+pub fn frame_of(
+    rig: &CompiledRig,
+    clips: &[&CompiledClip],
+    pose: &PoseBuffer,
+    time: f64,
+    region_sizes: &[[f32; 2]],
+) -> Frame {
     let mut f = Frame {
         time,
         bone_world: pose.world.iter().map(|w| mat6(&w.affine)).collect(),
@@ -174,6 +200,49 @@ pub fn frame_of(rig: &CompiledRig, clips: &[&CompiledClip], pose: &PoseBuffer, t
                 vertices: verts.iter().map(|v| v.to_array()).collect(),
             });
         }
+    }
+    for s in 0..rig.slots.len() {
+        let Some(ai) = pose.attachments.get(s).copied().flatten() else {
+            continue;
+        };
+        let Some(att) = rig.attachments.get(ai as usize) else {
+            continue;
+        };
+        let (cel, region, corner) = match &att.kind {
+            CompiledAttachmentKind::Sprite { region, pivot } => (-1, *region, [-pivot.x, -pivot.y]),
+            CompiledAttachmentKind::Sequence { cels } => {
+                let c = pose.cels.get(s).copied().unwrap_or(-1);
+                match usize::try_from(c).ok().and_then(|c| cels.get(c)) {
+                    Some(cel) if cel.region != CompiledCel::EMPTY_REGION => {
+                        (c, cel.region, [cel.offset.x, cel.offset.y])
+                    }
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let Some(size) = region_sizes.get(region as usize) else {
+            continue;
+        };
+        let bone = rig.slots[s].bone as usize;
+        let a = pose.world[bone].affine * att.local_transform.to_affine();
+        // Image pixels are Y down from the corner; attachment space is Y up.
+        let pt = |u: f32, v: f32| {
+            let p = a.transform_point3(glam::Vec3::new(corner[0] + u, -(corner[1] + v), 0.0));
+            [p.x, p.y]
+        };
+        f.sprites.push(SpriteOut {
+            slot: s as u16,
+            attachment: ai,
+            cel,
+            region,
+            corners: [
+                pt(0.0, 0.0),
+                pt(size[0], 0.0),
+                pt(size[0], size[1]),
+                pt(0.0, size[1]),
+            ],
+        });
     }
     for (i, att) in rig.attachments.iter().enumerate() {
         if let CompiledAttachmentKind::Hitbox { name, .. } = &att.kind {
@@ -218,6 +287,7 @@ pub fn run_scenario(
     rig: &CompiledRig,
     clips: &[CompiledClip],
     sc: &Scenario,
+    region_sizes: &[[f32; 2]],
 ) -> Result<Vec<Frame>, String> {
     let rig = scenario_rig(rig, sc)?;
     let mut specs: Vec<(&CompiledClip, Option<u16>, &TrackSpec)> = Vec::new();
@@ -258,7 +328,7 @@ pub fn run_scenario(
             .collect();
         evaluate(&rig, &samples, &mut pose, &mut state, t - prev);
         prev = t;
-        frames.push(frame_of(&rig, &refs, &pose, t));
+        frames.push(frame_of(&rig, &refs, &pose, t, region_sizes));
     }
     Ok(frames)
 }
@@ -368,6 +438,30 @@ fn cmp_frames(e: &Frame, a: &Frame, tol: f32, out: &mut Vec<String>) {
                 &format!("{t} mesh slot {} vertices", x.slot),
                 &flat2(&x.vertices),
                 &flat2(&y.vertices),
+                tol,
+                out,
+            );
+        }
+    }
+    if e.sprites.len() != a.sprites.len() {
+        out.push(format!(
+            "{t} sprite count: expected {}, got {}",
+            e.sprites.len(),
+            a.sprites.len()
+        ));
+    } else {
+        for (x, y) in e.sprites.iter().zip(&a.sprites) {
+            if (x.slot, x.attachment, x.cel, x.region) != (y.slot, y.attachment, y.cel, y.region) {
+                out.push(format!(
+                    "{t} slot {} sprite: expected attachment {} cel {} region {}, got attachment {} cel {} region {}",
+                    x.slot, x.attachment, x.cel, x.region, y.attachment, y.cel, y.region
+                ));
+                continue;
+            }
+            cmp_floats(
+                &format!("{t} slot {} sprite corners", x.slot),
+                &flat2(&x.corners),
+                &flat2(&y.corners),
                 tol,
                 out,
             );

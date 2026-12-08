@@ -117,6 +117,21 @@
       {
         "name": "hat",
         "bone": 1,
+        "default_attachment": 5,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "eye",
+        "bone": 1,
         "default_attachment": 4,
         "color": [
           1.0,
@@ -454,6 +469,37 @@
         }
       },
       {
+        "slot": 4,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sequence",
+          "cels": [
+            {
+              "region": 3,
+              "offset": [
+                1.0,
+                0.5
+              ]
+            },
+            {
+              "region": 4,
+              "offset": [
+                2.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      {
         "slot": 3,
         "transform": {
           "x": 0.0,
@@ -474,7 +520,8 @@
       0,
       1,
       2,
-      3
+      3,
+      4
     ],
     "constraints": [],
     "events": [],
@@ -495,7 +542,7 @@
             },
             "kind": {
               "type": "mesh",
-              "region": 3,
+              "region": 5,
               "vertices": [
                 [
                   -8.0,
@@ -629,10 +676,48 @@
             },
             "kind": {
               "type": "sprite",
-              "region": 4,
+              "region": 8,
               "pivot": [
                 8.0,
                 16.0
+              ]
+            }
+          },
+          {
+            "attachment": 4,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "rotation": 0.0,
+              "scale_x": 1.0,
+              "scale_y": 1.0,
+              "shear_x": 0.0,
+              "shear_y": 0.0
+            },
+            "kind": {
+              "type": "sequence",
+              "cels": [
+                {
+                  "region": 7,
+                  "offset": [
+                    4.0,
+                    2.0
+                  ]
+                },
+                {
+                  "region": 4,
+                  "offset": [
+                    2.0,
+                    1.0
+                  ]
+                },
+                {
+                  "region": 6,
+                  "offset": [
+                    3.0,
+                    1.5
+                  ]
+                }
               ]
             }
           }
@@ -654,7 +739,7 @@
             },
             "kind": {
               "type": "mesh",
-              "region": 5,
+              "region": 9,
               "vertices": [
                 [
                   0.0,
@@ -751,7 +836,7 @@
             }
           },
           {
-            "attachment": 4,
+            "attachment": 5,
             "transform": {
               "x": 0.0,
               "y": 0.0,
@@ -763,7 +848,7 @@
             },
             "kind": {
               "type": "sprite",
-              "region": 6,
+              "region": 10,
               "pivot": [
                 8.0,
                 0.0
@@ -1016,7 +1101,7 @@
           "keys": [
             {
               "time": 0,
-              "value": 4,
+              "value": 5,
               "curve": "stepped"
             },
             {
@@ -1029,6 +1114,48 @@
       ],
       "color_tracks": [],
       "cel_tracks": [],
+      "deform_tracks": [],
+      "ik_mix_tracks": [],
+      "ik_softness_tracks": [],
+      "ik_flags_tracks": [],
+      "draw_order": [],
+      "events": []
+    },
+    {
+      "name": "blink",
+      "duration": 6000,
+      "looping": true,
+      "bone_tracks": [],
+      "attachment_tracks": [],
+      "color_tracks": [],
+      "cel_tracks": [
+        {
+          "slot": 4,
+          "attachment": 4,
+          "keys": [
+            {
+              "time": 0,
+              "value": 0,
+              "curve": "stepped"
+            },
+            {
+              "time": 1500,
+              "value": 1,
+              "curve": "stepped"
+            },
+            {
+              "time": 3000,
+              "value": 2,
+              "curve": "stepped"
+            },
+            {
+              "time": 4500,
+              "value": -1,
+              "curve": "stepped"
+            }
+          ]
+        }
+      ],
       "deform_tracks": [],
       "ik_mix_tracks": [],
       "ik_softness_tracks": [],
@@ -1169,6 +1296,78 @@
           16,
           16
         ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          112,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          0,
+          16,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          16,
+          16,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          32,
+          16,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
       }
     ]
   },
@@ -1189,13 +1388,15 @@
       "3fdabe86cbbeaa11",
       "69c3a27688795369",
       "eb0354df4a45b34e",
-      "8c5c906b1aeb85f8"
+      "8c5c906b1aeb85f8",
+      "6c7c5b1c60b890ff"
     ],
     "attachments": [
       "225ec07a99506761",
       "77cbc4a133c2d0f6",
       "1a82e79b05b5faeb",
       "df0f9924a3016430",
+      "e70cd6df5d49ce30",
       "e12e5d006cd3d6af"
     ],
     "skins": [
@@ -1203,8 +1404,9 @@
       "acb06798004bbc2f"
     ],
     "clips": [
-      "e70cd6df5d49ce30",
-      "f5d81f333a1fb9e9"
+      "4857c52e70ded4d2",
+      "8eb67bb2bf528e01",
+      "9b5554bef5ebf42b"
     ]
   }
 }

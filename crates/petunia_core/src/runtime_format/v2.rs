@@ -127,6 +127,30 @@ impl IdTable {
             .collect()
     }
 
+    /// Like [`IdTable::remap`] for attachments. An attachment placeholder ID is only unique
+    /// within its slot, so entries are matched on the `(slot ID, attachment ID)` pair; the slot
+    /// of each attachment index comes from the rig (`CompiledAttachment::slot`). An entry whose
+    /// slot ID or attachment ID is missing from its table maps to `None`.
+    pub fn remap_attachments(
+        old: &IdTable,
+        old_rig: &CompiledRig,
+        new: &IdTable,
+        new_rig: &CompiledRig,
+    ) -> Vec<Option<u16>> {
+        let pair = |t: &IdTable, rig: &CompiledRig, i: usize| -> Option<(String, String)> {
+            let att = t.attachments.get(i)?;
+            let slot = t.slots.get(rig.attachments.get(i)?.slot as usize)?;
+            Some((slot.clone(), att.clone()))
+        };
+        let by_pair: std::collections::BTreeMap<(String, String), u16> =
+            (0..new.attachments.len().min(u16::MAX as usize + 1))
+                .filter_map(|i| Some((pair(new, new_rig, i)?, i as u16)))
+                .collect();
+        (0..old.attachments.len())
+            .map(|i| pair(old, old_rig, i).and_then(|p| by_pair.get(&p).copied()))
+            .collect()
+    }
+
     fn check(&self, rig: &CompiledRig, clips: usize) -> Result<(), FormatError> {
         let lists: [(&str, &Vec<String>, usize); 8] = [
             ("bones", &self.bones, rig.bones.len()),
@@ -146,9 +170,15 @@ impl IdTable {
                 return bad(format!("ids.{what} length does not match the {what} count"));
             }
             let mut seen = std::collections::BTreeSet::new();
-            for id in list {
+            for (i, id) in list.iter().enumerate() {
+                // An attachment ID is slot-local: the same placeholder may be used in two slots.
+                let scope = if what == "attachments" {
+                    rig.attachments.get(i).map_or(0, |a| a.slot as usize)
+                } else {
+                    0
+                };
                 match id_from_hex(id) {
-                    Some(v) if seen.insert(v) => {}
+                    Some(v) if seen.insert((scope, v)) => {}
                     Some(_) => return bad(format!("ids.{what} lists an ID twice")),
                     None => return bad(format!("ids.{what} has a malformed ID")),
                 }
@@ -1162,7 +1192,11 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
     for kind in payloads {
         let regions: Vec<u32> = match kind {
             CompiledAttachmentKind::Sprite { region, .. } => vec![*region],
-            CompiledAttachmentKind::Sequence { cels } => cels.iter().map(|c| c.region).collect(),
+            CompiledAttachmentKind::Sequence { cels } => cels
+                .iter()
+                .map(|c| c.region)
+                .filter(|r| *r != CompiledCel::EMPTY_REGION)
+                .collect(),
             CompiledAttachmentKind::Mesh(m) => vec![m.region],
             CompiledAttachmentKind::Hitbox { .. } => Vec::new(),
         };

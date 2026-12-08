@@ -53,9 +53,20 @@ pub struct CompiledSlot {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct CompiledCel {
-    /// Atlas region index. Linked cels share one region.
+    /// Atlas region index. Linked cels share one region. [`CompiledCel::EMPTY_REGION`] marks a
+    /// cel that shows nothing (a skin that lacks a cel its attachment's other skins have).
     pub region: u32,
     pub offset: Vec2,
+}
+
+impl CompiledCel {
+    /// `region` of a cel that draws nothing.
+    pub const EMPTY_REGION: u32 = u32::MAX;
+    /// A cel that draws nothing.
+    pub const EMPTY: CompiledCel = CompiledCel {
+        region: Self::EMPTY_REGION,
+        offset: Vec2::ZERO,
+    };
 }
 
 /// One influence of a mesh vertex: an entry of the mesh's bind list and its weight.
@@ -896,6 +907,10 @@ pub fn compile_rig_with(
     // shows nothing there) after the default skin's, then each skin's entries become overrides.
     let mut skin_ids: Vec<SkinId> = Vec::new();
     let mut skins: Vec<CompiledSkin> = Vec::new();
+    /// A skin's replaced attachments before their cels are put in canonical order.
+    type LoweredSkin = (String, Vec<(u16, CompiledAttachment, Vec<CelId>)>);
+    let mut lowered_skins: Vec<LoweredSkin> = Vec::new();
+    let cel_ids_default = cel_ids.clone();
     let mut extra: Vec<(&(SlotId, AttachmentId), &Attachment)> = sk
         .skins
         .iter()
@@ -922,22 +937,65 @@ pub fn compile_rig_with(
         if skins.len() >= u16::MAX as usize {
             return Err(CompileError::TooMany("skins"));
         }
-        let mut entries: Vec<SkinAttachment> = Vec::new();
+        let mut entries: Vec<(u16, CompiledAttachment, Vec<CelId>)> = Vec::new();
         for ((slot, aid), att) in &other.attachments {
             let Some(&ai) = att_index.get(&(*slot, *aid)) else {
                 continue; // a slot that no longer exists
             };
-            let (payload, _) = lower(*slot, *aid, att)?;
-            entries.push(SkinAttachment {
+            let (payload, ids) = lower(*slot, *aid, att)?;
+            // Canonical cel order of this attachment index: the default skin's cels first,
+            // then the cels only other skins have.
+            if matches!(payload.kind, CompiledAttachmentKind::Sequence { .. }) {
+                for c in &ids {
+                    if !cel_ids[ai as usize].contains(c) {
+                        cel_ids[ai as usize].push(*c);
+                    }
+                }
+            }
+            entries.push((ai, payload, ids));
+        }
+        skin_ids.push(*sid);
+        lowered_skins.push((other.name.clone(), entries));
+    }
+    // Every skin's sequence is laid out in the canonical order, so a cel key means the same cel
+    // whichever skin is active. A cel a skin lacks falls back to the default skin's cel with
+    // that ID, or to an empty cel.
+    for (name, entries) in lowered_skins {
+        let mut out: Vec<SkinAttachment> = Vec::new();
+        for (ai, mut payload, ids) in entries {
+            if let CompiledAttachmentKind::Sequence { cels } = &mut payload.kind {
+                let canon = &cel_ids[ai as usize];
+                let default_cels = match &attachments[ai as usize].kind {
+                    CompiledAttachmentKind::Sequence { cels } => cels.as_slice(),
+                    _ => &[],
+                };
+                let own = core::mem::take(cels);
+                *cels = canon
+                    .iter()
+                    .map(|c| {
+                        if let Some(i) = ids.iter().position(|x| x == c) {
+                            own[i].clone()
+                        } else if let Some(dc) = cel_ids_default
+                            .get(ai as usize)
+                            .and_then(|d| d.iter().position(|x| x == c))
+                            .and_then(|i| default_cels.get(i))
+                        {
+                            dc.clone()
+                        } else {
+                            CompiledCel::EMPTY
+                        }
+                    })
+                    .collect();
+            }
+            out.push(SkinAttachment {
                 attachment: ai,
                 payload,
             });
         }
-        entries.sort_by_key(|e| e.attachment);
-        skin_ids.push(*sid);
+        out.sort_by_key(|e| e.attachment);
         skins.push(CompiledSkin {
-            name: other.name.clone(),
-            attachments: entries,
+            name,
+            attachments: out,
         });
     }
 
