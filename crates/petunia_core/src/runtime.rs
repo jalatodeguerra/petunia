@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use glam::{Affine2, Affine3A, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::clip::{AnimationClip, HandleKind, IkFlags, Keyframe, Track, TrackTarget};
+use crate::clip::{
+    AnimationClip, ConstraintChannel, HandleKind, IkFlags, Keyframe, Track, TrackTarget,
+};
 use crate::id::*;
 use crate::math::{InheritMode, Transform2D};
 use crate::skeleton::BlendMode;
@@ -144,6 +146,88 @@ pub enum CompiledConstraint {
         softness: f32,
         flags: IkFlags,
     },
+    /// FABRIK chain. `chain` holds rig bone indices, root to tip, each the parent of the next.
+    Fabrik {
+        name: String,
+        chain: Vec<u16>,
+        target: u16,
+        iterations: u32,
+        tolerance: f32,
+        mix: f32,
+        stretch: bool,
+    },
+    /// Transform constraint. `mix` and `offset` are in `TransformChannels` order
+    /// (rotation, x, y, scale x, scale y, shear y).
+    Transform {
+        name: String,
+        bones: Vec<u16>,
+        target: u16,
+        mix: [f32; 6],
+        offset: [f32; 6],
+        local: bool,
+    },
+}
+
+/// Largest FABRIK pass count a runtime accepts (same as `skeleton::MAX_FABRIK_ITERATIONS`).
+pub const MAX_FABRIK_ITERATIONS: u32 = 256;
+
+impl CompiledConstraint {
+    pub fn name(&self) -> &str {
+        match self {
+            CompiledConstraint::TwoBoneIk { name, .. }
+            | CompiledConstraint::Fabrik { name, .. }
+            | CompiledConstraint::Transform { name, .. } => name,
+        }
+    }
+
+    /// Rig bone indices this constraint writes to.
+    pub fn driven_bones(&self) -> Vec<u16> {
+        match self {
+            CompiledConstraint::TwoBoneIk { parent, child, .. } => vec![*parent, *child],
+            CompiledConstraint::Fabrik { chain, .. } => chain.clone(),
+            CompiledConstraint::Transform { bones, .. } => bones.clone(),
+        }
+    }
+
+    pub fn target(&self) -> u16 {
+        match self {
+            CompiledConstraint::TwoBoneIk { target, .. }
+            | CompiledConstraint::Fabrik { target, .. }
+            | CompiledConstraint::Transform { target, .. } => *target,
+        }
+    }
+}
+
+/// A resolved bone mask: which bones a masked [`crate::eval::ClipSample`] may affect. Built by
+/// [`CompiledBoneMask::new`], which also derives the slots and constraints it covers.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CompiledBoneMask {
+    pub name: String,
+    /// One flag per rig bone (descendants already included).
+    pub bones: Vec<bool>,
+    /// A slot is covered when its bone is.
+    pub slots: Vec<bool>,
+    /// A constraint is covered when every bone it drives is.
+    pub constraints: Vec<bool>,
+}
+
+impl CompiledBoneMask {
+    /// `bones` is one flag per rig bone; slots and constraints are derived from `rig`.
+    pub fn new(name: String, bones: Vec<bool>, rig: &CompiledRig) -> Self {
+        let covered = |b: u16| bones.get(b as usize).copied().unwrap_or(false);
+        let slots = rig.slots.iter().map(|s| covered(s.bone)).collect();
+        let constraints = rig
+            .constraints
+            .iter()
+            .map(|c| c.driven_bones().into_iter().all(covered))
+            .collect();
+        Self {
+            name,
+            bones,
+            slots,
+            constraints,
+        }
+    }
 }
 
 /// Stable-ID lookup tables used to compile clips. Present only on rigs built
@@ -158,6 +242,8 @@ pub struct RigIds {
     pub cels: Vec<Vec<CelId>>,
     /// In evaluation order.
     pub constraints: Vec<ConstraintId>,
+    /// In `BoneMaskId` order, matching `CompiledRig::masks`.
+    pub masks: Vec<BoneMaskId>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -175,6 +261,8 @@ pub struct CompiledRig {
     pub slot_lookup: BTreeMap<String, u16>,
     /// Event definitions, in `EventId` order.
     pub events: Vec<CompiledEventDef>,
+    /// Bone masks, in `BoneMaskId` order. `ClipSample::mask` indexes this list.
+    pub masks: Vec<CompiledBoneMask>,
     pub ids: Option<RigIds>,
 }
 
@@ -184,6 +272,13 @@ impl CompiledRig {
     }
     pub fn slot_index(&self, name: &str) -> Option<u16> {
         self.slot_lookup.get(name).copied()
+    }
+    /// Index of the first bone mask with this name, for `ClipSample::with_mask`.
+    pub fn mask_index(&self, name: &str) -> Option<u16> {
+        self.masks
+            .iter()
+            .position(|m| m.name == name)
+            .map(|i| i as u16)
     }
     /// Rebuild the name lookup tables (first bone/slot with a name wins).
     pub fn rebuild_lookups(&mut self) {
@@ -259,6 +354,17 @@ pub enum CompileError {
     ClipWithoutBase(SlotId),
     /// A deform key does not hold one offset per vertex of its mesh.
     DeformLength(String),
+    /// A constraint breaks an invariant (chain not a parent chain, target inside the chain,
+    /// bad iteration count, ...).
+    ConstraintInvalid {
+        constraint: ConstraintId,
+        reason: String,
+    },
+    /// A bone mask lists a bone the skeleton does not have.
+    MaskDanglingBone {
+        mask: BoneMaskId,
+        bone: BoneId,
+    },
 }
 
 impl core::fmt::Display for CompileError {
@@ -755,6 +861,15 @@ pub fn compile_rig_with(
                 });
             }
         }
+        // The IK arm reports its own, more specific errors.
+        if !matches!(c, Constraint::TwoBoneIk { .. }) {
+            if let Some(reason) = crate::doc::validate::constraint_problem(sk, c) {
+                return Err(CompileError::ConstraintInvalid {
+                    constraint: *cid,
+                    reason,
+                });
+            }
+        }
         match c {
             Constraint::TwoBoneIk {
                 name,
@@ -792,6 +907,38 @@ pub fn compile_rig_with(
                     },
                 });
             }
+            Constraint::Fabrik {
+                name,
+                chain,
+                target_bone,
+                iterations,
+                tolerance,
+                mix,
+                stretch,
+            } => constraints.push(CompiledConstraint::Fabrik {
+                name: name.clone(),
+                chain: chain.iter().map(|b| index[b]).collect(),
+                target: index[target_bone],
+                iterations: *iterations,
+                tolerance: *tolerance,
+                mix: *mix,
+                stretch: *stretch,
+            }),
+            Constraint::Transform {
+                name,
+                bones: driven,
+                target_bone,
+                mix,
+                offset,
+                local,
+            } => constraints.push(CompiledConstraint::Transform {
+                name: name.clone(),
+                bones: driven.iter().map(|b| index[b]).collect(),
+                target: index[target_bone],
+                mix: mix.to_array(),
+                offset: offset.to_array(),
+                local: *local,
+            }),
         }
     }
 
@@ -806,6 +953,7 @@ pub fn compile_rig_with(
         constraints,
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
+        masks: Vec::new(),
         events: sk
             .events
             .values()
@@ -822,10 +970,36 @@ pub fn compile_rig_with(
             attachments: att_ids,
             cels: cel_ids,
             constraints: sk.constraint_order.clone(),
+            masks: sk.masks.keys().copied().collect(),
         }),
     };
+    // Masks need the finished slots and constraints to derive what they cover.
+    let masks = sk
+        .masks
+        .iter()
+        .map(|(mid, m)| {
+            if let Some(b) = m.bones.iter().find(|b| !sk.bones.contains_key(b)) {
+                return Err(CompileError::MaskDanglingBone {
+                    mask: *mid,
+                    bone: *b,
+                });
+            }
+            let covered = m.resolve(sk);
+            let flags = rig_bone_order(&rig)
+                .iter()
+                .map(|b| covered.contains(b))
+                .collect();
+            Ok(CompiledBoneMask::new(m.name.clone(), flags, &rig))
+        })
+        .collect::<Result<Vec<_>, CompileError>>()?;
+    rig.masks = masks;
     rig.rebuild_lookups();
     Ok((rig, warnings))
+}
+
+#[cfg(feature = "authoring")]
+fn rig_bone_order(rig: &CompiledRig) -> &[BoneId] {
+    rig.ids.as_ref().map(|i| i.bones.as_slice()).unwrap_or(&[])
 }
 
 // ---------------------------------------------------------------- clips
@@ -884,6 +1058,14 @@ pub struct ConstraintScalarTrack {
     pub keys: Vec<Keyframe<f32>>,
 }
 
+/// A keyed mix channel of a constraint (see `TrackTarget::ConstraintMix`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct ConstraintChannelTrack {
+    pub constraint: u16,
+    pub channel: ConstraintChannel,
+    pub keys: Vec<Keyframe<f32>>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct ConstraintFlagsTrack {
     pub constraint: u16,
@@ -912,6 +1094,9 @@ pub struct CompiledClip {
     pub ik_mix_tracks: Vec<ConstraintScalarTrack>,
     pub ik_softness_tracks: Vec<ConstraintScalarTrack>,
     pub ik_flags_tracks: Vec<ConstraintFlagsTrack>,
+    /// Keyed `Fabrik`/`Transform` mix channels. The compiler routes `ConstraintChannel::Mix` to
+    /// `ik_mix_tracks`, but the evaluator accepts it here too.
+    pub constraint_channel_tracks: Vec<ConstraintChannelTrack>,
     /// Sparse `(slot, offset)` lists.
     pub draw_order: Vec<Keyframe<Vec<(u16, i32)>>>,
     /// Sorted by time.
@@ -1056,6 +1241,19 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             (TrackTarget::IkSoftness(c), Track::Scalar(keys)) => {
                 out.ik_softness_tracks.push(ConstraintScalarTrack {
                     constraint: cons(c)?,
+                    keys: norm_keys(keys),
+                })
+            }
+            (TrackTarget::ConstraintMix(c, ConstraintChannel::Mix), Track::Scalar(keys)) => {
+                out.ik_mix_tracks.push(ConstraintScalarTrack {
+                    constraint: cons(c)?,
+                    keys: norm_keys(keys),
+                })
+            }
+            (TrackTarget::ConstraintMix(c, channel), Track::Scalar(keys)) => {
+                out.constraint_channel_tracks.push(ConstraintChannelTrack {
+                    constraint: cons(c)?,
+                    channel: *channel,
                     keys: norm_keys(keys),
                 })
             }

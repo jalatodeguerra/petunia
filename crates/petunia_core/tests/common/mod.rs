@@ -213,6 +213,7 @@ pub fn mini_rig(bones: &[(&str, Option<u16>, Transform2D, f32)]) -> CompiledRig 
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
         events: vec![],
+        masks: vec![],
         ids: None,
     };
     rig.rebuild_lookups();

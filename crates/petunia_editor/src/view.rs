@@ -470,7 +470,8 @@ fn constraint_views(sk: &Skeleton, editor: &Editor) -> Vec<ConstraintView> {
     sk.constraint_order
         .iter()
         .filter_map(|id| Some((id, sk.constraints.get(id)?)))
-        .map(|(id, c)| {
+        .filter_map(|(id, c)| {
+            // The panel lists IK only; FABRIK and transform constraints get UI later.
             let Constraint::TwoBoneIk {
                 name: cname,
                 parent_bone,
@@ -479,8 +480,11 @@ fn constraint_views(sk: &Skeleton, editor: &Editor) -> Vec<ConstraintView> {
                 mix,
                 bend_positive,
                 ..
-            } = c;
-            ConstraintView {
+            } = c
+            else {
+                return None;
+            };
+            Some(ConstraintView {
                 id: id.to_string(),
                 name: cname.clone(),
                 kind: "ik",
@@ -490,7 +494,7 @@ fn constraint_views(sk: &Skeleton, editor: &Editor) -> Vec<ConstraintView> {
                 mix: *mix,
                 bend_positive: *bend_positive,
                 involves_selected: c.bones().iter().any(|b| editor.selection.contains(*b)),
-            }
+            })
         })
         .collect()
 }

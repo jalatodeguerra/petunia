@@ -12,8 +12,8 @@ use super::{AssetRef, Document, ProjectSettings, RasterImage, TileCoord, TileDat
 use crate::clip::{AnimationClip, KeyValue, TrackTarget};
 use crate::id::*;
 use crate::skeleton::{
-    Attachment, Bone, Cel, CelSource, Constraint, EventDef, InheritMode, LayerGroup, LayerNode,
-    LocalTransform, MeshBind, Skeleton, Skin, Slot, VertexWeights,
+    Attachment, Bone, BoneCollection, BoneMask, Cel, CelSource, Constraint, EventDef, InheritMode,
+    LayerGroup, LayerNode, LocalTransform, MeshBind, Skeleton, Skin, Slot, VertexWeights,
 };
 use crate::time::Ticks;
 
@@ -245,6 +245,50 @@ pub enum Command {
         order: Vec<ConstraintId>,
     },
 
+    // Bone masks (P2). A mask is only referenced at runtime (`ClipSample::mask`), so removing
+    // one never fails on references.
+    /// Add a named bone mask. Names must be unique and non-empty in a skeleton, and every bone
+    /// must exist.
+    AddBoneMask {
+        skeleton: SkeletonId,
+        id: BoneMaskId,
+        mask: BoneMask,
+    },
+    RemoveBoneMask {
+        skeleton: SkeletonId,
+        id: BoneMaskId,
+    },
+    SetBoneMask {
+        skeleton: SkeletonId,
+        id: BoneMaskId,
+        mask: BoneMask,
+    },
+
+    // Bone collections (P2): the skeleton's ordered list of names with a default visibility.
+    // `Bone::collections` holds membership (`SetBoneCollections`).
+    /// Insert a collection at `index` (`<=` the list length). Names are unique and non-empty.
+    AddBoneCollection {
+        skeleton: SkeletonId,
+        index: u32,
+        collection: BoneCollection,
+    },
+    /// Remove a collection. Fails while a bone is a member.
+    RemoveBoneCollection {
+        skeleton: SkeletonId,
+        name: String,
+    },
+    /// Rename a collection and every bone's membership with it.
+    RenameBoneCollection {
+        skeleton: SkeletonId,
+        name: String,
+        new_name: String,
+    },
+    SetBoneCollectionVisible {
+        skeleton: SkeletonId,
+        name: String,
+        visible: bool,
+    },
+
     // Events
     /// Add a named event definition. Names must be unique and non-empty in a skeleton.
     AddEvent {
@@ -396,6 +440,17 @@ pub enum Command {
         attachment: AttachmentId,
         cel: CelId,
         payload: Option<Cel>,
+    },
+    /// Put a bone mask back (`Some`) or remove it (`None`) without validation.
+    RestoreBoneMask {
+        skeleton: SkeletonId,
+        id: BoneMaskId,
+        mask: Option<BoneMask>,
+    },
+    /// Replace the skeleton's bone collection list without validation.
+    RestoreBoneCollections {
+        skeleton: SkeletonId,
+        collections: Vec<BoneCollection>,
     },
     /// Constraint map entry only; `RestoreConstraintOrder` restores the order.
     RestoreConstraint {
@@ -556,6 +611,45 @@ fn check_event_def(sk: &Skeleton, this: Option<EventId>, def: &EventDef) -> Res<
         .any(|(id, e)| Some(*id) != this && e.name == def.name)
     {
         return Err(CommandError::AlreadyExists(format!("event {:?}", def.name)));
+    }
+    Ok(())
+}
+
+fn check_mask(sk: &Skeleton, this: Option<BoneMaskId>, mask: &BoneMask) -> Res<()> {
+    if mask.name.is_empty() {
+        return invalid("bone mask name is empty");
+    }
+    if sk
+        .masks
+        .iter()
+        .any(|(id, m)| Some(*id) != this && m.name == mask.name)
+    {
+        return Err(CommandError::AlreadyExists(format!(
+            "bone mask {:?}",
+            mask.name
+        )));
+    }
+    if let Some(b) = mask.bones.iter().find(|b| !sk.bones.contains_key(b)) {
+        return not_found(format!("bone {b}"));
+    }
+    Ok(())
+}
+
+/// `new` is a usable collection name: non-empty and not taken by another collection
+/// (`this` is the position being renamed, if any).
+fn check_collection_name(sk: &Skeleton, this: Option<usize>, new: &str) -> Res<()> {
+    if new.is_empty() {
+        return invalid("bone collection name is empty");
+    }
+    if sk
+        .bone_collections
+        .iter()
+        .enumerate()
+        .any(|(i, c)| Some(i) != this && c.name == new)
+    {
+        return Err(CommandError::AlreadyExists(format!(
+            "bone collection {new:?}"
+        )));
     }
     Ok(())
 }
@@ -893,6 +987,9 @@ impl Document {
             {
                 return Some(format!("layer group {b}"));
             }
+            if let Some(b) = sk.masks.keys().find(|b| other.masks.contains_key(b)) {
+                return Some(format!("bone mask {b}"));
+            }
         }
         None
     }
@@ -1127,6 +1224,7 @@ impl Document {
                 }
                 let refd = sk.slots.values().any(|s| s.bone == bone)
                     || sk.bones.values().any(|b| b.parent == Some(bone))
+                    || sk.masks.values().any(|m| m.bones.contains(&bone))
                     || sk.constraints.values().any(|c| c.bones().contains(&bone))
                     || sk.skins.values().any(|k| {
                         k.attachments.values().any(|a| {
@@ -2050,6 +2148,20 @@ impl Document {
                 if let Some(m) = constraint_problem(sk, &value) {
                     return Err(problem_err(m));
                 }
+                // A track must still make sense for the new kind (e.g. a transform channel
+                // track on a constraint that became a FABRIK chain).
+                if self.clips_of(skeleton).any(|(_, c)| {
+                    c.tracks.keys().any(|t| match t {
+                        TrackTarget::ConstraintMix(id, ch) => {
+                            *id == constraint && !value.has_channel(*ch)
+                        }
+                        _ => false,
+                    })
+                }) {
+                    return Err(CommandError::StillReferenced(format!(
+                        "constraint {constraint} is keyed on a channel the new constraint lacks"
+                    )));
+                }
                 let old = self
                     .sk_mut(skeleton)?
                     .constraints
@@ -2079,6 +2191,172 @@ impl Document {
                 Command::RestoreConstraintOrder {
                     skeleton,
                     order: old,
+                }
+            }
+
+            // ---- bone masks ----
+            Command::AddBoneMask { skeleton, id, mask } => {
+                let sk = self.sk(skeleton)?;
+                if self.skeletons.values().any(|s| s.masks.contains_key(&id)) {
+                    return Err(CommandError::AlreadyExists(format!("bone mask {id}")));
+                }
+                check_mask(sk, None, &mask)?;
+                self.sk_mut(skeleton)?.masks.insert(id, mask);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneMask {
+                    skeleton,
+                    id,
+                    mask: None,
+                }
+            }
+            Command::RemoveBoneMask { skeleton, id } => {
+                let sk = self.sk_mut(skeleton)?;
+                let Some(old) = sk.masks.remove(&id) else {
+                    return not_found(format!("bone mask {id}"));
+                };
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneMask {
+                    skeleton,
+                    id,
+                    mask: Some(old),
+                }
+            }
+            Command::SetBoneMask { skeleton, id, mask } => {
+                let sk = self.sk(skeleton)?;
+                if !sk.masks.contains_key(&id) {
+                    return not_found(format!("bone mask {id}"));
+                }
+                check_mask(sk, Some(id), &mask)?;
+                let old = self
+                    .sk_mut(skeleton)?
+                    .masks
+                    .insert(id, mask)
+                    .expect("checked");
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneMask {
+                    skeleton,
+                    id,
+                    mask: Some(old),
+                }
+            }
+            Command::RestoreBoneMask { skeleton, id, mask } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = put(&mut sk.masks, id, mask);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneMask {
+                    skeleton,
+                    id,
+                    mask: old,
+                }
+            }
+
+            // ---- bone collections ----
+            Command::AddBoneCollection {
+                skeleton,
+                index,
+                collection,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                check_collection_name(sk, None, &collection.name)?;
+                if index as usize > sk.bone_collections.len() {
+                    return invalid("bone collection index is past the end of the list");
+                }
+                let old = sk.bone_collections.clone();
+                sk.bone_collections.insert(index as usize, collection);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneCollections {
+                    skeleton,
+                    collections: old,
+                }
+            }
+            Command::RemoveBoneCollection { skeleton, name } => {
+                let sk = self.sk_mut(skeleton)?;
+                let Some(pos) = sk.bone_collections.iter().position(|c| c.name == name) else {
+                    return not_found(format!("bone collection {name:?}"));
+                };
+                if sk.bones.values().any(|b| b.collections.contains(&name)) {
+                    return Err(CommandError::StillReferenced(format!(
+                        "bone collection {name:?} has member bones"
+                    )));
+                }
+                let old = sk.bone_collections.clone();
+                sk.bone_collections.remove(pos);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneCollections {
+                    skeleton,
+                    collections: old,
+                }
+            }
+            Command::RenameBoneCollection {
+                skeleton,
+                name,
+                new_name,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                let Some(pos) = sk.bone_collections.iter().position(|c| c.name == name) else {
+                    return not_found(format!("bone collection {name:?}"));
+                };
+                check_collection_name(sk, Some(pos), &new_name)?;
+                let old = sk.bone_collections.clone();
+                sk.bone_collections[pos].name = new_name.clone();
+                // Membership follows the name; the inverse puts every touched bone back.
+                let mut ops = vec![Command::RestoreBoneCollections {
+                    skeleton,
+                    collections: old,
+                }];
+                for (id, b) in sk.bones.iter_mut() {
+                    if b.collections.contains(&name) {
+                        ops.push(Command::SetBoneCollections {
+                            skeleton,
+                            bone: *id,
+                            collections: b.collections.clone(),
+                        });
+                        b.collections.remove(&name);
+                        b.collections.insert(new_name.clone());
+                        d.bones.insert((skeleton, *id));
+                    }
+                }
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::Transaction {
+                    label: "Rename bone collection".into(),
+                    ops,
+                }
+            }
+            Command::SetBoneCollectionVisible {
+                skeleton,
+                name,
+                visible,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                let Some(c) = sk.bone_collections.iter_mut().find(|c| c.name == name) else {
+                    return not_found(format!("bone collection {name:?}"));
+                };
+                let old = std::mem::replace(&mut c.visible, visible);
+                d.skeletons.insert(skeleton);
+                Command::SetBoneCollectionVisible {
+                    skeleton,
+                    name,
+                    visible: old,
+                }
+            }
+            Command::RestoreBoneCollections {
+                skeleton,
+                collections,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = std::mem::replace(&mut sk.bone_collections, collections);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreBoneCollections {
+                    skeleton,
+                    collections: old,
                 }
             }
 

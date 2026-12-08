@@ -365,7 +365,10 @@ fn unrepairable_problems_are_reported() {
                     .unwrap()
                     .constraints
                     .get_mut(&f.ik1)
-                    .unwrap();
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
                 *child_bone = f.shin;
             }),
         ),
@@ -378,7 +381,10 @@ fn unrepairable_problems_are_reported() {
                     .unwrap()
                     .constraints
                     .get_mut(&f.ik1)
-                    .unwrap();
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
                 *target_bone = b(4321);
             }),
         ),

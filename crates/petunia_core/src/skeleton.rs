@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::{Affine2, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::clip::ConstraintChannel;
 use crate::id::*;
 pub use crate::math::{InheritMode, LocalTransform, SkeletonKind, Transform2D};
 use crate::math::{WorldBonePose, affine2_of, compose_root, compose_world};
@@ -34,6 +35,76 @@ pub struct Skeleton {
     /// carries its own payload; the definition is the default the editor offers.
     #[serde(default)]
     pub events: BTreeMap<EventId, EventDef>,
+    /// Named bone masks (P2): which bones a mix track may affect. Referenced at runtime by
+    /// `ClipSample::mask`. Edited with `AddBoneMask`, `SetBoneMask` and `RemoveBoneMask`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub masks: BTreeMap<BoneMaskId, BoneMask>,
+    /// Ordered, named bone collections (P2) with a default visibility. A bone joins one by
+    /// listing the name in `Bone::collections`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bone_collections: Vec<BoneCollection>,
+}
+
+/// A set of bones for mix-track masking. With `include_descendants`, every bone below a listed
+/// bone is part of the mask too (the listed bones themselves always are).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct BoneMask {
+    pub name: String,
+    pub bones: BTreeSet<BoneId>,
+    #[serde(default)]
+    pub include_descendants: bool,
+}
+
+impl BoneMask {
+    pub fn new(name: impl Into<String>, bones: impl IntoIterator<Item = BoneId>) -> Self {
+        Self {
+            name: name.into(),
+            bones: bones.into_iter().collect(),
+            include_descendants: false,
+        }
+    }
+
+    /// Same mask also covering every descendant of its bones.
+    pub fn with_descendants(mut self) -> Self {
+        self.include_descendants = true;
+        self
+    }
+
+    /// The bones of `sk` this mask covers, bones unknown to the skeleton left out.
+    /// Cycle-safe.
+    pub fn resolve(&self, sk: &Skeleton) -> BTreeSet<BoneId> {
+        sk.bones
+            .keys()
+            .copied()
+            .filter(|b| {
+                self.bones.contains(b)
+                    || (self.include_descendants
+                        && self.bones.iter().any(|a| sk.is_descendant_or_self(*b, *a)))
+            })
+            .collect()
+    }
+}
+
+/// A named bone collection: group, hide and colour bones in the editor.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct BoneCollection {
+    pub name: String,
+    /// Default visibility; the per-user view state may override it.
+    #[serde(default = "default_true")]
+    pub visible: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl BoneCollection {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            visible: true,
+        }
+    }
 }
 
 /// Default payload of a named event (`Skeleton::events`).
@@ -87,6 +158,8 @@ impl Skeleton {
             constraints: BTreeMap::new(),
             constraint_order: Vec::new(),
             events: BTreeMap::new(),
+            masks: BTreeMap::new(),
+            bone_collections: Vec::new(),
         }
     }
 
@@ -563,6 +636,56 @@ pub struct ImportSource {
     pub frame: Option<u32>,
 }
 
+/// Values for the six channels of a transform constraint (mixes or offsets).
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct TransformChannels {
+    pub rotation: f32,
+    pub x: f32,
+    pub y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub shear_y: f32,
+}
+
+impl TransformChannels {
+    pub const ZERO: Self = Self::splat(0.0);
+    pub const ONE: Self = Self::splat(1.0);
+
+    pub const fn splat(v: f32) -> Self {
+        Self {
+            rotation: v,
+            x: v,
+            y: v,
+            scale_x: v,
+            scale_y: v,
+            shear_y: v,
+        }
+    }
+
+    /// In [`ConstraintChannel`] order: rotation, x, y, scale x, scale y, shear y.
+    pub const fn to_array(self) -> [f32; 6] {
+        [
+            self.rotation,
+            self.x,
+            self.y,
+            self.scale_x,
+            self.scale_y,
+            self.shear_y,
+        ]
+    }
+
+    pub const fn from_array(a: [f32; 6]) -> Self {
+        Self {
+            rotation: a[0],
+            x: a[1],
+            y: a[2],
+            scale_x: a[3],
+            scale_y: a[4],
+            shear_y: a[5],
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Constraint {
     /// Analytic two-bone IK.
@@ -577,25 +700,93 @@ pub enum Constraint {
         compress: bool,
         stretch: bool,
     },
+    /// P2: FABRIK chain IK in 2D. `chain` is ordered root to tip and must be a parent chain
+    /// (each bone the parent of the next). The chain reaches for `target_bone`'s world origin
+    /// with the tip bone's end (origin plus its length along its x axis); the solve runs on
+    /// world positions and is written back as local rotations, so bone lengths are kept.
+    /// `stretch` scales the chain's x scale so it can reach beyond its length. `mix` blends the
+    /// solved rotations with the pre-constraint pose; keyable (`TrackTarget::ConstraintMix`
+    /// with `ConstraintChannel::Mix`), and `stretch` is keyable with `IkFlags`.
+    Fabrik {
+        name: String,
+        chain: Vec<BoneId>,
+        target_bone: BoneId,
+        /// Solver passes, `1..=MAX_FABRIK_ITERATIONS`.
+        iterations: u32,
+        /// Stop early once the tip is this close to the target (world units, `>= 0`).
+        tolerance: f32,
+        mix: f32,
+        #[serde(default)]
+        stretch: bool,
+    },
+    /// P2: Spine-style transform constraint. Each constrained bone moves towards the target
+    /// bone's rotation, translation, scale and shear by the per-channel `mix` (0 to 1,
+    /// keyable per channel), shifted by `offset`.
+    ///
+    /// World space (`local == false`): rotation is the world angle of the x axis, translation
+    /// the world origin (the offset is a point in the target's local space), scale the lengths of
+    /// the world x and y axes (the offset is added), shear the world angle between the axes
+    /// (the offset is added). Local space (`local == true`) blends the bone's local channels
+    /// with the target's local channels plus the offset.
+    Transform {
+        name: String,
+        bones: Vec<BoneId>,
+        target_bone: BoneId,
+        mix: TransformChannels,
+        #[serde(default)]
+        offset: TransformChannels,
+        #[serde(default)]
+        local: bool,
+    },
 }
+
+/// Largest solver pass count accepted for [`Constraint::Fabrik`].
+pub const MAX_FABRIK_ITERATIONS: u32 = crate::runtime::MAX_FABRIK_ITERATIONS;
 
 impl Constraint {
     pub fn name(&self) -> &str {
         match self {
-            Constraint::TwoBoneIk { name, .. } => name,
+            Constraint::TwoBoneIk { name, .. }
+            | Constraint::Fabrik { name, .. }
+            | Constraint::Transform { name, .. } => name,
         }
     }
-    /// Every bone this constraint references.
+
+    /// Every bone this constraint references (driven bones, then the target).
     pub fn bones(&self) -> Vec<BoneId> {
+        let mut v = self.driven_bones();
+        v.push(self.target_bone());
+        v
+    }
+
+    /// The bones this constraint writes to.
+    pub fn driven_bones(&self) -> Vec<BoneId> {
         match self {
             Constraint::TwoBoneIk {
                 parent_bone,
                 child_bone,
-                target_bone,
                 ..
-            } => {
-                vec![*parent_bone, *child_bone, *target_bone]
-            }
+            } => vec![*parent_bone, *child_bone],
+            Constraint::Fabrik { chain, .. } => chain.clone(),
+            Constraint::Transform { bones, .. } => bones.clone(),
+        }
+    }
+
+    pub fn target_bone(&self) -> BoneId {
+        match self {
+            Constraint::TwoBoneIk { target_bone, .. }
+            | Constraint::Fabrik { target_bone, .. }
+            | Constraint::Transform { target_bone, .. } => *target_bone,
+        }
+    }
+
+    /// Whether `TrackTarget::ConstraintMix(_, channel)` is a keyable channel of this constraint.
+    /// `TwoBoneIk` keeps its dedicated `IkMix`, `IkSoftness` and `IkFlags` targets.
+    pub fn has_channel(&self, channel: ConstraintChannel) -> bool {
+        match self {
+            Constraint::TwoBoneIk { .. } => false,
+            Constraint::Fabrik { .. } => channel == ConstraintChannel::Mix,
+            Constraint::Transform { .. } => channel != ConstraintChannel::Mix,
         }
     }
 }

@@ -702,16 +702,18 @@ impl Editor {
     pub fn set_ik_mix(&mut self, id: ConstraintId, mix: f32) {
         if mix.is_finite() {
             self.edit_ik(id, |c| {
-                let Constraint::TwoBoneIk { mix: m, .. } = c;
-                *m = mix.clamp(0.0, 1.0);
+                if let Constraint::TwoBoneIk { mix: m, .. } = c {
+                    *m = mix.clamp(0.0, 1.0);
+                }
             });
         }
     }
 
     pub fn set_ik_bend(&mut self, id: ConstraintId, positive: bool) {
         self.edit_ik(id, |c| {
-            let Constraint::TwoBoneIk { bend_positive, .. } = c;
-            *bend_positive = positive;
+            if let Constraint::TwoBoneIk { bend_positive, .. } = c {
+                *bend_positive = positive;
+            }
         });
     }
 
@@ -733,7 +735,9 @@ impl Editor {
                     parent_bone,
                     child_bone,
                     ..
-                } => [*parent_bone, *child_bone],
+                } => vec![*parent_bone, *child_bone],
+                Constraint::Fabrik { chain, .. } => chain.clone(),
+                Constraint::Transform { .. } => Vec::new(),
             })
             .collect();
         if chains.is_empty() {
@@ -1231,7 +1235,10 @@ mod tests {
             target_bone,
             mix,
             ..
-        } = &sk.constraints[&id];
+        } = &sk.constraints[&id]
+        else {
+            panic!("expected a two-bone IK");
+        };
         assert_eq!(
             (*parent_bone, *child_bone, *target_bone),
             (thigh, shin, foot)

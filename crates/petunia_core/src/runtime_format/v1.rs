@@ -476,7 +476,9 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
         constraints: rig
             .constraints
             .iter()
-            .map(|c| match c {
+            .filter_map(|c| match c {
+                // v1 only knows two-bone IK; other constraints are dropped.
+                CompiledConstraint::Fabrik { .. } | CompiledConstraint::Transform { .. } => None,
                 CompiledConstraint::TwoBoneIk {
                     name,
                     parent,
@@ -485,7 +487,7 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
                     mix,
                     softness,
                     flags,
-                } => Constraint::TwoBoneIk {
+                } => Some(Constraint::TwoBoneIk {
                     name: name.clone(),
                     parent: *parent,
                     child: *child,
@@ -495,10 +497,52 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
                     bend_positive: flags.bend_positive,
                     compress: flags.compress,
                     stretch: flags.stretch,
-                },
+                }),
             })
             .collect(),
     }
+}
+
+/// Convert and validate one v1 constraint against the (already validated) bones.
+pub(crate) fn constraint_from_v1(
+    c: &Constraint,
+    bones: &[CompiledBone],
+) -> Result<CompiledConstraint, FormatError> {
+    let Constraint::TwoBoneIk {
+        name,
+        parent,
+        child,
+        target,
+        mix,
+        softness,
+        bend_positive,
+        compress,
+        stretch,
+    } = c;
+    for b in [parent, child, target] {
+        if *b as usize >= bones.len() {
+            return bad("constraint references a missing bone");
+        }
+    }
+    if bones[*child as usize].parent != Some(*parent) {
+        return bad("two-bone IK: child must be a child of parent");
+    }
+    if !mix.is_finite() || !softness.is_finite() {
+        return bad("constraint: non-finite value");
+    }
+    Ok(CompiledConstraint::TwoBoneIk {
+        name: name.clone(),
+        parent: *parent,
+        child: *child,
+        target: *target,
+        mix: *mix,
+        softness: *softness,
+        flags: IkFlags {
+            bend_positive: *bend_positive,
+            compress: *compress,
+            stretch: *stretch,
+        },
+    })
 }
 
 /// Convert and validate. Bone order must be depth-first pre-order with
@@ -609,44 +653,11 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
             },
         });
     }
-    let mut constraints = Vec::with_capacity(r.constraints.len());
-    for c in &r.constraints {
-        let Constraint::TwoBoneIk {
-            name,
-            parent,
-            child,
-            target,
-            mix,
-            softness,
-            bend_positive,
-            compress,
-            stretch,
-        } = c;
-        for b in [parent, child, target] {
-            if *b as usize >= n {
-                return bad("constraint references a missing bone");
-            }
-        }
-        if bones[*child as usize].parent != Some(*parent) {
-            return bad("two-bone IK: child must be a child of parent");
-        }
-        if !mix.is_finite() || !softness.is_finite() {
-            return bad("constraint: non-finite value");
-        }
-        constraints.push(CompiledConstraint::TwoBoneIk {
-            name: name.clone(),
-            parent: *parent,
-            child: *child,
-            target: *target,
-            mix: *mix,
-            softness: *softness,
-            flags: IkFlags {
-                bend_positive: *bend_positive,
-                compress: *compress,
-                stretch: *stretch,
-            },
-        });
-    }
+    let constraints = r
+        .constraints
+        .iter()
+        .map(|c| constraint_from_v1(c, &bones))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut rig = CompiledRig {
         name: r.name.clone(),
         pixels_per_unit: r.pixels_per_unit,
@@ -658,6 +669,7 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
         events: Vec::new(),
+        masks: Vec::new(),
         ids: None,
     };
     rig.rebuild_lookups();

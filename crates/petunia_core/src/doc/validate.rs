@@ -14,8 +14,8 @@ use super::{Command, Document};
 use crate::clip::{AnimationClip, Keyframe, Track, TrackTarget};
 use crate::id::*;
 use crate::skeleton::{
-    Attachment, Cel, CelSource, Constraint, LayerNode, LocalTransform, MeshBind, Skeleton, Skin,
-    VertexWeights,
+    Attachment, BoneCollection, Cel, CelSource, Constraint, LayerNode, LocalTransform,
+    MAX_FABRIK_ITERATIONS, MeshBind, Skeleton, Skin, VertexWeights,
 };
 use crate::time::Ticks;
 use glam::Vec2;
@@ -344,24 +344,36 @@ pub(crate) fn attachment_assets(a: &Attachment) -> Vec<AssetId> {
 }
 
 /// Constraint-level invariants (6 and 7) plus finiteness, against `sk`.
+///
+/// `Fabrik`: a non-empty chain of existing bones where each bone is the parent of the next, a
+/// pass count in `1..=MAX_FABRIK_ITERATIONS`, a finite non-negative tolerance, and a target that
+/// is not the chain root or below it. `Transform`: a non-empty list of distinct bones, none of
+/// which is the target or an ancestor of it.
 pub(crate) fn constraint_problem(sk: &Skeleton, c: &Constraint) -> Option<String> {
+    let finite = match c {
+        Constraint::TwoBoneIk { mix, softness, .. } => mix.is_finite() && softness.is_finite(),
+        Constraint::Fabrik { mix, tolerance, .. } => mix.is_finite() && tolerance.is_finite(),
+        Constraint::Transform { mix, offset, .. } => mix
+            .to_array()
+            .iter()
+            .chain(offset.to_array().iter())
+            .all(|v| v.is_finite()),
+    };
+    if !finite {
+        return Some("non-finite constraint value".into());
+    }
+    for b in c.bones() {
+        if !sk.bones.contains_key(&b) {
+            return Some(format!("references missing bone {b}"));
+        }
+    }
     match c {
         Constraint::TwoBoneIk {
             parent_bone,
             child_bone,
             target_bone,
-            mix,
-            softness,
             ..
         } => {
-            if !mix.is_finite() || !softness.is_finite() {
-                return Some("non-finite constraint value".into());
-            }
-            for b in c.bones() {
-                if !sk.bones.contains_key(&b) {
-                    return Some(format!("references missing bone {b}"));
-                }
-            }
             if sk.bones[child_bone].parent != Some(*parent_bone) {
                 return Some("IK child bone must be a direct child of the IK parent bone".into());
             }
@@ -374,7 +386,152 @@ pub(crate) fn constraint_problem(sk: &Skeleton, c: &Constraint) -> Option<String
             }
             None
         }
+        Constraint::Fabrik {
+            chain,
+            target_bone,
+            iterations,
+            tolerance,
+            ..
+        } => {
+            if chain.is_empty() {
+                return Some("FABRIK chain is empty".into());
+            }
+            if *iterations == 0 || *iterations > MAX_FABRIK_ITERATIONS {
+                return Some(format!(
+                    "FABRIK iterations must be between 1 and {MAX_FABRIK_ITERATIONS}"
+                ));
+            }
+            if *tolerance < 0.0 {
+                return Some("FABRIK tolerance must not be negative".into());
+            }
+            if chain
+                .windows(2)
+                .any(|w| sk.bones[&w[1]].parent != Some(w[0]))
+            {
+                return Some(
+                    "FABRIK chain must be a parent chain (each bone the parent of the next)".into(),
+                );
+            }
+            if sk.is_descendant_or_self(*target_bone, chain[0]) {
+                return Some(
+                    "FABRIK target bone must not be the chain or a descendant of it".into(),
+                );
+            }
+            None
+        }
+        Constraint::Transform {
+            bones, target_bone, ..
+        } => {
+            if bones.is_empty() {
+                return Some("transform constraint has no bones".into());
+            }
+            let distinct: BTreeSet<&BoneId> = bones.iter().collect();
+            if distinct.len() != bones.len() {
+                return Some("transform constraint lists a bone twice".into());
+            }
+            if bones
+                .iter()
+                .any(|b| sk.is_descendant_or_self(*target_bone, *b))
+            {
+                return Some(
+                    "transform target bone must not be a constrained bone or a descendant of one"
+                        .into(),
+                );
+            }
+            None
+        }
     }
+}
+
+/// A repaired copy of a constraint that fails [`constraint_problem`] because of missing bones
+/// or a broken chain, if one exists that passes: a `Fabrik` chain is cut at its first missing
+/// bone or break, a `Transform` drops missing and repeated bones.
+pub(crate) fn fix_constraint(sk: &Skeleton, c: &Constraint) -> Option<Constraint> {
+    let mut fixed = c.clone();
+    match &mut fixed {
+        Constraint::TwoBoneIk { .. } => return None,
+        Constraint::Fabrik { chain, .. } => {
+            let mut keep = 0usize;
+            for (i, b) in chain.iter().enumerate() {
+                let ok = sk.bones.contains_key(b)
+                    && (i == 0 || sk.bones[b].parent == Some(chain[i - 1]));
+                if !ok {
+                    break;
+                }
+                keep = i + 1;
+            }
+            chain.truncate(keep);
+        }
+        Constraint::Transform { bones, .. } => {
+            let mut seen = BTreeSet::new();
+            bones.retain(|b| sk.bones.contains_key(b) && seen.insert(*b));
+        }
+    }
+    (fixed != *c && constraint_problem(sk, &fixed).is_none()).then_some(fixed)
+}
+
+/// `constraint_order` after a stable topological sort by bone dependencies: a constraint comes
+/// after every constraint that drives a bone it reads (an ancestor or self of its target or of
+/// its own bones). `None` when the order already is one; `Some((order, false))` is a repair,
+/// `Some((_, true))` means the dependencies are cyclic and no order exists.
+pub(crate) fn dependency_order(sk: &Skeleton) -> Option<(Vec<ConstraintId>, bool)> {
+    let order: Vec<ConstraintId> =
+        fix_constraint_order(sk).unwrap_or_else(|| sk.constraint_order.clone());
+    // The bones whose pose a constraint reads: its target and the target's ancestors, and the
+    // ancestors of the bones it drives (other than bones it drives itself).
+    let reads = |c: &Constraint| -> BTreeSet<BoneId> {
+        let driven: BTreeSet<BoneId> = c.driven_bones().into_iter().collect();
+        let mut out = BTreeSet::new();
+        let mut climb = |start: BoneId, skip: &BTreeSet<BoneId>, include_start: bool| {
+            let mut cur = if include_start {
+                Some(start)
+            } else {
+                sk.bones.get(&start).and_then(|b| b.parent)
+            };
+            let mut steps = 0usize;
+            while let Some(x) = cur {
+                if steps > sk.bones.len() {
+                    break;
+                }
+                steps += 1;
+                if !skip.contains(&x) {
+                    out.insert(x);
+                }
+                cur = sk.bones.get(&x).and_then(|b| b.parent);
+            }
+        };
+        climb(c.target_bone(), &BTreeSet::new(), true);
+        for b in &driven {
+            climb(*b, &driven, false);
+        }
+        out
+    };
+    let info: Vec<(ConstraintId, BTreeSet<BoneId>, BTreeSet<BoneId>)> = order
+        .iter()
+        .filter_map(|id| {
+            sk.constraints
+                .get(id)
+                .map(|c| (*id, reads(c), c.driven_bones().into_iter().collect()))
+        })
+        .collect();
+    let depends =
+        |a: usize, b: usize| a != b && info[a].1.intersection(&info[b].2).next().is_some();
+    let n = info.len();
+    let mut done = vec![false; n];
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        // The first constraint, in the current order, whose dependencies are all placed.
+        let next =
+            (0..n).find(|&i| !done[i] && (0..n).all(|j| done[j] || done[i] || !depends(i, j)));
+        match next {
+            Some(i) => {
+                done[i] = true;
+                out.push(info[i].0);
+            }
+            None => return Some((order, true)),
+        }
+    }
+    (out != sk.constraint_order).then_some((out, false))
 }
 
 fn kf_finite<T>(k: &Keyframe<T>, v: impl Fn(&T) -> bool) -> bool {
@@ -469,6 +626,9 @@ pub(crate) fn target_exists(sk: &Skeleton, t: &TrackTarget) -> bool {
     }
     if let Some(s) = t.slot() {
         return sk.slots.contains_key(&s);
+    }
+    if let TrackTarget::ConstraintMix(c, ch) = t {
+        return sk.constraints.get(c).is_some_and(|c| c.has_channel(*ch));
     }
     if let Some(c) = t.constraint() {
         return sk.constraints.contains_key(&c);
@@ -756,7 +916,12 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
     // 6 + 7. constraints
     for (cid, c) in &s.constraints {
         if let Some(m) = constraint_problem(s, c) {
-            out.push(Problem::err(format!("{sk}: constraint {cid}: {m}")));
+            let repair = fix_constraint(s, c).map(|c| Command::RestoreConstraint {
+                skeleton: id,
+                id: *cid,
+                constraint: Some(c),
+            });
+            out.push(Problem::err(format!("{sk}: constraint {cid}: {m}")).with(repair));
         }
     }
     if let Some(order) = fix_constraint_order(s) {
@@ -767,6 +932,91 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
             .with(Some(Command::RestoreConstraintOrder {
                 skeleton: id,
                 order,
+            })),
+        );
+    } else if let Some((order, cyclic)) = dependency_order(s) {
+        if cyclic {
+            out.push(Problem::warn(format!(
+                "{sk}: constraints depend on each other in a cycle, so no order evaluates them all after what they read"
+            )));
+        } else {
+            out.push(
+                Problem::warn(format!(
+                    "{sk}: constraint_order evaluates a constraint before one that drives a bone it reads"
+                ))
+                .with(Some(Command::RestoreConstraintOrder {
+                    skeleton: id,
+                    order,
+                })),
+            );
+        }
+    }
+
+    // Bone masks.
+    let mut mask_names: BTreeSet<&str> = BTreeSet::new();
+    for (mid, m) in &s.masks {
+        if m.name.is_empty() {
+            out.push(Problem::warn(format!("{sk}: bone mask {mid} has no name")));
+        } else if !mask_names.insert(m.name.as_str()) {
+            out.push(Problem::warn(format!(
+                "{sk}: bone mask {mid}: name {:?} is used by another mask",
+                m.name
+            )));
+        }
+        if m.bones.iter().any(|b| !s.bones.contains_key(b)) {
+            let mut fixed = m.clone();
+            fixed.bones.retain(|b| s.bones.contains_key(b));
+            out.push(
+                Problem::err(format!("{sk}: bone mask {mid} lists a missing bone")).with(Some(
+                    Command::RestoreBoneMask {
+                        skeleton: id,
+                        id: *mid,
+                        mask: Some(fixed),
+                    },
+                )),
+            );
+        }
+    }
+
+    // Bone collections: a unique non-empty name each; bones may only join listed ones.
+    let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+    let mut deduped: Vec<BoneCollection> = Vec::new();
+    for c in &s.bone_collections {
+        if c.name.is_empty() {
+            out.push(Problem::warn(format!(
+                "{sk}: a bone collection has no name"
+            )));
+        }
+        if seen_names.insert(c.name.as_str()) {
+            deduped.push(c.clone());
+        }
+    }
+    if deduped.len() != s.bone_collections.len() {
+        out.push(
+            Problem::err(format!("{sk}: two bone collections share a name")).with(Some(
+                Command::RestoreBoneCollections {
+                    skeleton: id,
+                    collections: deduped.clone(),
+                },
+            )),
+        );
+    }
+    let unlisted: BTreeSet<&String> = s
+        .bones
+        .values()
+        .flat_map(|b| b.collections.iter())
+        .filter(|n| !seen_names.contains(n.as_str()))
+        .collect();
+    if !unlisted.is_empty() {
+        let mut all = deduped;
+        all.extend(unlisted.iter().map(|n| BoneCollection::new((*n).clone())));
+        out.push(
+            Problem::warn(format!(
+                "{sk}: bones use bone collections the skeleton does not list"
+            ))
+            .with(Some(Command::RestoreBoneCollections {
+                skeleton: id,
+                collections: all,
             })),
         );
     }
@@ -843,6 +1093,7 @@ fn check_inner(doc: &Document, mut ids: Option<&mut IdGen>) -> Vec<Problem> {
     let mut skins: BTreeMap<SkinId, SkeletonId> = BTreeMap::new();
     let mut cons: BTreeMap<ConstraintId, SkeletonId> = BTreeMap::new();
     let mut groups: BTreeMap<LayerGroupId, SkeletonId> = BTreeMap::new();
+    let mut masks: BTreeMap<BoneMaskId, SkeletonId> = BTreeMap::new();
     for (sid, sk) in &doc.skeletons {
         out.extend(check_skeleton(*sid, sk));
         macro_rules! dup {
@@ -862,6 +1113,7 @@ fn check_inner(doc: &Document, mut ids: Option<&mut IdGen>) -> Vec<Problem> {
         dup!(skins, sk.skins.keys(), "skin");
         dup!(cons, sk.constraints.keys(), "constraint");
         dup!(groups, sk.layer_groups.keys(), "layer group");
+        dup!(masks, sk.masks.keys(), "bone mask");
     }
 
     // Assets, raster cels.

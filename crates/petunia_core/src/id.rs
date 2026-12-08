@@ -91,6 +91,7 @@ define_id!(
     CelId,
     EventId,
     LayerGroupId,
+    BoneMaskId,
 );
 
 /// Session ID generator. Not saved anywhere: documents carry no counter.

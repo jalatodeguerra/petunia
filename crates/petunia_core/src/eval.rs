@@ -12,8 +12,8 @@ use crate::math::{
     linear_2d, translation_2d, wrap_angle,
 };
 use crate::runtime::{
-    BoneChannel, CompiledAttachmentKind, CompiledClip, CompiledConstraint, CompiledMesh,
-    CompiledRig,
+    BoneChannel, CompiledAttachmentKind, CompiledBoneMask, CompiledClip, CompiledConstraint,
+    CompiledMesh, CompiledRig, MAX_FABRIK_ITERATIONS,
 };
 use crate::time::TICKS_PER_SECOND;
 
@@ -49,6 +49,14 @@ pub struct ClipSample<'a> {
     /// it as `prev = duration + 1 tick`, so an event at `duration` fires once at the
     /// start of reverse play. Set it with [`ClipSample::reversed`].
     pub reverse: bool,
+    /// Index into `CompiledRig::masks` (see `CompiledRig::mask_index`): a mix track that only
+    /// affects the masked bones. `None` = the whole rig.
+    ///
+    /// A masked sample drives only the bone tracks of covered bones, the attachment, cel, color
+    /// and deform tracks of slots whose bone is covered, and the constraint tracks of
+    /// constraints whose driven bones are all covered. It never changes the draw order (a
+    /// global channel). Events still fire. An index with no mask covers nothing.
+    pub mask: Option<u16>,
 }
 
 impl<'a> ClipSample<'a> {
@@ -59,7 +67,14 @@ impl<'a> ClipSample<'a> {
             weight: 1.0,
             mode: SampleMode::Override,
             reverse: false,
+            mask: None,
         }
+    }
+
+    /// Restrict this sample to the bone mask `mask` (an index into `CompiledRig::masks`).
+    pub fn with_mask(mut self, mask: u16) -> Self {
+        self.mask = Some(mask);
+        self
     }
 
     /// Mark this sample as playing in reverse (see [`ClipSample::reverse`]).
@@ -96,6 +111,9 @@ pub struct PoseBuffer {
     /// Slot indices back to front.
     pub draw_order: Vec<u16>,
     pub ik: Vec<IkState>,
+    /// Per-channel mixes of `Transform` constraints (rotation, x, y, scale x, scale y,
+    /// shear y); defaults for the other kinds.
+    pub channel_mix: Vec<[f32; 6]>,
     /// Deform offsets per slot (attachment-local art pixels), meaningful when
     /// `deform_attachment[slot]` equals the slot's active attachment: then it holds one offset
     /// per vertex of that mesh. Empty otherwise. Capacity is reserved up front (the largest mesh
@@ -111,6 +129,11 @@ pub struct PoseBuffer {
     setup_pos: Vec<u16>,
     scratch_order: Vec<i32>,
     scratch_moved: Vec<bool>,
+    // FABRIK scratch, sized for the longest chain of the rig.
+    fab_pos: Vec<Vec2>,
+    fab_len: Vec<f32>,
+    fab_pre: Vec<(f32, f32)>,
+    fab_step: Vec<(f32, f32)>,
 }
 
 impl PoseBuffer {
@@ -135,6 +158,15 @@ impl PoseBuffer {
                 }
             }
         }
+        let max_chain = rig
+            .constraints
+            .iter()
+            .map(|c| match c {
+                CompiledConstraint::Fabrik { chain, .. } => chain.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
         let mut p = Self {
             local: vec![Transform2D::IDENTITY; nb],
             world: vec![WorldBonePose::IDENTITY; nb],
@@ -150,6 +182,7 @@ impl PoseBuffer {
                 };
                 rig.constraints.len()
             ],
+            channel_mix: vec![[1.0; 6]; rig.constraints.len()],
             deform: deform_cap.iter().map(|c| Vec::with_capacity(*c)).collect(),
             deform_attachment: vec![None; ns],
             events: Vec::with_capacity(events),
@@ -158,6 +191,10 @@ impl PoseBuffer {
             setup_pos,
             scratch_order: vec![-1; ns],
             scratch_moved: vec![false; ns],
+            fab_pos: vec![Vec2::ZERO; max_chain + 1],
+            fab_len: vec![0.0; max_chain + 1],
+            fab_pre: vec![(0.0, 1.0); max_chain],
+            fab_step: vec![(0.0, 1.0); max_chain],
         };
         p.reset_to_rest(rig);
         p
@@ -178,17 +215,40 @@ impl PoseBuffer {
             d.clear();
         }
         self.deform_attachment.iter_mut().for_each(|a| *a = None);
-        for (st, c) in self.ik.iter_mut().zip(&rig.constraints) {
-            let CompiledConstraint::TwoBoneIk {
-                mix,
-                softness,
-                flags,
-                ..
-            } = c;
-            *st = IkState {
-                mix: *mix,
-                softness: *softness,
-                flags: *flags,
+        for ((st, ch), c) in self
+            .ik
+            .iter_mut()
+            .zip(self.channel_mix.iter_mut())
+            .zip(&rig.constraints)
+        {
+            *st = match c {
+                CompiledConstraint::TwoBoneIk {
+                    mix,
+                    softness,
+                    flags,
+                    ..
+                } => IkState {
+                    mix: *mix,
+                    softness: *softness,
+                    flags: *flags,
+                },
+                CompiledConstraint::Fabrik { mix, stretch, .. } => IkState {
+                    mix: *mix,
+                    softness: 0.0,
+                    flags: IkFlags {
+                        stretch: *stretch,
+                        ..IkFlags::default()
+                    },
+                },
+                CompiledConstraint::Transform { .. } => IkState {
+                    mix: 1.0,
+                    softness: 0.0,
+                    flags: IkFlags::default(),
+                },
+            };
+            *ch = match c {
+                CompiledConstraint::Transform { mix, .. } => *mix,
+                _ => [1.0; 6],
             };
         }
         self.events.clear();
@@ -441,17 +501,59 @@ fn apply_draw_order(rig: &CompiledRig, pose: &mut PoseBuffer, offsets: &[(u16, i
     }
 }
 
+/// What a sample's mask lets through (see [`ClipSample::mask`]).
+#[derive(Clone, Copy)]
+enum MaskView<'a> {
+    All,
+    Nothing,
+    Only(&'a CompiledBoneMask),
+}
+
+impl MaskView<'_> {
+    fn bone(&self, i: usize) -> bool {
+        match self {
+            MaskView::All => true,
+            MaskView::Nothing => false,
+            MaskView::Only(m) => m.bones.get(i).copied().unwrap_or(false),
+        }
+    }
+    fn slot(&self, i: usize) -> bool {
+        match self {
+            MaskView::All => true,
+            MaskView::Nothing => false,
+            MaskView::Only(m) => m.slots.get(i).copied().unwrap_or(false),
+        }
+    }
+    fn constraint(&self, i: usize) -> bool {
+        match self {
+            MaskView::All => true,
+            MaskView::Nothing => false,
+            MaskView::Only(m) => m.constraints.get(i).copied().unwrap_or(false),
+        }
+    }
+    fn is_all(&self) -> bool {
+        matches!(self, MaskView::All)
+    }
+}
+
 fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuffer) {
     let clip = s.clip;
     let w = s.weight.clamp(0.0, 1.0);
     if w <= 0.0 {
         return;
     }
+    let mask = match s.mask {
+        None => MaskView::All,
+        Some(i) => match rig.masks.get(i as usize) {
+            Some(m) => MaskView::Only(m),
+            None => MaskView::Nothing,
+        },
+    };
     let t = local_ticks(clip, ticks);
     let discrete = w >= DISCRETE_THRESHOLD;
     for tr in &clip.bone_tracks {
         let bi = tr.bone as usize;
-        if bi >= pose.local.len() {
+        if bi >= pose.local.len() || !mask.bone(bi) {
             continue;
         }
         if let Some(v) = sample_scalar(&tr.keys, t) {
@@ -466,7 +568,11 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
         }
     }
     if discrete {
-        for tr in &clip.attachment_tracks {
+        for tr in clip
+            .attachment_tracks
+            .iter()
+            .filter(|t| mask.slot(t.slot as usize))
+        {
             if let (Some(v), Some(slot)) = (
                 sample_step(&tr.keys, t),
                 pose.attachments.get_mut(tr.slot as usize),
@@ -476,16 +582,23 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
         }
         for tr in &clip.cel_tracks {
             let si = tr.slot as usize;
-            if si < pose.cels.len() && pose.attachments[si] == Some(tr.attachment) {
+            if si < pose.cels.len() && mask.slot(si) && pose.attachments[si] == Some(tr.attachment)
+            {
                 if let Some(v) = sample_step(&tr.keys, t) {
                     pose.cels[si] = *v;
                 }
             }
         }
-        if let Some(offsets) = sample_step(&clip.draw_order, t) {
-            apply_draw_order(rig, pose, offsets);
+        if mask.is_all() {
+            if let Some(offsets) = sample_step(&clip.draw_order, t) {
+                apply_draw_order(rig, pose, offsets);
+            }
         }
-        for tr in &clip.ik_flags_tracks {
+        for tr in clip
+            .ik_flags_tracks
+            .iter()
+            .filter(|t| mask.constraint(t.constraint as usize))
+        {
             if let (Some(v), Some(st)) = (
                 sample_step(&tr.keys, t),
                 pose.ik.get_mut(tr.constraint as usize),
@@ -496,7 +609,8 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
     }
     for tr in &clip.deform_tracks {
         let si = tr.slot as usize;
-        if si >= pose.deform.len() || pose.attachments[si] != Some(tr.attachment) {
+        if si >= pose.deform.len() || !mask.slot(si) || pose.attachments[si] != Some(tr.attachment)
+        {
             continue;
         }
         let Some(CompiledAttachmentKind::Mesh(mesh)) =
@@ -529,7 +643,11 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
             };
         }
     }
-    for tr in &clip.color_tracks {
+    for tr in clip
+        .color_tracks
+        .iter()
+        .filter(|t| mask.slot(t.slot as usize))
+    {
         if let (Some(v), Some(cur)) = (
             sample_color(&tr.keys, t),
             pose.colors.get_mut(tr.slot as usize),
@@ -543,7 +661,11 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
             }
         }
     }
-    for tr in &clip.ik_mix_tracks {
+    for tr in clip
+        .ik_mix_tracks
+        .iter()
+        .filter(|t| mask.constraint(t.constraint as usize))
+    {
         if let (Some(v), Some(st)) = (
             sample_scalar(&tr.keys, t),
             pose.ik.get_mut(tr.constraint as usize),
@@ -555,7 +677,11 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
             };
         }
     }
-    for tr in &clip.ik_softness_tracks {
+    for tr in clip
+        .ik_softness_tracks
+        .iter()
+        .filter(|t| mask.constraint(t.constraint as usize))
+    {
         if let (Some(v), Some(st)) = (
             sample_scalar(&tr.keys, t),
             pose.ik.get_mut(tr.constraint as usize),
@@ -564,6 +690,27 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
                 st.softness + v * w
             } else {
                 blend_lerp(st.softness, v, w)
+            };
+        }
+    }
+    for tr in clip
+        .constraint_channel_tracks
+        .iter()
+        .filter(|t| mask.constraint(t.constraint as usize))
+    {
+        let ci = tr.constraint as usize;
+        let Some(v) = sample_scalar(&tr.keys, t) else {
+            continue;
+        };
+        let cur = match tr.channel.transform_index() {
+            None => pose.ik.get_mut(ci).map(|st| &mut st.mix),
+            Some(k) => pose.channel_mix.get_mut(ci).map(|m| &mut m[k]),
+        };
+        if let Some(cur) = cur {
+            *cur = if s.mode == SampleMode::Additive {
+                *cur + v * w
+            } else {
+                blend_lerp(*cur, v, w)
             };
         }
     }
@@ -827,8 +974,305 @@ fn finish(rig: &CompiledRig, pose: &mut PoseBuffer, ss: Vec2) {
                     st,
                 );
             }
+            CompiledConstraint::Fabrik {
+                chain,
+                target,
+                iterations,
+                tolerance,
+                ..
+            } => {
+                let st = pose.ik[i];
+                solve_fabrik(
+                    rig,
+                    pose,
+                    ss,
+                    chain,
+                    *target as usize,
+                    *iterations,
+                    *tolerance,
+                    st.flags.stretch,
+                    st.mix,
+                );
+            }
+            CompiledConstraint::Transform {
+                bones,
+                target,
+                offset,
+                local,
+                ..
+            } => {
+                let mix = pose.channel_mix[i];
+                solve_transform(rig, pose, ss, bones, *target as usize, mix, offset, *local);
+            }
         }
     }
+}
+
+fn origin_of(pose: &PoseBuffer, bone: usize) -> Vec2 {
+    translation_2d(&pose.world[bone].affine)
+}
+
+/// World position of the end of `bone`: its origin plus its world x axis times its length.
+fn tip_of(rig: &CompiledRig, pose: &PoseBuffer, bone: usize) -> Vec2 {
+    let a = &pose.world[bone].affine;
+    translation_2d(a) + Vec2::new(a.matrix3.x_axis.x, a.matrix3.x_axis.y) * rig.bones[bone].length
+}
+
+/// The point at distance `len` from `anchor` in the direction of `from`.
+fn place(anchor: Vec2, from: Vec2, len: f32) -> Vec2 {
+    let v = from - anchor;
+    let l = v.length();
+    if l < EPS {
+        anchor + Vec2::new(len, 0.0)
+    } else {
+        anchor + v * (len / l)
+    }
+}
+
+/// FABRIK on a parent chain, in world space, written back as local rotations.
+///
+/// Joints are the chain bones' world origins plus the tip bone's end. Segment lengths come from
+/// the current pose (origin to origin, and tip bone length times its world x axis), so bone
+/// lengths are kept. With the root joint pinned, `iterations` backward/forward reaching passes
+/// move the tip to the target (stopping once within `tolerance`); a target out of reach
+/// straightens the chain towards it instead. With `stretch`, an out-of-reach target also scales
+/// the segments by `distance / reach` (applied through each bone's `scale_x`).
+///
+/// Write-back goes root to tip. For bone `i` the current direction (origin `i` to origin `i+1`,
+/// or to the tip end) is turned towards the solved joint `i+1` by adding the angle to the local
+/// rotation, flipped by the sign of the inherited parent matrix like `TwoBoneIk` so mirrored
+/// characters work, and the subtree is refreshed before the next bone. `mix` blends the whole
+/// result with the pre-constraint pose: each bone's rotation (and stretch scale) lands the
+/// fraction `mix` of the way from its pre-constraint value to its solved value.
+#[allow(clippy::too_many_arguments)]
+fn solve_fabrik(
+    rig: &CompiledRig,
+    pose: &mut PoseBuffer,
+    ss: Vec2,
+    chain: &[u16],
+    target: usize,
+    iterations: u32,
+    tolerance: f32,
+    stretch: bool,
+    mix: f32,
+) {
+    let mix = mix.clamp(0.0, 1.0);
+    let n = chain.len();
+    if mix <= 0.0 || !mix.is_finite() || n == 0 || n + 1 > pose.fab_pos.len() {
+        return;
+    }
+    let tol = if tolerance.is_finite() {
+        tolerance.max(0.0)
+    } else {
+        0.0
+    };
+    let first = chain[0] as usize;
+    for i in 0..n {
+        let bi = chain[i] as usize;
+        pose.fab_pos[i] = origin_of(pose, bi);
+        pose.fab_pre[i] = (pose.local[bi].rotation, pose.local[bi].scale_x);
+        pose.fab_step[i] = (0.0, 1.0);
+    }
+    pose.fab_pos[n] = tip_of(rig, pose, chain[n - 1] as usize);
+    let mut reach = 0.0f32;
+    for i in 0..n {
+        let l = (pose.fab_pos[i + 1] - pose.fab_pos[i]).length();
+        pose.fab_len[i] = l;
+        reach += l;
+    }
+    let t = origin_of(pose, target);
+    let root = pose.fab_pos[0];
+    let dist = (t - root).length();
+    if reach < EPS || !dist.is_finite() || !reach.is_finite() {
+        return;
+    }
+    // Close enough already: leave the pose alone.
+    if (pose.fab_pos[n] - t).length() <= tol {
+        return;
+    }
+    let mut k = 1.0f32;
+    if stretch && dist > reach {
+        k = dist / reach;
+        for l in &mut pose.fab_len[..n] {
+            *l *= k;
+        }
+        reach *= k;
+    }
+    if dist >= reach {
+        let dir = if dist < EPS {
+            Vec2::X
+        } else {
+            (t - root) / dist
+        };
+        for i in 0..n {
+            pose.fab_pos[i + 1] = pose.fab_pos[i] + dir * pose.fab_len[i];
+        }
+    } else {
+        for _ in 0..iterations.min(MAX_FABRIK_ITERATIONS) {
+            if (pose.fab_pos[n] - t).length() <= tol {
+                break;
+            }
+            pose.fab_pos[n] = t;
+            for i in (0..n).rev() {
+                pose.fab_pos[i] = place(pose.fab_pos[i + 1], pose.fab_pos[i], pose.fab_len[i]);
+            }
+            pose.fab_pos[0] = root;
+            for i in 0..n {
+                pose.fab_pos[i + 1] = place(pose.fab_pos[i], pose.fab_pos[i + 1], pose.fab_len[i]);
+            }
+        }
+    }
+    // Write back, root to tip.
+    for i in 0..n {
+        let bi = chain[i] as usize;
+        let seg_end = |pose: &PoseBuffer| {
+            if i + 1 < n {
+                origin_of(pose, chain[i + 1] as usize)
+            } else {
+                tip_of(rig, pose, bi)
+            }
+        };
+        let o = origin_of(pose, bi);
+        let cur = seg_end(pose) - o;
+        let want = pose.fab_pos[i + 1] - o;
+        if cur.length() >= EPS && want.length() >= EPS {
+            let delta = wrap_angle(atan2(want.y, want.x) - atan2(cur.y, cur.x));
+            let sg = sign_of(parent_inherited(rig, pose, bi, ss));
+            pose.local[bi].rotation += delta * sg;
+            pose.fab_step[i].0 = delta * sg;
+        }
+        let end = rig.bones[bi].subtree_end as usize;
+        fk_range(rig, pose, ss, bi, end);
+        if k != 1.0 {
+            let len_now = (seg_end(pose) - o).length();
+            if len_now >= EPS {
+                let f = pose.fab_len[i] / len_now;
+                pose.local[bi].scale_x *= f;
+                pose.fab_step[i].1 = f;
+                fk_range(rig, pose, ss, bi, end);
+            }
+        }
+    }
+    if mix < 1.0 {
+        for i in 0..n {
+            let bi = chain[i] as usize;
+            let (rot, sx) = pose.fab_pre[i];
+            let (dr, f) = pose.fab_step[i];
+            pose.local[bi].rotation = rot + dr * mix;
+            pose.local[bi].scale_x = sx * (1.0 + (f - 1.0) * mix);
+        }
+        fk_range(rig, pose, ss, first, rig.bones[first].subtree_end as usize);
+    }
+}
+
+/// World shear of a matrix: the angle between its axes minus a right angle, positive when the y
+/// axis leans away from the x axis (the mirrored case measures from the other side).
+fn world_shear(m: Mat2) -> f32 {
+    let quarter = core::f32::consts::FRAC_PI_2;
+    let sgn = if m.determinant() < 0.0 { -1.0 } else { 1.0 };
+    wrap_angle(atan2(m.y_axis.y, m.y_axis.x) - atan2(m.x_axis.y, m.x_axis.x) - sgn * quarter)
+}
+
+/// Transform constraint: each bone moves towards the target's channels, in order, refreshing its
+/// subtree after each. See `Constraint::Transform` for the channel definitions.
+#[allow(clippy::too_many_arguments)]
+fn solve_transform(
+    rig: &CompiledRig,
+    pose: &mut PoseBuffer,
+    ss: Vec2,
+    bones: &[u16],
+    target: usize,
+    mix: [f32; 6],
+    offset: &[f32; 6],
+    local: bool,
+) {
+    let mut m = [0.0f32; 6];
+    for (m, v) in m.iter_mut().zip(mix) {
+        *m = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    if m.iter().all(|v| *v <= 0.0) {
+        return;
+    }
+    let [mr, mx, my, msx, msy, msh] = m;
+    let [or, ox, oy, osx, osy, osh] = *offset;
+    for &b in bones {
+        let bi = b as usize;
+        if local {
+            let tl = pose.local[target];
+            let l = &mut pose.local[bi];
+            l.rotation += wrap_angle(tl.rotation + or - l.rotation) * mr;
+            l.x += (tl.x + ox - l.x) * mx;
+            l.y += (tl.y + oy - l.y) * my;
+            l.scale_x += (tl.scale_x + osx - l.scale_x) * msx;
+            l.scale_y += (tl.scale_y + osy - l.scale_y) * msy;
+            l.shear_y += (tl.shear_y + osh - l.shear_y) * msh;
+        } else {
+            let wt = pose.world[target].affine;
+            let wb = pose.world[bi].affine;
+            let (lt, lb) = (linear_2d(&wt), linear_2d(&wb));
+            let sg = sign_of(parent_inherited(rig, pose, bi, ss));
+            // Everything is measured before anything is written.
+            let rot =
+                (mr > 0.0 && lt.x_axis.length() >= EPS && lb.x_axis.length() >= EPS).then(|| {
+                    let t_rot = atan2(lt.x_axis.y, lt.x_axis.x) + or;
+                    let b_rot = atan2(lb.x_axis.y, lb.x_axis.x);
+                    wrap_angle(t_rot - b_rot) * mr * sg
+                });
+            let pos = (mx > 0.0 || my > 0.0).then(|| {
+                let want = wt.transform_point3a(glam::Vec3A::new(ox, oy, 0.0));
+                let cur = translation_2d(&wb);
+                Vec2::new(cur.x + (want.x - cur.x) * mx, cur.y + (want.y - cur.y) * my)
+            });
+            let ratio = |cur: f32, want: f32, mix: f32| -> Option<f32> {
+                (mix > 0.0 && cur >= EPS).then(|| ((cur + (want - cur) * mix).max(0.0)) / cur)
+            };
+            let rsx = ratio(lb.x_axis.length(), lt.x_axis.length() + osx, msx);
+            let rsy = ratio(lb.y_axis.length(), lt.y_axis.length() + osy, msy);
+            let shear = (msh > 0.0
+                && lt.determinant().abs() >= EPS * EPS
+                && lb.determinant().abs() >= EPS * EPS)
+                .then(|| wrap_angle(world_shear(lt) + osh - world_shear(lb)) * msh * sg);
+            if let Some(p) = pos {
+                if let Some(lp) = world_point_to_local(pose, rig, bi, ss, p) {
+                    pose.local[bi].x = lp.x;
+                    pose.local[bi].y = lp.y;
+                }
+            }
+            let l = &mut pose.local[bi];
+            l.rotation += rot.unwrap_or(0.0);
+            l.scale_x *= rsx.unwrap_or(1.0);
+            l.scale_y *= rsy.unwrap_or(1.0);
+            l.shear_y += shear.unwrap_or(0.0);
+        }
+        fk_range(rig, pose, ss, bi, rig.bones[bi].subtree_end as usize);
+    }
+}
+
+/// The local translation that puts bone `bi` at world point `p` (inverse of `compose_world`'s
+/// translation). `None` when the parent matrix is singular.
+fn world_point_to_local(
+    pose: &PoseBuffer,
+    rig: &CompiledRig,
+    bi: usize,
+    ss: Vec2,
+    p: Vec2,
+) -> Option<Vec2> {
+    let (lin, origin) = match rig.bones[bi].parent {
+        None => (Mat2::from_diagonal(ss), Vec2::ZERO),
+        Some(pi) => {
+            let a = &pose.world[pi as usize].affine;
+            (linear_2d(a), translation_2d(a))
+        }
+    };
+    let det = lin.determinant();
+    if !det.is_finite() || det.abs() < EPS {
+        return None;
+    }
+    Some(lin.inverse() * (p - origin))
 }
 
 // ------------------------------------------------------------ skinning

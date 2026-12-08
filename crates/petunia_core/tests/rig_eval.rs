@@ -480,7 +480,9 @@ fn two_bone_ik_stretch_compress_mix_softness() {
     let pose = run(&arm, Vec2::ONE);
     assert_close(tip(&arm, &pose).x, 20.0, 1e-4, "fully extended");
     let arm = ik_arm(far, true, InheritMode::Normal, |c| {
-        let petunia_core::skeleton::Constraint::TwoBoneIk { stretch, .. } = c;
+        let petunia_core::skeleton::Constraint::TwoBoneIk { stretch, .. } = c else {
+            unreachable!()
+        };
         *stretch = true;
     });
     let pose = run(&arm, Vec2::ONE);
@@ -489,7 +491,9 @@ fn two_bone_ik_stretch_compress_mix_softness() {
     // Target inside the unreachable inner ring (|l1 - l2| = 0 here, so use unequal lengths via compress on a point at the origin side).
     // mix 0 leaves FK untouched.
     let arm = ik_arm((12.0, 8.0), true, InheritMode::Normal, |c| {
-        let petunia_core::skeleton::Constraint::TwoBoneIk { mix, .. } = c;
+        let petunia_core::skeleton::Constraint::TwoBoneIk { mix, .. } = c else {
+            unreachable!()
+        };
         *mix = 0.0;
     });
     let pose = run(&arm, Vec2::ONE);
@@ -497,7 +501,9 @@ fn two_bone_ik_stretch_compress_mix_softness() {
     assert_close(tip(&arm, &pose).x, 20.0, 1e-5, "rest pose");
     // Half mix lands between FK and IK.
     let arm_half = ik_arm((12.0, 8.0), true, InheritMode::Normal, |c| {
-        let petunia_core::skeleton::Constraint::TwoBoneIk { mix, .. } = c;
+        let petunia_core::skeleton::Constraint::TwoBoneIk { mix, .. } = c else {
+            unreachable!()
+        };
         *mix = 0.5;
     });
     let full = ik_arm((12.0, 8.0), true, InheritMode::Normal, |_| {});
@@ -508,7 +514,9 @@ fn two_bone_ik_stretch_compress_mix_softness() {
     assert_close(rh, rf * 0.5, 1e-4, "mix scales the correction");
     // Softness eases the last stretch: a target at exactly full reach ends short of it.
     let soft = ik_arm((20.0, 0.0), true, InheritMode::Normal, |c| {
-        let petunia_core::skeleton::Constraint::TwoBoneIk { softness, .. } = c;
+        let petunia_core::skeleton::Constraint::TwoBoneIk { softness, .. } = c else {
+            unreachable!()
+        };
         *softness = 4.0;
     });
     let pose = run(&soft, Vec2::ONE);

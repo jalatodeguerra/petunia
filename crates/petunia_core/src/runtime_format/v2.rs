@@ -15,6 +15,15 @@
 //!   A `hitbox` is a named polygon in slot-bone space; runtimes never draw it.
 //! - The rig gains `events`: named event definitions with default payloads.
 //! - Clips gain `deform_tracks`: dense per-vertex offsets per `(slot, mesh attachment)`.
+//! - Constraints gain `fabrik` (`chain` of bone indices root to tip, `target`, `iterations`,
+//!   `tolerance`, `mix`, `stretch`) and `transform` (`bones`, `target`, `mix` and `offset` as six
+//!   floats in the order rotate, x, y, scale x, scale y, shear y, and `local`).
+//! - The rig gains `masks`: named bone masks as the sorted bone indices they cover, descendants
+//!   already resolved. Runtimes select one per sample (`ClipSample::mask`).
+//! - Clips gain `constraint_channel_tracks`: keyed `fabrik`/`transform` mix channels. (`mix` of a
+//!   `fabrik` constraint may also appear in `ik_mix_tracks`, which is what the writer emits.)
+//!
+//! All additions default to empty, so files from before them still load.
 //!
 //! Loaders reject unknown major versions. [`super::load_json`] reads both v1 and v2.
 
@@ -24,8 +33,9 @@ use serde::{Deserialize, Serialize};
 use super::v1::{self, bad, key_from, key_to, xf_to};
 pub use super::v1::{
     Atlas, AtlasPage, AtlasRegion, AttachmentTrack, Blend, Bone, BoneTrack, CelTrack, ColorTrack,
-    Constraint, Event, FlagsTrack, FormatError, Inherit, Key, ScalarTrack, Xform,
+    Event, FlagsTrack, FormatError, Inherit, Key, ScalarTrack, Xform,
 };
+use crate::clip::ConstraintChannel;
 use crate::runtime as rt;
 use crate::runtime::*;
 
@@ -59,6 +69,257 @@ pub struct Rig {
     pub constraints: Vec<Constraint>,
     #[serde(default)]
     pub events: Vec<EventDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<MaskDef>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Constraint {
+    TwoBoneIk {
+        name: String,
+        parent: u16,
+        child: u16,
+        target: u16,
+        mix: f32,
+        softness: f32,
+        bend_positive: bool,
+        compress: bool,
+        stretch: bool,
+    },
+    Fabrik {
+        name: String,
+        /// Bone indices, root to tip; each the parent of the next.
+        chain: Vec<u16>,
+        target: u16,
+        iterations: u32,
+        tolerance: f32,
+        mix: f32,
+        #[serde(default)]
+        stretch: bool,
+    },
+    Transform {
+        name: String,
+        bones: Vec<u16>,
+        target: u16,
+        /// Rotate, x, y, scale x, scale y, shear y.
+        mix: [f32; 6],
+        offset: [f32; 6],
+        #[serde(default)]
+        local: bool,
+    },
+}
+
+/// A bone mask: the bones it covers, sorted and unique, descendants already included.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct MaskDef {
+    pub name: String,
+    pub bones: Vec<u16>,
+}
+
+/// A keyable constraint mix channel.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    Mix,
+    Rotate,
+    X,
+    Y,
+    ScaleX,
+    ScaleY,
+    ShearY,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct ChannelTrack {
+    pub constraint: u16,
+    pub channel: Channel,
+    pub keys: Vec<Key<f32>>,
+}
+
+fn channel_to(c: ConstraintChannel) -> Channel {
+    match c {
+        ConstraintChannel::Mix => Channel::Mix,
+        ConstraintChannel::Rotate => Channel::Rotate,
+        ConstraintChannel::X => Channel::X,
+        ConstraintChannel::Y => Channel::Y,
+        ConstraintChannel::ScaleX => Channel::ScaleX,
+        ConstraintChannel::ScaleY => Channel::ScaleY,
+        ConstraintChannel::ShearY => Channel::ShearY,
+    }
+}
+
+fn channel_from(c: Channel) -> ConstraintChannel {
+    match c {
+        Channel::Mix => ConstraintChannel::Mix,
+        Channel::Rotate => ConstraintChannel::Rotate,
+        Channel::X => ConstraintChannel::X,
+        Channel::Y => ConstraintChannel::Y,
+        Channel::ScaleX => ConstraintChannel::ScaleX,
+        Channel::ScaleY => ConstraintChannel::ScaleY,
+        Channel::ShearY => ConstraintChannel::ShearY,
+    }
+}
+
+fn constraint_to(c: &CompiledConstraint) -> Constraint {
+    match c {
+        CompiledConstraint::TwoBoneIk {
+            name,
+            parent,
+            child,
+            target,
+            mix,
+            softness,
+            flags,
+        } => Constraint::TwoBoneIk {
+            name: name.clone(),
+            parent: *parent,
+            child: *child,
+            target: *target,
+            mix: *mix,
+            softness: *softness,
+            bend_positive: flags.bend_positive,
+            compress: flags.compress,
+            stretch: flags.stretch,
+        },
+        CompiledConstraint::Fabrik {
+            name,
+            chain,
+            target,
+            iterations,
+            tolerance,
+            mix,
+            stretch,
+        } => Constraint::Fabrik {
+            name: name.clone(),
+            chain: chain.clone(),
+            target: *target,
+            iterations: *iterations,
+            tolerance: *tolerance,
+            mix: *mix,
+            stretch: *stretch,
+        },
+        CompiledConstraint::Transform {
+            name,
+            bones,
+            target,
+            mix,
+            offset,
+            local,
+        } => Constraint::Transform {
+            name: name.clone(),
+            bones: bones.clone(),
+            target: *target,
+            mix: *mix,
+            offset: *offset,
+            local: *local,
+        },
+    }
+}
+
+/// Validate a constraint against the (already validated) bones. A chain must be a parent chain,
+/// and a target must not move with what the constraint drives.
+fn constraint_from(
+    c: &Constraint,
+    bones: &[CompiledBone],
+) -> Result<CompiledConstraint, FormatError> {
+    let nb = bones.len();
+    let inside = |target: u16, root: u16| {
+        target >= root && (target as usize) < bones[root as usize].subtree_end as usize
+    };
+    match c {
+        Constraint::TwoBoneIk {
+            name,
+            parent,
+            child,
+            target,
+            mix,
+            softness,
+            bend_positive,
+            compress,
+            stretch,
+        } => v1::constraint_from_v1(
+            &v1::Constraint::TwoBoneIk {
+                name: name.clone(),
+                parent: *parent,
+                child: *child,
+                target: *target,
+                mix: *mix,
+                softness: *softness,
+                bend_positive: *bend_positive,
+                compress: *compress,
+                stretch: *stretch,
+            },
+            bones,
+        ),
+        Constraint::Fabrik {
+            name,
+            chain,
+            target,
+            iterations,
+            tolerance,
+            mix,
+            stretch,
+        } => {
+            if chain.is_empty() || chain.iter().chain([target]).any(|b| *b as usize >= nb) {
+                return bad("fabrik: empty chain or a bone index out of range");
+            }
+            if chain
+                .windows(2)
+                .any(|w| bones[w[1] as usize].parent != Some(w[0]))
+            {
+                return bad("fabrik: chain is not a parent chain");
+            }
+            if inside(*target, chain[0]) {
+                return bad("fabrik: target is part of the chain");
+            }
+            if *iterations == 0 || *iterations > MAX_FABRIK_ITERATIONS {
+                return bad("fabrik: iterations out of range");
+            }
+            if !mix.is_finite() || !tolerance.is_finite() || *tolerance < 0.0 {
+                return bad("fabrik: mix or tolerance is not a finite non-negative number");
+            }
+            Ok(CompiledConstraint::Fabrik {
+                name: name.clone(),
+                chain: chain.clone(),
+                target: *target,
+                iterations: *iterations,
+                tolerance: *tolerance,
+                mix: *mix,
+                stretch: *stretch,
+            })
+        }
+        Constraint::Transform {
+            name,
+            bones: driven,
+            target,
+            mix,
+            offset,
+            local,
+        } => {
+            if driven.is_empty() || driven.iter().chain([target]).any(|b| *b as usize >= nb) {
+                return bad("transform constraint: no bones or a bone index out of range");
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            if !driven.iter().all(|b| seen.insert(*b)) {
+                return bad("transform constraint: a bone is listed twice");
+            }
+            if driven.iter().any(|b| inside(*target, *b)) {
+                return bad("transform constraint: target is a constrained bone or below one");
+            }
+            if !mix.iter().chain(offset).all(|v| v.is_finite()) {
+                return bad("transform constraint: non-finite value");
+            }
+            Ok(CompiledConstraint::Transform {
+                name: name.clone(),
+                bones: driven.clone(),
+                target: *target,
+                mix: *mix,
+                offset: *offset,
+                local: *local,
+            })
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -147,6 +408,8 @@ pub struct Clip {
     pub ik_mix_tracks: Vec<ScalarTrack>,
     pub ik_softness_tracks: Vec<ScalarTrack>,
     pub ik_flags_tracks: Vec<FlagsTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraint_channel_tracks: Vec<ChannelTrack>,
     /// Sparse `[slot, offset]` lists.
     pub draw_order: Vec<Key<Vec<[i32; 2]>>>,
     pub events: Vec<Event>,
@@ -226,7 +489,21 @@ pub fn rig_to_v2(rig: &CompiledRig) -> Rig {
             })
             .collect(),
         draw_order: base.draw_order,
-        constraints: base.constraints,
+        constraints: rig.constraints.iter().map(constraint_to).collect(),
+        masks: rig
+            .masks
+            .iter()
+            .map(|m| MaskDef {
+                name: m.name.clone(),
+                bones: m
+                    .bones
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(i, _)| i as u16)
+                    .collect(),
+            })
+            .collect(),
         events: rig
             .events
             .iter()
@@ -355,11 +632,35 @@ pub fn rig_from_v2(r: &Rig) -> Result<CompiledRig, FormatError> {
             })
             .collect(),
         draw_order: r.draw_order.clone(),
-        constraints: r.constraints.clone(),
+        constraints: Vec::new(),
     };
     let mut rig = v1::rig_from_v1(&shell)?;
     let nb = rig.bones.len();
     let ns = rig.slots.len();
+    rig.constraints = r
+        .constraints
+        .iter()
+        .map(|c| constraint_from(c, &rig.bones))
+        .collect::<Result<Vec<_>, _>>()?;
+    if r.masks.len() > u16::MAX as usize {
+        return bad("too many bone masks");
+    }
+    let mut masks = Vec::with_capacity(r.masks.len());
+    for m in &r.masks {
+        let mut flags = vec![false; nb];
+        for b in &m.bones {
+            match flags.get_mut(*b as usize) {
+                Some(f) if !*f => *f = true,
+                Some(_) => return bad("bone mask: a bone is listed twice"),
+                None => return bad("bone mask: bone index out of range"),
+            }
+        }
+        masks.push((m.name.clone(), flags));
+    }
+    rig.masks = masks
+        .into_iter()
+        .map(|(name, flags)| CompiledBoneMask::new(name, flags, &rig))
+        .collect();
     for (i, (s, c)) in r.slots.iter().zip(rig.slots.iter_mut()).enumerate() {
         c.clip_to_below = s.clip;
         match (s.clip, s.clip_base) {
@@ -481,6 +782,15 @@ pub fn clip_to_v2(c: &CompiledClip) -> Clip {
         ik_mix_tracks: b.ik_mix_tracks,
         ik_softness_tracks: b.ik_softness_tracks,
         ik_flags_tracks: b.ik_flags_tracks,
+        constraint_channel_tracks: c
+            .constraint_channel_tracks
+            .iter()
+            .map(|t| ChannelTrack {
+                constraint: t.constraint,
+                channel: channel_to(t.channel),
+                keys: t.keys.iter().map(|k| key_to(k, |v| *v)).collect(),
+            })
+            .collect(),
         draw_order: b.draw_order,
         events: b.events,
     }
@@ -534,6 +844,29 @@ pub fn clip_from_v2(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
                 .iter()
                 .map(|k| key_from(k, |v| v.iter().map(|p| Vec2::from_array(*p)).collect()))
                 .collect(),
+        });
+    }
+    for t in &c.constraint_channel_tracks {
+        let Some(con) = rig.constraints.get(t.constraint as usize) else {
+            return bad("constraint channel track: constraint out of range");
+        };
+        let channel = channel_from(t.channel);
+        let fits = match con {
+            CompiledConstraint::TwoBoneIk { .. } => false,
+            CompiledConstraint::Fabrik { .. } => channel == ConstraintChannel::Mix,
+            CompiledConstraint::Transform { .. } => channel != ConstraintChannel::Mix,
+        };
+        if !fits {
+            return bad("constraint channel track: channel does not exist on the constraint");
+        }
+        v1::check_sorted(&t.keys, "constraint channel track")?;
+        if t.keys.iter().any(|k| !k.value.is_finite()) {
+            return bad("constraint channel track: non-finite value");
+        }
+        out.constraint_channel_tracks.push(ConstraintChannelTrack {
+            constraint: t.constraint,
+            channel,
+            keys: t.keys.iter().map(|k| key_from(k, |v| *v)).collect(),
         });
     }
     Ok(out)
