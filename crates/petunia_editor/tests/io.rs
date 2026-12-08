@@ -948,3 +948,43 @@ fn a_source_changed_while_the_project_was_closed_reloads_on_open() {
     assert!(!third.poll_background(now + 1_000));
     assert!(!third.is_dirty());
 }
+
+fn psd_hero(body: [u8; 4]) -> Vec<u8> {
+    use common::psd::*;
+    let mut e = PsdEnc::new(4, 4);
+    e.recs = vec![
+        pixel("bg", 0, 0, 4, 4, GREEN),
+        pixel("body", 1, 1, 2, 2, body),
+    ];
+    e.encode()
+}
+
+#[test]
+fn psd_imports_and_live_reloads_like_aseprite() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut ed, _dir) = titled(tmp.path());
+    let ext = tmp.path().join("ext");
+    fs::create_dir_all(&ext).unwrap();
+    let src = ext.join("hero.psd");
+    fs::write(&src, psd_hero(RED)).unwrap();
+    assert_eq!(ImportKind::from_path("a/Hero.PSD"), Some(ImportKind::Psd));
+    assert_eq!(ImportKind::parse("psd"), Some(ImportKind::Psd));
+
+    let slots_before = ed.skeleton().unwrap().slots.len();
+    let sum = ed.import_file(&src, ImportKind::Psd).unwrap();
+    assert_eq!(sum.layers.len(), 2, "{sum:?}");
+    assert_eq!(sum.source, "assets/source/hero.psd");
+    assert_eq!(ed.skeleton().unwrap().slots.len(), slots_before + 2);
+
+    fs::write(&src, psd_hero(BLUE)).unwrap();
+    let rel = "assets/source/hero.psd";
+    assert_eq!(
+        ed.reload_source(rel, false).unwrap(),
+        ReloadOutcome::Reloaded
+    );
+    assert_eq!(ed.skeleton().unwrap().slots.len(), slots_before + 2);
+    assert_eq!(
+        ed.reload_source(rel, false).unwrap(),
+        ReloadOutcome::Unchanged
+    );
+}

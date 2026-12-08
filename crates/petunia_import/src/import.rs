@@ -10,8 +10,9 @@ use petunia_core::math::Transform2D;
 use petunia_core::skeleton::*;
 
 use crate::ase::{AsepriteFile, parse_aseprite};
-use crate::plan::{CelGroup, LayerPlan, PlanKind, PlanNode, plan};
+use crate::plan::{CelGroup, LayerPlan, Plan, PlanKind, PlanNode, plan, plan_psd};
 use crate::png_io::{decode_png, encode_png};
+use crate::psd::{PsdFile, parse_psd};
 use crate::*;
 
 /// True if some attachment of `doc` was imported from `asset`.
@@ -73,6 +74,9 @@ pub(crate) fn add_layer(
         cels.insert(cel, new_cel(asset, g));
         cel_ids.push(cel);
     }
+    // TODO(clip_to_below): `lp.clip_to_below` is the PSD clipping flag. Once core has
+    // `Slot::clip_to_below` (separate PR), set it here (and keep it in sync on reimport for
+    // new layers). Until then it is only reported in `ImportReport::clipped_layers`.
     let mut s = Slot::new(name, bone);
     s.color = [1.0, 1.0, 1.0, lp.opacity];
     s.blend_mode = lp.blend;
@@ -140,12 +144,51 @@ pub fn import_parsed(
         .clone()
         .unwrap_or_else(|| file_stem(&opts.source_path));
     let plan = plan(file, &clip_name, doc.settings.default_fps);
+    import_plan(doc, &plan, file.width, file.height, opts, ids)
+}
+
+/// Parse and import a Photoshop file. Same mapping as a single-frame Aseprite file; see
+/// the crate docs.
+pub fn import_psd(
+    doc: &Document,
+    bytes: &[u8],
+    opts: &ImportOptions,
+    ids: &mut IdGen,
+) -> Result<ImportOutput, ImportError> {
+    let file = parse_psd(bytes)?;
+    import_psd_parsed(doc, &file, opts, ids)
+}
+
+/// Import an already parsed Photoshop file.
+pub fn import_psd_parsed(
+    doc: &Document,
+    file: &PsdFile,
+    opts: &ImportOptions,
+    ids: &mut IdGen,
+) -> Result<ImportOutput, ImportError> {
+    let clip_name = opts
+        .clip_name
+        .clone()
+        .unwrap_or_else(|| file_stem(&opts.source_path));
+    let plan = plan_psd(file, &clip_name, doc.settings.default_fps);
+    import_plan(doc, &plan, file.width, file.height, opts, ids)
+}
+
+fn import_plan(
+    doc: &Document,
+    plan: &Plan,
+    width: u32,
+    height: u32,
+    opts: &ImportOptions,
+    ids: &mut IdGen,
+) -> Result<ImportOutput, ImportError> {
     let mut ops: Vec<Command> = Vec::new();
     let mut files = Vec::new();
-    let local_transform = crate::origin_transform(opts.origin, file.width, file.height);
+    let local_transform = crate::origin_transform(opts.origin, width, height);
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         hidden_layers: plan.hidden.clone(),
+        clipped_layers: plan.clipped(),
         ..Default::default()
     };
 

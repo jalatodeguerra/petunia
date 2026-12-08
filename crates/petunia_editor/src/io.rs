@@ -41,7 +41,7 @@ use petunia_format::{
 };
 use petunia_import::{
     ImportError, ImportOptions, ImportOrigin, ImportOutput, ImportTarget, import_aseprite,
-    import_png, reimport,
+    import_png, import_psd, reimport, reimport_psd,
 };
 use serde::Serialize;
 
@@ -68,6 +68,7 @@ fn snapshot_in_use(dir: &Path) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ImportKind {
     Aseprite,
+    Psd,
     Png,
 }
 
@@ -75,6 +76,7 @@ impl ImportKind {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "aseprite" => Some(Self::Aseprite),
+            "psd" => Some(Self::Psd),
             "png" => Some(Self::Png),
             _ => None,
         }
@@ -85,6 +87,7 @@ impl ImportKind {
         let ext = p.rsplit('.').next()?.to_ascii_lowercase();
         match ext.as_str() {
             "aseprite" | "ase" => Some(Self::Aseprite),
+            "psd" => Some(Self::Psd),
             "png" => Some(Self::Png),
             _ => None,
         }
@@ -365,7 +368,7 @@ impl Editor {
         }
     }
 
-    /// Import an Aseprite or PNG file into the current skeleton (a new skeleton when the project
+    /// Import an Aseprite, PSD or PNG file into the current skeleton (a new skeleton when the project
     /// has none). One undo step. The result is also written to the status bar.
     pub fn import_file(&mut self, file: &Path, kind: ImportKind) -> Result<ImportSummary, String> {
         self.check_can_edit()?;
@@ -409,6 +412,7 @@ impl Editor {
         };
         let out = match kind {
             ImportKind::Aseprite => import_aseprite(&self.doc, &bytes, &opts, &mut self.ids),
+            ImportKind::Psd => import_psd(&self.doc, &bytes, &opts, &mut self.ids),
             ImportKind::Png => import_png(&self.doc, &bytes, &opts, &mut self.ids),
         }
         .map_err(|e: ImportError| format!("{file_name}: {e}"))?;
@@ -570,11 +574,16 @@ impl Editor {
                 self.images.clear_cache();
                 self.message = label;
             }
-            ImportKind::Aseprite => {
+            ImportKind::Aseprite | ImportKind::Psd => {
+                let reimport_fn = if kind == ImportKind::Psd {
+                    reimport_psd
+                } else {
+                    reimport
+                };
                 let out = {
                     let (images, dir) = (&self.images, self.path.as_deref());
                     let reader = |p: &str| images.read_path(dir, p);
-                    reimport(
+                    reimport_fn(
                         &self.doc,
                         &bytes,
                         rel,
@@ -683,14 +692,17 @@ impl Editor {
         }
     }
 
-    /// Source files (Aseprite files and imported PNGs) of the document, from the view state and
+    /// Source files (Aseprite and PSD files and imported PNGs) of the document, from the view state and
     /// from `assets/source/`, at open time.
     fn discover_sources(&mut self, links: &BTreeMap<String, SourceLink>) {
         let paths: Vec<String> = self.doc.assets.values().map(|a| a.path.clone()).collect();
         for rel in paths {
             let in_links = links.contains_key(&rel);
-            let is_ase = ImportKind::from_path(&rel) == Some(ImportKind::Aseprite);
-            if !(in_links || is_ase) {
+            let is_layered = matches!(
+                ImportKind::from_path(&rel),
+                Some(ImportKind::Aseprite | ImportKind::Psd)
+            );
+            if !(in_links || is_layered) {
                 continue;
             }
             let link = links.get(&rel);

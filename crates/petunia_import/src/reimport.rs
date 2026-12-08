@@ -22,8 +22,9 @@ use petunia_core::skeleton::*;
 
 use crate::ase::{AsepriteFile, parse_aseprite};
 use crate::import::{add_layer, find_asset, new_cel};
-use crate::plan::{CelGroup, PlanKind, plan};
+use crate::plan::{CelGroup, Plan, PlanKind, plan, plan_psd};
 use crate::png_io::{decode_png, encode_png};
+use crate::psd::{PsdFile, parse_psd};
 use crate::*;
 
 /// Reads existing project files so reimport can tell which cel pixels changed.
@@ -72,6 +73,46 @@ pub fn reimport(
     reimport_parsed(doc, &file, source_path, clip_name, origin, ids, reader)
 }
 
+/// Parse a Photoshop file and reimport it. Layers are matched by path like Aseprite layers.
+pub fn reimport_psd(
+    doc: &Document,
+    bytes: &[u8],
+    source_path: &str,
+    clip_name: Option<&str>,
+    origin: ImportOrigin,
+    ids: &mut IdGen,
+    reader: &dyn AssetReader,
+) -> Result<ImportOutput, ImportError> {
+    let file = parse_psd(bytes)?;
+    reimport_psd_parsed(doc, &file, source_path, clip_name, origin, ids, reader)
+}
+
+/// Reimport an already parsed Photoshop file.
+pub fn reimport_psd_parsed(
+    doc: &Document,
+    file: &PsdFile,
+    source_path: &str,
+    clip_name: Option<&str>,
+    origin: ImportOrigin,
+    ids: &mut IdGen,
+    reader: &dyn AssetReader,
+) -> Result<ImportOutput, ImportError> {
+    let clip_name = clip_name
+        .map(str::to_string)
+        .unwrap_or_else(|| file_stem(source_path));
+    let plan = plan_psd(file, &clip_name, doc.settings.default_fps);
+    reimport_plan(
+        doc,
+        &plan,
+        file.width,
+        file.height,
+        source_path,
+        origin,
+        ids,
+        reader,
+    )
+}
+
 /// Reimport an already parsed file. `source_path` is the project-relative path the file was
 /// first imported with.
 pub fn reimport_parsed(
@@ -79,6 +120,33 @@ pub fn reimport_parsed(
     file: &AsepriteFile,
     source_path: &str,
     clip_name: Option<&str>,
+    origin: ImportOrigin,
+    ids: &mut IdGen,
+    reader: &dyn AssetReader,
+) -> Result<ImportOutput, ImportError> {
+    let clip_name = clip_name
+        .map(str::to_string)
+        .unwrap_or_else(|| file_stem(source_path));
+    let plan = plan(file, &clip_name, doc.settings.default_fps);
+    reimport_plan(
+        doc,
+        &plan,
+        file.width,
+        file.height,
+        source_path,
+        origin,
+        ids,
+        reader,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reimport_plan(
+    doc: &Document,
+    plan: &Plan,
+    width: u32,
+    height: u32,
+    source_path: &str,
     origin: ImportOrigin,
     ids: &mut IdGen,
     reader: &dyn AssetReader,
@@ -110,15 +178,12 @@ pub fn reimport_parsed(
     let skin = sk.default_skin;
     let existing = imported_by(sk);
 
-    let clip_name = clip_name
-        .map(str::to_string)
-        .unwrap_or_else(|| file_stem(source_path));
-    let plan = plan(file, &clip_name, doc.settings.default_fps);
     let mut report = ImportReport {
         skeleton: Some(skeleton),
         source_asset: Some(src),
         warnings: plan.warnings.clone(),
         hidden_layers: plan.hidden.clone(),
+        clipped_layers: plan.clipped(),
         ..Default::default()
     };
     let mut ops: Vec<Command> = Vec::new();
@@ -222,7 +287,7 @@ pub fn reimport_parsed(
                         lp,
                         parent,
                         index,
-                        crate::origin_transform(origin, file.width, file.height),
+                        crate::origin_transform(origin, width, height),
                     );
                     let list = tree.entry(parent).or_default();
                     list.insert((index as usize).min(list.len()), LayerNode::Layer(slot));

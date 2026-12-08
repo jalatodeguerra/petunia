@@ -1,6 +1,6 @@
 [package]
 name = "petunia_import"
-description = "Aseprite and PNG import with live-reload diffing for Petunia"
+description = "Aseprite, PSD and PNG import with live-reload diffing for Petunia"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
