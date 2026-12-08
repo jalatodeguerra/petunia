@@ -181,7 +181,23 @@ impl Skeleton {
     /// Slots whose `clip_to_below` has no base: no non-clipping layer below them in their
     /// group (design doc invariant 10). Layers only; nested groups are not layers.
     pub fn invalid_clip_slots(&self) -> Vec<SlotId> {
-        fn scan(nodes: &[LayerNode], sk: &Skeleton, out: &mut Vec<SlotId>, depth: usize) {
+        self.scan_clip_flags(false)
+    }
+
+    /// The slots whose flag to clear to make every clip flag valid, changing as few as possible:
+    /// clearing the bottom-most invalid layer turns it into the base of the clipping layers above.
+    pub fn clip_flags_to_clear(&self) -> Vec<SlotId> {
+        self.scan_clip_flags(true)
+    }
+
+    fn scan_clip_flags(&self, repair: bool) -> Vec<SlotId> {
+        fn scan(
+            nodes: &[LayerNode],
+            sk: &Skeleton,
+            repair: bool,
+            out: &mut Vec<SlotId>,
+            depth: usize,
+        ) {
             if depth > sk.layer_groups.len() + 1 {
                 return;
             }
@@ -192,20 +208,22 @@ impl Skeleton {
                         Some(slot) if slot.clip_to_below => {
                             if !has_base {
                                 out.push(*s);
+                                // Once cleared, it is the base of the layers above it.
+                                has_base = repair;
                             }
                         }
                         _ => has_base = true,
                     },
                     LayerNode::Group(g) => {
                         if let Some(grp) = sk.layer_groups.get(g) {
-                            scan(&grp.children, sk, out, depth + 1);
+                            scan(&grp.children, sk, repair, out, depth + 1);
                         }
                     }
                 }
             }
         }
         let mut out = Vec::new();
-        scan(&self.layers, self, &mut out, 0);
+        scan(&self.layers, self, repair, &mut out, 0);
         out
     }
 

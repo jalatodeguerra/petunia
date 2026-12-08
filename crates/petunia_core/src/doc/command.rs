@@ -1772,7 +1772,9 @@ impl Document {
                         (*v, w)
                     })
                     .collect();
-                let exact = was_weighted && prev.iter().all(|(_, w)| w.is_canonical());
+                // An empty change set touches nothing, weighted or not.
+                let exact =
+                    (was_weighted || prev.is_empty()) && prev.iter().all(|(_, w)| w.is_canonical());
                 let sk = self.sk_mut(skeleton)?;
                 let Some(Attachment::Mesh {
                     vertices, weights, ..
@@ -1785,7 +1787,7 @@ impl Document {
                 else {
                     unreachable!("checked")
                 };
-                if weights.is_empty() {
+                if weights.is_empty() && !norm.is_empty() {
                     *weights = vec![VertexWeights::default(); vertices.len()];
                 }
                 for (v, w) in norm {

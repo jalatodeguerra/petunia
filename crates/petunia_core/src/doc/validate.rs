@@ -719,7 +719,8 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
     if !bad_clips.is_empty() {
         let repair = Command::Transaction {
             label: "Clear invalid clipping".into(),
-            ops: bad_clips
+            ops: s
+                .clip_flags_to_clear()
                 .iter()
                 .map(|slot| Command::SetSlotClip {
                     skeleton: id,
