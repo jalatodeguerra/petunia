@@ -1,4 +1,5 @@
-//! Runtime export: `runtime_format::v2` JSON plus the atlas PNG page(s) it points at.
+//! Runtime export: `runtime_format::v2` as JSON and/or the compact binary encoding (`<name>.bin`,
+//! see `petunia_core::runtime_format::bin`) plus the atlas PNG page(s) it points at.
 //!
 //! # How images are referenced
 //!
@@ -22,6 +23,12 @@
 //! - Raster (drawn) cels are flattened to one image per cel; their tile bounding-box corner is
 //!   folded into the cel `offset`, so runtimes need no extra rule.
 //!
+//! # Formats
+//!
+//! [`RuntimeExportOptions::format`] picks `<name>.json`, `<name>.bin` or both. The two hold the same
+//! data and load to identical rigs; the binary is several times smaller and loads without a JSON
+//! parser. Atlas pages are the same either way.
+//!
 //! Regions with identical pixels share one rectangle on the page. Pixels near the edges are
 //! extruded by `extrude` pixels and separated by `padding` to avoid bleeding when filtered.
 
@@ -31,6 +38,7 @@ use glam::Vec2;
 use petunia_core::doc::Document;
 use petunia_core::id::{ClipId, SkeletonId};
 use petunia_core::runtime::CompiledAttachmentKind;
+use petunia_core::runtime_format::bin;
 use petunia_core::runtime_format::v2::{self, Atlas, AtlasPage, AtlasRegion, RuntimeFile};
 
 use crate::error::BakeError;
@@ -39,6 +47,26 @@ use crate::packer::pack_pages;
 use crate::scene::Scene;
 use crate::sheet::{blit_extruded, dedupe_images};
 use crate::source::ImageSource;
+
+/// Which encodings of the runtime file to write.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RuntimeFormat {
+    #[default]
+    Json,
+    /// `<name>.bin` only.
+    Binary,
+    /// `<name>.json` and `<name>.bin`.
+    Both,
+}
+
+impl RuntimeFormat {
+    pub fn has_json(self) -> bool {
+        matches!(self, RuntimeFormat::Json | RuntimeFormat::Both)
+    }
+    pub fn has_binary(self) -> bool {
+        matches!(self, RuntimeFormat::Binary | RuntimeFormat::Both)
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RuntimeExportOptions {
@@ -52,8 +80,11 @@ pub struct RuntimeExportOptions {
     pub trim: bool,
     pub dedupe: bool,
     pub power_of_two: bool,
-    /// Write the `bone_ids` table (for hot reload).
+    /// Write the hot-reload ID table (`ids`: bones, slots, attachments, constraints, skins, masks,
+    /// events and clips; plus the older `bone_ids`).
     pub include_bone_ids: bool,
+    /// Which encodings to write.
+    pub format: RuntimeFormat,
 }
 
 impl Default for RuntimeExportOptions {
@@ -67,6 +98,7 @@ impl Default for RuntimeExportOptions {
             dedupe: true,
             power_of_two: false,
             include_bone_ids: false,
+            format: RuntimeFormat::Json,
         }
     }
 }
@@ -80,8 +112,13 @@ pub struct ExportFile {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct RuntimeExport {
+    pub format: RuntimeFormat,
     pub json_path: String,
+    /// Always filled; only written by [`RuntimeExport::files`] when the format asks for JSON.
     pub json: String,
+    pub binary_path: String,
+    /// The binary encoding of the same file; always filled.
+    pub binary: Vec<u8>,
     /// Atlas page PNGs.
     pub pages: Vec<ExportFile>,
     /// The structured form of `json`.
@@ -89,12 +126,21 @@ pub struct RuntimeExport {
 }
 
 impl RuntimeExport {
-    /// Every file of the export, JSON first.
+    /// Every file of the export (as chosen by `format`): JSON, then binary, then the pages.
     pub fn files(&self) -> Vec<ExportFile> {
-        let mut v = vec![ExportFile {
-            path: self.json_path.clone(),
-            bytes: self.json.clone().into_bytes(),
-        }];
+        let mut v = Vec::new();
+        if self.format.has_json() {
+            v.push(ExportFile {
+                path: self.json_path.clone(),
+                bytes: self.json.clone().into_bytes(),
+            });
+        }
+        if self.format.has_binary() {
+            v.push(ExportFile {
+                path: self.binary_path.clone(),
+                bytes: self.binary.clone(),
+            });
+        }
         v.extend(self.pages.iter().cloned());
         v
     }
@@ -125,17 +171,24 @@ pub fn export_runtime(
         ));
     }
     let scene = Scene::new(doc, skeleton, images)?;
-    let compiled: Vec<_> = scene
+    let (clip_ids, compiled): (Vec<u64>, Vec<_>) = scene
         .compile_clips(doc, clips)?
         .into_iter()
-        .map(|(_, c)| c.clip)
-        .collect();
+        .map(|(id, c)| (id.0.get(), c.clip))
+        .unzip();
 
     // Regions a mesh samples are never trimmed (see the module docs).
     let mesh_regions: std::collections::BTreeSet<usize> = scene
         .rig
         .attachments
         .iter()
+        .chain(
+            scene
+                .rig
+                .skins
+                .iter()
+                .flat_map(|s| s.attachments.iter().map(|e| &e.payload)),
+        )
         .filter_map(|a| match &a.kind {
             CompiledAttachmentKind::Mesh(m) => Some(m.region as usize),
             _ => None,
@@ -209,17 +262,25 @@ pub fn export_runtime(
 
     // Fold raster tile origins into cel offsets.
     let mut rig = scene.rig.clone();
-    for a in &mut rig.attachments {
+    let skin_payloads = rig
+        .skins
+        .iter_mut()
+        .flat_map(|s| s.attachments.iter_mut().map(|e| &mut e.payload));
+    for a in rig.attachments.iter_mut().chain(skin_payloads) {
         if let CompiledAttachmentKind::Sequence { cels } = &mut a.kind {
             for c in cels {
-                let o = scene.regions[c.region as usize].origin;
-                c.offset += Vec2::new(o.0 as f32, o.1 as f32);
+                // Empty cels (a skin lacking a cel) have no region.
+                if let Some(r) = scene.regions.get(c.region as usize) {
+                    c.offset += Vec2::new(r.origin.0 as f32, r.origin.1 as f32);
+                }
             }
         }
     }
 
-    let file = v2::to_runtime_file(&rig, &compiled, atlas, opts.include_bone_ids);
+    let file =
+        v2::to_runtime_file_with_clip_ids(&rig, &compiled, &clip_ids, atlas, opts.include_bone_ids);
     let json = v2::to_json(&file);
+    let binary = bin::encode_file(&file);
     let mut out_pages = Vec::with_capacity(pages.len());
     for (i, img) in pages.iter().enumerate() {
         out_pages.push(ExportFile {
@@ -228,8 +289,11 @@ pub fn export_runtime(
         });
     }
     Ok(RuntimeExport {
+        format: opts.format,
         json_path: format!("{}.json", opts.name),
         json,
+        binary_path: format!("{}.bin", opts.name),
+        binary,
         pages: out_pages,
         file,
     })

@@ -2369,6 +2369,7 @@ dependencies = [
  "godot",
  "petunia_bake",
  "petunia_core",
+ "serde_json",
 ]
 
 [[package]]

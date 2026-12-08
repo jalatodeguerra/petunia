@@ -333,6 +333,10 @@ pub fn export(demo: &Demo) -> RuntimeExport {
         &demo.images,
         &RuntimeExportOptions {
             name: "hero".into(),
+            // The JSON the scene loads, plus the same rig as `hero.bin` (set `json_path` to it
+            // to try the binary).
+            include_bone_ids: true,
+            format: petunia_bake::RuntimeFormat::Both,
             ..Default::default()
         },
     )

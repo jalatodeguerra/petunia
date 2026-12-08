@@ -23,6 +23,17 @@
 //! - Clips gain `constraint_channel_tracks`: keyed `fabrik`/`transform` mix channels. (`mix` of a
 //!   `fabrik` constraint may also appear in `ik_mix_tracks`, which is what the writer emits.)
 //!
+//! - (2.2) The rig gains `default_skin` (name, `"default"` when absent) and `skins`: every other
+//!   skin as the attachments it replaces (`{attachment, transform, kind}`, `attachment` being an
+//!   index into the rig's attachments, which are the default skin's payloads). A slot's
+//!   attachment index means the same `(slot, placeholder)` pair in every skin; a placeholder only
+//!   some skin has appears in `attachments` as an empty `sequence`.
+//! - (2.2) The file gains `ids`, the hot-reload ID table: for bones, slots, attachments,
+//!   constraints, skins, masks, events and clips, the stable 16-hex ID of each dense index.
+//!   Every list is either absent/empty or exactly as long as the thing it names. A runtime that
+//!   reloads a file maps an old index to the new one through the shared ID (see
+//!   [`IdTable::remap`]). `bone_ids` is the old bone-only form and is still written next to it.
+//!
 //! All additions default to empty, so files from before them still load.
 //!
 //! Loaders reject unknown major versions. [`super::load_json`] reads both v1 and v2.
@@ -30,7 +41,7 @@
 use glam::{Affine2, Vec2};
 use serde::{Deserialize, Serialize};
 
-use super::v1::{self, bad, key_from, key_to, xf_to};
+use super::v1::{self, bad, key_from, key_to, xf_from, xf_to};
 pub use super::v1::{
     Atlas, AtlasPage, AtlasRegion, AttachmentTrack, Blend, Bone, BoneTrack, CelTrack, ColorTrack,
     Event, FlagsTrack, FormatError, Inherit, Key, ScalarTrack, Xform,
@@ -40,7 +51,7 @@ use crate::runtime as rt;
 use crate::runtime::*;
 
 pub const MAJOR: u16 = 2;
-pub const MINOR: u16 = 1;
+pub const MINOR: u16 = 2;
 
 /// Most influences a vertex may carry in a file (the compile-time cap's upper bound).
 const MAX_VERTEX_INFLUENCES: usize = rt::MAX_INFLUENCES as usize;
@@ -52,9 +63,154 @@ pub struct RuntimeFile {
     pub rig: Rig,
     pub clips: Vec<Clip>,
     pub atlas: Atlas,
-    /// `BoneId` table (16-hex strings) for hot reload; index = bone index.
+    /// `BoneId` table (16-hex strings) for hot reload; index = bone index. Superseded by `ids`.
     #[serde(default)]
     pub bone_ids: Option<Vec<String>>,
+    /// Hot-reload ID table (2.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<IdTable>,
+}
+
+/// Stable IDs (16 lowercase hex digits, non-zero) of every dense index, for hot reload. A list
+/// is empty when the writer did not provide it, otherwise as long as what it names.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct IdTable {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bones: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<String>,
+    /// The attachment placeholder ID per attachment index (the slot is `attachments[i].slot`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<String>,
+    /// Skins other than the default, matching `rig.skins`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<String>,
+}
+
+pub fn id_to_hex(id: u64) -> String {
+    format!("{id:016x}")
+}
+
+/// Parse a 16-hex-digit non-zero ID.
+pub fn id_from_hex(s: &str) -> Option<u64> {
+    if s.len() != 16
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    u64::from_str_radix(s, 16).ok().filter(|v| *v != 0)
+}
+
+impl IdTable {
+    /// For each index of `old`, the index of the entry with the same ID in `new` (`None` when
+    /// the ID is gone or not valid). This is the remap a runtime applies to live state, for
+    /// example `new_bone = IdTable::remap(&old.bones, &new.bones)[old_bone]`.
+    pub fn remap(old: &[String], new: &[String]) -> Vec<Option<u16>> {
+        let by_id: std::collections::BTreeMap<&str, u16> = new
+            .iter()
+            .enumerate()
+            .take(u16::MAX as usize + 1)
+            .map(|(i, id)| (id.as_str(), i as u16))
+            .collect();
+        old.iter()
+            .map(|id| by_id.get(id.as_str()).copied())
+            .collect()
+    }
+
+    /// Like [`IdTable::remap`] for attachments. An attachment placeholder ID is only unique
+    /// within its slot, so entries are matched on the `(slot ID, attachment ID)` pair; the slot
+    /// of each attachment index comes from the rig (`CompiledAttachment::slot`). An entry whose
+    /// slot ID or attachment ID is missing from its table maps to `None`.
+    pub fn remap_attachments(
+        old: &IdTable,
+        old_rig: &CompiledRig,
+        new: &IdTable,
+        new_rig: &CompiledRig,
+    ) -> Vec<Option<u16>> {
+        let pair = |t: &IdTable, rig: &CompiledRig, i: usize| -> Option<(String, String)> {
+            let att = t.attachments.get(i)?;
+            let slot = t.slots.get(rig.attachments.get(i)?.slot as usize)?;
+            Some((slot.clone(), att.clone()))
+        };
+        let by_pair: std::collections::BTreeMap<(String, String), u16> =
+            (0..new.attachments.len().min(u16::MAX as usize + 1))
+                .filter_map(|i| Some((pair(new, new_rig, i)?, i as u16)))
+                .collect();
+        (0..old.attachments.len())
+            .map(|i| pair(old, old_rig, i).and_then(|p| by_pair.get(&p).copied()))
+            .collect()
+    }
+
+    fn check(&self, rig: &CompiledRig, clips: usize) -> Result<(), FormatError> {
+        let lists: [(&str, &Vec<String>, usize); 8] = [
+            ("bones", &self.bones, rig.bones.len()),
+            ("slots", &self.slots, rig.slots.len()),
+            ("attachments", &self.attachments, rig.attachments.len()),
+            ("constraints", &self.constraints, rig.constraints.len()),
+            ("skins", &self.skins, rig.skins.len()),
+            ("masks", &self.masks, rig.masks.len()),
+            ("events", &self.events, rig.events.len()),
+            ("clips", &self.clips, clips),
+        ];
+        for (what, list, n) in lists {
+            if list.is_empty() {
+                continue;
+            }
+            if list.len() != n {
+                return bad(format!("ids.{what} length does not match the {what} count"));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for (i, id) in list.iter().enumerate() {
+                // An attachment ID is slot-local: the same placeholder may be used in two slots.
+                let scope = if what == "attachments" {
+                    rig.attachments.get(i).map_or(0, |a| a.slot as usize)
+                } else {
+                    0
+                };
+                match id_from_hex(id) {
+                    Some(v) if seen.insert((scope, v)) => {}
+                    Some(_) => return bad(format!("ids.{what} lists an ID twice")),
+                    None => return bad(format!("ids.{what} has a malformed ID")),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The ID table of a rig that has one (`compile_rig` output), plus the clips' IDs when given
+/// (one per clip, or empty). `None` for rigs loaded from a file without IDs.
+pub fn id_table(rig: &CompiledRig, clip_ids: &[u64]) -> Option<IdTable> {
+    let ids = rig.ids.as_ref()?;
+    let hex = |v: &[u64]| v.iter().map(|i| id_to_hex(*i)).collect::<Vec<_>>();
+    Some(IdTable {
+        bones: hex(&ids.bones.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
+        slots: hex(&ids.slots.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
+        attachments: hex(&ids
+            .attachments
+            .iter()
+            .map(|(_, a)| a.0.get())
+            .collect::<Vec<_>>()),
+        constraints: hex(&ids
+            .constraints
+            .iter()
+            .map(|b| b.0.get())
+            .collect::<Vec<_>>()),
+        skins: hex(&ids.skins.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
+        masks: hex(&ids.masks.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
+        events: hex(&ids.events.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
+        clips: hex(clip_ids),
+    })
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -71,6 +227,34 @@ pub struct Rig {
     pub events: Vec<EventDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<MaskDef>,
+    /// Name of the default skin; `"default"` when absent.
+    #[serde(default = "default_skin_name", skip_serializing_if = "is_default_skin")]
+    pub default_skin: String,
+    /// Skins other than the default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<SkinDef>,
+}
+
+fn default_skin_name() -> String {
+    "default".into()
+}
+fn is_default_skin(s: &String) -> bool {
+    s == "default"
+}
+
+/// A skin: the attachments it replaces.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct SkinDef {
+    pub name: String,
+    pub attachments: Vec<SkinAttachmentDef>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct SkinAttachmentDef {
+    /// Index into the rig's attachments; the replacement belongs to the same slot.
+    pub attachment: u16,
+    pub transform: Xform,
+    pub kind: AttachmentKind,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -421,6 +605,44 @@ fn v2(v: Vec2) -> [f32; 2] {
     v.to_array()
 }
 
+fn kind_to_v2(kind: &CompiledAttachmentKind) -> AttachmentKind {
+    match kind {
+        CompiledAttachmentKind::Sprite { region, pivot } => AttachmentKind::Sprite {
+            region: *region,
+            pivot: pivot.to_array(),
+        },
+        CompiledAttachmentKind::Sequence { cels } => AttachmentKind::Sequence {
+            cels: cels
+                .iter()
+                .map(|c| v1::Cel {
+                    region: c.region,
+                    offset: c.offset.to_array(),
+                })
+                .collect(),
+        },
+        CompiledAttachmentKind::Mesh(m) => AttachmentKind::Mesh {
+            region: m.region,
+            vertices: m.vertices.iter().copied().map(v2).collect(),
+            uvs: m.uvs.iter().copied().map(v2).collect(),
+            indices: m.indices.clone(),
+            hull: m.hull,
+            bind_bones: m.bind_bones.clone(),
+            bind_mats: m.bind_mats.iter().map(|b| b.to_cols_array()).collect(),
+            weights: if m.is_weighted() {
+                (0..m.vertices.len())
+                    .map(|i| m.influences(i).iter().map(|w| (w.bind, w.weight)).collect())
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        },
+        CompiledAttachmentKind::Hitbox { name, points } => AttachmentKind::Hitbox {
+            name: name.clone(),
+            points: points.iter().copied().map(v2).collect(),
+        },
+    }
+}
+
 pub fn rig_to_v2(rig: &CompiledRig) -> Rig {
     // Bones, constraints and the shared slot fields come from the v1 lowering.
     let base = v1::rig_to_v1(rig);
@@ -449,43 +671,7 @@ pub fn rig_to_v2(rig: &CompiledRig) -> Rig {
             .map(|a| Attachment {
                 slot: a.slot,
                 transform: xf_to(&a.local_transform),
-                kind: match &a.kind {
-                    CompiledAttachmentKind::Sprite { region, pivot } => AttachmentKind::Sprite {
-                        region: *region,
-                        pivot: pivot.to_array(),
-                    },
-                    CompiledAttachmentKind::Sequence { cels } => AttachmentKind::Sequence {
-                        cels: cels
-                            .iter()
-                            .map(|c| v1::Cel {
-                                region: c.region,
-                                offset: c.offset.to_array(),
-                            })
-                            .collect(),
-                    },
-                    CompiledAttachmentKind::Mesh(m) => AttachmentKind::Mesh {
-                        region: m.region,
-                        vertices: m.vertices.iter().copied().map(v2).collect(),
-                        uvs: m.uvs.iter().copied().map(v2).collect(),
-                        indices: m.indices.clone(),
-                        hull: m.hull,
-                        bind_bones: m.bind_bones.clone(),
-                        bind_mats: m.bind_mats.iter().map(|b| b.to_cols_array()).collect(),
-                        weights: if m.is_weighted() {
-                            (0..m.vertices.len())
-                                .map(|i| {
-                                    m.influences(i).iter().map(|w| (w.bind, w.weight)).collect()
-                                })
-                                .collect()
-                        } else {
-                            Vec::new()
-                        },
-                    },
-                    CompiledAttachmentKind::Hitbox { name, points } => AttachmentKind::Hitbox {
-                        name: name.clone(),
-                        points: points.iter().copied().map(v2).collect(),
-                    },
-                },
+                kind: kind_to_v2(&a.kind),
             })
             .collect(),
         draw_order: base.draw_order,
@@ -512,6 +698,23 @@ pub fn rig_to_v2(rig: &CompiledRig) -> Rig {
                 int: e.int,
                 float: e.float,
                 string: e.string.clone(),
+            })
+            .collect(),
+        default_skin: rig.default_skin.clone(),
+        skins: rig
+            .skins
+            .iter()
+            .map(|sk| SkinDef {
+                name: sk.name.clone(),
+                attachments: sk
+                    .attachments
+                    .iter()
+                    .map(|e| SkinAttachmentDef {
+                        attachment: e.attachment,
+                        transform: xf_to(&e.payload.local_transform),
+                        kind: kind_to_v2(&e.payload.kind),
+                    })
+                    .collect(),
             })
             .collect(),
     }
@@ -603,6 +806,55 @@ fn mesh_from_v2(
 }
 
 /// Convert and validate. Bone order must be depth-first pre-order with `parent < child`.
+fn kind_from_v2(kind: &AttachmentKind, nb: usize) -> Result<CompiledAttachmentKind, FormatError> {
+    Ok(match kind {
+        AttachmentKind::Sprite { region, pivot } => {
+            if !finite2(pivot) {
+                return bad("sprite: non-finite pivot");
+            }
+            CompiledAttachmentKind::Sprite {
+                region: *region,
+                pivot: Vec2::from_array(*pivot),
+            }
+        }
+        AttachmentKind::Sequence { cels } => {
+            if !cels.iter().all(|c| finite2(&c.offset)) {
+                return bad("sequence: non-finite cel offset");
+            }
+            CompiledAttachmentKind::Sequence {
+                cels: cels
+                    .iter()
+                    .map(|c| CompiledCel {
+                        region: c.region,
+                        offset: Vec2::from_array(c.offset),
+                    })
+                    .collect(),
+            }
+        }
+        AttachmentKind::Mesh {
+            region,
+            vertices,
+            uvs,
+            indices,
+            hull,
+            bind_bones,
+            bind_mats,
+            weights,
+        } => CompiledAttachmentKind::Mesh(Box::new(mesh_from_v2(
+            nb, vertices, uvs, indices, *hull, bind_bones, bind_mats, weights, *region,
+        )?)),
+        AttachmentKind::Hitbox { name, points } => {
+            if !points.iter().all(finite2) {
+                return bad("hitbox: non-finite point");
+            }
+            CompiledAttachmentKind::Hitbox {
+                name: name.clone(),
+                points: points.iter().map(|p| Vec2::from_array(*p)).collect(),
+            }
+        }
+    })
+}
+
 pub fn rig_from_v2(r: &Rig) -> Result<CompiledRig, FormatError> {
     // Shared structure (bones, slots, draw order, constraints) goes through the v1 validator with
     // placeholder attachments of the right count and slots; the real ones replace them below.
@@ -691,53 +943,38 @@ pub fn rig_from_v2(r: &Rig) -> Result<CompiledRig, FormatError> {
         }
     }
     for (a, c) in r.attachments.iter().zip(rig.attachments.iter_mut()) {
-        c.kind = match &a.kind {
-            AttachmentKind::Sprite { region, pivot } => {
-                if !finite2(pivot) {
-                    return bad("sprite: non-finite pivot");
-                }
-                CompiledAttachmentKind::Sprite {
-                    region: *region,
-                    pivot: Vec2::from_array(*pivot),
-                }
-            }
-            AttachmentKind::Sequence { cels } => {
-                if !cels.iter().all(|c| finite2(&c.offset)) {
-                    return bad("sequence: non-finite cel offset");
-                }
-                CompiledAttachmentKind::Sequence {
-                    cels: cels
-                        .iter()
-                        .map(|c| CompiledCel {
-                            region: c.region,
-                            offset: Vec2::from_array(c.offset),
-                        })
-                        .collect(),
-                }
-            }
-            AttachmentKind::Mesh {
-                region,
-                vertices,
-                uvs,
-                indices,
-                hull,
-                bind_bones,
-                bind_mats,
-                weights,
-            } => CompiledAttachmentKind::Mesh(Box::new(mesh_from_v2(
-                nb, vertices, uvs, indices, *hull, bind_bones, bind_mats, weights, *region,
-            )?)),
-            AttachmentKind::Hitbox { name, points } => {
-                if !points.iter().all(finite2) {
-                    return bad("hitbox: non-finite point");
-                }
-                CompiledAttachmentKind::Hitbox {
-                    name: name.clone(),
-                    points: points.iter().map(|p| Vec2::from_array(*p)).collect(),
-                }
-            }
-        };
+        c.kind = kind_from_v2(&a.kind, nb)?;
     }
+    rig.default_skin = r.default_skin.clone();
+    let mut skins = Vec::with_capacity(r.skins.len());
+    for sk in &r.skins {
+        let mut entries: Vec<SkinAttachment> = Vec::with_capacity(sk.attachments.len());
+        for e in &sk.attachments {
+            let Some(base) = rig.attachments.get(e.attachment as usize) else {
+                return bad("skin: attachment index out of range");
+            };
+            if entries.last().is_some_and(|p| p.attachment >= e.attachment) {
+                return bad("skin: attachments must be sorted by index with no repeats");
+            }
+            let t = xf_from(&e.transform);
+            if !t.is_finite() {
+                return bad("skin: non-finite attachment transform");
+            }
+            entries.push(SkinAttachment {
+                attachment: e.attachment,
+                payload: CompiledAttachment {
+                    slot: base.slot,
+                    local_transform: t,
+                    kind: kind_from_v2(&e.kind, nb)?,
+                },
+            });
+        }
+        skins.push(CompiledSkin {
+            name: sk.name.clone(),
+            attachments: entries,
+        });
+    }
+    rig.skins = skins;
     rig.events = r
         .events
         .iter()
@@ -817,19 +1054,34 @@ pub fn clip_from_v2(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
         if t.slot as usize >= rig.slots.len() {
             return bad("deform track: slot out of range");
         }
-        let Some(CompiledAttachmentKind::Mesh(mesh)) =
-            rig.attachments.get(t.attachment as usize).map(|a| &a.kind)
-        else {
+        let Some(base) = rig.attachments.get(t.attachment as usize) else {
             return bad("deform track: attachment is not a mesh");
         };
-        if rig.attachments[t.attachment as usize].slot != t.slot {
+        if base.slot != t.slot {
             return bad("deform track: attachment does not belong to the slot");
+        }
+        // The mesh may be the default skin's or any other skin's; keys must fit one of them.
+        let meshes: Vec<&CompiledMesh> = core::iter::once(base)
+            .chain(
+                rig.skins
+                    .iter()
+                    .flat_map(|s| &s.attachments)
+                    .filter(|e| e.attachment == t.attachment)
+                    .map(|e| &e.payload),
+            )
+            .filter_map(|a| match &a.kind {
+                CompiledAttachmentKind::Mesh(m) => Some(&**m),
+                _ => None,
+            })
+            .collect();
+        if meshes.is_empty() {
+            return bad("deform track: attachment is not a mesh");
         }
         if t.keys.windows(2).any(|w| w[0].time >= w[1].time) {
             return bad("deform track: keys must be sorted by time with unique times");
         }
         for k in &t.keys {
-            if k.value.len() != mesh.vertices.len() {
+            if !meshes.iter().any(|m| k.value.len() == m.vertices.len()) {
                 return bad("deform track: a key does not hold one offset per vertex");
             }
             if !k.value.iter().all(finite2) {
@@ -874,29 +1126,45 @@ pub fn clip_from_v2(c: &Clip, rig: &CompiledRig) -> Result<CompiledClip, FormatE
 
 // ------------------------------------------------------------ file level
 
-/// Build a file from a compiled rig and clips. `bone_ids` is filled from the
-/// rig's id table when present and `with_bone_ids` is set.
+/// Build a file from a compiled rig and clips. When `with_bone_ids` is set and the rig has an
+/// id table, the file carries it (`ids`, without clip IDs, plus the old `bone_ids`). Use
+/// [`to_runtime_file_with_clip_ids`] to include the clips' IDs too.
 pub fn to_runtime_file(
     rig: &CompiledRig,
     clips: &[CompiledClip],
     atlas: Atlas,
     with_bone_ids: bool,
 ) -> RuntimeFile {
+    to_runtime_file_with_clip_ids(rig, clips, &[], atlas, with_bone_ids)
+}
+
+/// Like [`to_runtime_file`], with one stable clip ID (the raw `u64`) per clip, or none.
+pub fn to_runtime_file_with_clip_ids(
+    rig: &CompiledRig,
+    clips: &[CompiledClip],
+    clip_ids: &[u64],
+    atlas: Atlas,
+    with_ids: bool,
+) -> RuntimeFile {
+    let ids = if with_ids {
+        id_table(
+            rig,
+            if clip_ids.len() == clips.len() {
+                clip_ids
+            } else {
+                &[]
+            },
+        )
+    } else {
+        None
+    };
     RuntimeFile {
         format_version: (MAJOR, MINOR),
         rig: rig_to_v2(rig),
         clips: clips.iter().map(clip_to_v2).collect(),
         atlas,
-        bone_ids: if with_bone_ids {
-            rig.ids.as_ref().map(|ids| {
-                ids.bones
-                    .iter()
-                    .map(|b| format!("{:016x}", b.0.get()))
-                    .collect()
-            })
-        } else {
-            None
-        },
+        bone_ids: ids.as_ref().map(|t| t.bones.clone()),
+        ids,
     }
 }
 
@@ -915,10 +1183,20 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
         .map(|c| clip_from_v2(c, &rig))
         .collect::<Result<Vec<_>, _>>()?;
     let nr = f.atlas.regions.len();
-    for a in &rig.attachments {
-        let regions: Vec<u32> = match &a.kind {
+    let payloads = rig.attachments.iter().map(|a| &a.kind).chain(
+        rig.skins
+            .iter()
+            .flat_map(|s| &s.attachments)
+            .map(|e| &e.payload.kind),
+    );
+    for kind in payloads {
+        let regions: Vec<u32> = match kind {
             CompiledAttachmentKind::Sprite { region, .. } => vec![*region],
-            CompiledAttachmentKind::Sequence { cels } => cels.iter().map(|c| c.region).collect(),
+            CompiledAttachmentKind::Sequence { cels } => cels
+                .iter()
+                .map(|c| c.region)
+                .filter(|r| *r != CompiledCel::EMPTY_REGION)
+                .collect(),
             CompiledAttachmentKind::Mesh(m) => vec![m.region],
             CompiledAttachmentKind::Hitbox { .. } => Vec::new(),
         };
@@ -938,9 +1216,13 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
             return bad("bone_ids length does not match the bone count");
         }
     }
+    if let Some(ids) = &f.ids {
+        ids.check(&rig, clips.len())?;
+    }
     Ok((rig, clips))
 }
 
+#[cfg(feature = "runtime-json")]
 /// Parse JSON text. Checks the major version before interpreting the rest.
 pub fn parse_json(text: &str) -> Result<RuntimeFile, FormatError> {
     #[derive(Deserialize)]
@@ -957,10 +1239,12 @@ pub fn parse_json(text: &str) -> Result<RuntimeFile, FormatError> {
     serde_json::from_str(text).map_err(|e| FormatError::Json(e.to_string()))
 }
 
+#[cfg(feature = "runtime-json")]
 pub fn to_json(f: &RuntimeFile) -> String {
     serde_json::to_string_pretty(f).expect("runtime file serializes")
 }
 
+#[cfg(feature = "runtime-json")]
 /// Parse and validate in one step.
 pub fn load_json(text: &str) -> Result<(CompiledRig, Vec<CompiledClip>), FormatError> {
     from_runtime_file(&parse_json(text)?)

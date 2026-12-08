@@ -13,8 +13,10 @@ default = ["authoring"]
 authoring = ["dep:getrandom"]
 # runtime_format::v1 JSON <-> CompiledRig / CompiledClip
 runtime-json = ["dep:serde_json"]
-# Compact binary runtime decoding (P2+)
+# runtime_format::bin: compact binary encoding and decoding of the v2 runtime file (P2)
 runtime-bin = []
+# Golden pose outputs and comparison helpers shared by every runtime (see tests/conformance/README.md)
+conformance = ["runtime-json"]
 # sin/cos/atan2 from libm for cross-machine determinism
 libm = ["dep:libm"]
 

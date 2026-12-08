@@ -288,10 +288,10 @@ fn v1_writer_remaps_and_drops_constraint_tracks() {
 }
 
 #[test]
-fn v2_minor_is_one_and_loads_2_0_files() {
-    assert_eq!((v2::MAJOR, v2::MINOR), (2, 1));
+fn v2_minor_is_two_and_loads_2_0_files() {
+    assert_eq!((v2::MAJOR, v2::MINOR), (2, 2));
     let mut v: serde_json::Value = serde_json::from_str(&file_json()).unwrap();
-    assert_eq!(v["format_version"], serde_json::json!([2, 1]));
+    assert_eq!(v["format_version"], serde_json::json!([2, 2]));
     v["format_version"] = serde_json::json!([2, 0]);
     v2::load_json(&v.to_string()).unwrap();
 }

@@ -53,9 +53,20 @@ pub struct CompiledSlot {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct CompiledCel {
-    /// Atlas region index. Linked cels share one region.
+    /// Atlas region index. Linked cels share one region. [`CompiledCel::EMPTY_REGION`] marks a
+    /// cel that shows nothing (a skin that lacks a cel its attachment's other skins have).
     pub region: u32,
     pub offset: Vec2,
+}
+
+impl CompiledCel {
+    /// `region` of a cel that draws nothing.
+    pub const EMPTY_REGION: u32 = u32::MAX;
+    /// A cel that draws nothing.
+    pub const EMPTY: CompiledCel = CompiledCel {
+        region: Self::EMPTY_REGION,
+        offset: Vec2::ZERO,
+    };
 }
 
 /// One influence of a mesh vertex: an entry of the mesh's bind list and its weight.
@@ -230,6 +241,26 @@ impl CompiledBoneMask {
     }
 }
 
+/// A non-default skin: the attachments it replaces. Anything it does not list shows the default
+/// skin's attachment, like `Skeleton::attachment`. Entries are sorted by `attachment` and unique.
+///
+/// Attachment indices are the same in every skin (they identify a `(slot, placeholder)` pair), so
+/// clips, pose buffers and instance state stay valid when the skin changes. Only the payload
+/// behind an index changes: see [`CompiledRig::with_skins`].
+#[derive(Clone, PartialEq, Debug)]
+pub struct CompiledSkin {
+    pub name: String,
+    pub attachments: Vec<SkinAttachment>,
+}
+
+/// One replaced attachment of a [`CompiledSkin`]. `attachment` indexes [`CompiledRig::attachments`];
+/// `payload.slot` must equal that attachment's slot.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SkinAttachment {
+    pub attachment: u16,
+    pub payload: CompiledAttachment,
+}
+
 /// Stable-ID lookup tables used to compile clips. Present only on rigs built
 /// by `compile_rig`; absent on rigs loaded from runtime files.
 #[derive(Clone, PartialEq, Debug)]
@@ -244,6 +275,10 @@ pub struct RigIds {
     pub constraints: Vec<ConstraintId>,
     /// In `BoneMaskId` order, matching `CompiledRig::masks`.
     pub masks: Vec<BoneMaskId>,
+    /// In `EventId` order, matching `CompiledRig::events`.
+    pub events: Vec<EventId>,
+    /// Matching `CompiledRig::skins` (the default skin is not listed there).
+    pub skins: Vec<SkinId>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -263,6 +298,11 @@ pub struct CompiledRig {
     pub events: Vec<CompiledEventDef>,
     /// Bone masks, in `BoneMaskId` order. `ClipSample::mask` indexes this list.
     pub masks: Vec<CompiledBoneMask>,
+    /// Skins other than the default one, in `SkinId` order. `attachments` holds the default
+    /// skin's payloads (an empty `Sequence` where only another skin has an attachment).
+    pub skins: Vec<CompiledSkin>,
+    /// Name of the default skin.
+    pub default_skin: String,
     pub ids: Option<RigIds>,
 }
 
@@ -280,6 +320,34 @@ impl CompiledRig {
             .position(|m| m.name == name)
             .map(|i| i as u16)
     }
+    /// Index into [`CompiledRig::skins`] of the skin called `name`.
+    pub fn skin_index(&self, name: &str) -> Option<u16> {
+        self.skins
+            .iter()
+            .position(|s| s.name == name)
+            .map(|i| i as u16)
+    }
+
+    /// A copy of this rig showing the given skins layered over the default one, later skins
+    /// winning (`&[]` = the default skin). Indices outside `skins` are ignored. Everything but
+    /// the attachment payloads (and the skin list, which is kept) is unchanged, so a pose or
+    /// clip made for this rig stays valid; rebuild the `PoseBuffer` (deform capacity follows the
+    /// meshes).
+    pub fn with_skins(&self, layers: &[u16]) -> CompiledRig {
+        let mut out = self.clone();
+        for &l in layers {
+            let Some(skin) = self.skins.get(l as usize) else {
+                continue;
+            };
+            for e in &skin.attachments {
+                if let Some(a) = out.attachments.get_mut(e.attachment as usize) {
+                    *a = e.payload.clone();
+                }
+            }
+        }
+        out
+    }
+
     /// Rebuild the name lookup tables (first bone/slot with a name wins).
     pub fn rebuild_lookups(&mut self) {
         self.bone_lookup.clear();
@@ -629,10 +697,13 @@ pub fn compile_rig_with(
     if keyed.len() > u16::MAX as usize {
         return Err(CompileError::TooMany("attachments"));
     }
-    for (key, att) in keyed {
-        let (slot, aid) = *key;
+    // Lower one attachment payload. Regions are numbered in first-use order across calls.
+    let mut lower = |slot: SlotId,
+                     aid: AttachmentId,
+                     att: &Attachment|
+     -> Result<(CompiledAttachment, Vec<CelId>), CompileError> {
         let slot_bone_dense = index[&sk.slots[&slot].bone];
-        let (kind, tf, cels) = match att {
+        let lowered = match att {
             Attachment::Sprite {
                 asset,
                 region,
@@ -813,15 +884,119 @@ pub fn compile_rig_with(
                 )
             }
         };
+        let (kind, tf, cels) = lowered;
         finite(tf.is_finite(), || "attachment transform".into())?;
+        Ok((
+            CompiledAttachment {
+                slot: slot_index[&slot],
+                local_transform: tf,
+                kind,
+            },
+            cels,
+        ))
+    };
+    for (key, att) in keyed {
+        let (slot, aid) = *key;
+        let (compiled, cels) = lower(slot, aid, att)?;
         att_index.insert((slot, aid), attachments.len() as u16);
-        attachments.push(CompiledAttachment {
-            slot: slot_index[&slot],
-            local_transform: tf,
-            kind,
-        });
+        attachments.push(compiled);
         att_ids.push((slot, aid));
         cel_ids.push(cels);
+    }
+    // Other skins: placeholders only they have get an empty base attachment (the default skin
+    // shows nothing there) after the default skin's, then each skin's entries become overrides.
+    let mut skin_ids: Vec<SkinId> = Vec::new();
+    let mut skins: Vec<CompiledSkin> = Vec::new();
+    /// A skin's replaced attachments before their cels are put in canonical order.
+    type LoweredSkin = (String, Vec<(u16, CompiledAttachment, Vec<CelId>)>);
+    let mut lowered_skins: Vec<LoweredSkin> = Vec::new();
+    let cel_ids_default = cel_ids.clone();
+    let mut extra: Vec<(&(SlotId, AttachmentId), &Attachment)> = sk
+        .skins
+        .iter()
+        .filter(|(id, _)| **id != sk.default_skin)
+        .flat_map(|(_, s)| s.attachments.iter())
+        .filter(|((s, a), _)| slot_index.contains_key(s) && !att_index.contains_key(&(*s, *a)))
+        .collect();
+    extra.sort_by_key(|((s, a), _)| (slot_index[s], *a));
+    extra.dedup_by_key(|((s, a), _)| (*s, *a));
+    for ((slot, aid), _) in extra {
+        if attachments.len() >= u16::MAX as usize {
+            return Err(CompileError::TooMany("attachments"));
+        }
+        att_index.insert((*slot, *aid), attachments.len() as u16);
+        attachments.push(CompiledAttachment {
+            slot: slot_index[slot],
+            local_transform: Transform2D::IDENTITY,
+            kind: CompiledAttachmentKind::Sequence { cels: Vec::new() },
+        });
+        att_ids.push((*slot, *aid));
+        cel_ids.push(Vec::new());
+    }
+    for (sid, other) in sk.skins.iter().filter(|(id, _)| **id != sk.default_skin) {
+        if skins.len() >= u16::MAX as usize {
+            return Err(CompileError::TooMany("skins"));
+        }
+        let mut entries: Vec<(u16, CompiledAttachment, Vec<CelId>)> = Vec::new();
+        for ((slot, aid), att) in &other.attachments {
+            let Some(&ai) = att_index.get(&(*slot, *aid)) else {
+                continue; // a slot that no longer exists
+            };
+            let (payload, ids) = lower(*slot, *aid, att)?;
+            // Canonical cel order of this attachment index: the default skin's cels first,
+            // then the cels only other skins have.
+            if matches!(payload.kind, CompiledAttachmentKind::Sequence { .. }) {
+                for c in &ids {
+                    if !cel_ids[ai as usize].contains(c) {
+                        cel_ids[ai as usize].push(*c);
+                    }
+                }
+            }
+            entries.push((ai, payload, ids));
+        }
+        skin_ids.push(*sid);
+        lowered_skins.push((other.name.clone(), entries));
+    }
+    // Every skin's sequence is laid out in the canonical order, so a cel key means the same cel
+    // whichever skin is active. A cel a skin lacks falls back to the default skin's cel with
+    // that ID, or to an empty cel.
+    for (name, entries) in lowered_skins {
+        let mut out: Vec<SkinAttachment> = Vec::new();
+        for (ai, mut payload, ids) in entries {
+            if let CompiledAttachmentKind::Sequence { cels } = &mut payload.kind {
+                let canon = &cel_ids[ai as usize];
+                let default_cels = match &attachments[ai as usize].kind {
+                    CompiledAttachmentKind::Sequence { cels } => cels.as_slice(),
+                    _ => &[],
+                };
+                let own = core::mem::take(cels);
+                *cels = canon
+                    .iter()
+                    .map(|c| {
+                        if let Some(i) = ids.iter().position(|x| x == c) {
+                            own[i].clone()
+                        } else if let Some(dc) = cel_ids_default
+                            .get(ai as usize)
+                            .and_then(|d| d.iter().position(|x| x == c))
+                            .and_then(|i| default_cels.get(i))
+                        {
+                            dc.clone()
+                        } else {
+                            CompiledCel::EMPTY
+                        }
+                    })
+                    .collect();
+            }
+            out.push(SkinAttachment {
+                attachment: ai,
+                payload,
+            });
+        }
+        out.sort_by_key(|e| e.attachment);
+        skins.push(CompiledSkin {
+            name,
+            attachments: out,
+        });
     }
 
     let slots: Vec<CompiledSlot> = flat
@@ -954,6 +1129,8 @@ pub fn compile_rig_with(
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
         masks: Vec::new(),
+        skins,
+        default_skin: skin.name.clone(),
         events: sk
             .events
             .values()
@@ -971,6 +1148,8 @@ pub fn compile_rig_with(
             cels: cel_ids,
             constraints: sk.constraint_order.clone(),
             masks: sk.masks.keys().copied().collect(),
+            events: sk.events.keys().copied().collect(),
+            skins: skin_ids,
         }),
     };
     // Masks need the finished slots and constraints to derive what they cover.
@@ -1302,8 +1481,7 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             }
             (TrackTarget::Cel(s, a), Track::Cel(keys)) => {
                 let si = slot(s)?;
-                // The attachment may live only in a non-default skin, which the rig does
-                // not carry: there is nothing to drive, so skip the track.
+                // The attachment may live only on a slot the rig does not have.
                 let Some(ai) = ids
                     .attachments
                     .iter()
@@ -1325,7 +1503,6 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             }
             (TrackTarget::Deform(s, a), Track::Deform(keys)) => {
                 let si = slot(s)?;
-                // Only the default skin's attachments are compiled; skip others like cel tracks.
                 let Some(ai) = ids
                     .attachments
                     .iter()
@@ -1333,12 +1510,32 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
                 else {
                     continue;
                 };
-                let CompiledAttachmentKind::Mesh(mesh) = &rig.attachments[ai].kind else {
+                // The mesh may come from any skin; the keys must fit at least one of them
+                // (the evaluator ignores offsets that do not fit the active mesh).
+                let meshes: Vec<&CompiledMesh> = core::iter::once(&rig.attachments[ai])
+                    .chain(
+                        rig.skins
+                            .iter()
+                            .flat_map(|sk| &sk.attachments)
+                            .filter(|e| e.attachment as usize == ai)
+                            .map(|e| &e.payload),
+                    )
+                    .filter_map(|att| match &att.kind {
+                        CompiledAttachmentKind::Mesh(m) => Some(&**m),
+                        _ => None,
+                    })
+                    .collect();
+                if meshes.is_empty() {
+                    // A skin-only placeholder whose default payload is the empty stand-in has
+                    // no mesh in any skin only if the track is bogus.
                     return Err(CompileError::DeformLength(format!(
                         "{target:?} does not target a mesh"
                     )));
-                };
-                if keys.iter().any(|k| k.value.len() != mesh.vertices.len()) {
+                }
+                if keys
+                    .iter()
+                    .any(|k| !meshes.iter().any(|m| m.vertices.len() == k.value.len()))
+                {
                     return Err(CompileError::DeformLength(format!("{target:?}")));
                 }
                 out.deform_tracks.push(DeformTrack {

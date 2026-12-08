@@ -33,7 +33,9 @@ pub use render::{
     render_clip, render_clips, render_pose_at,
 };
 pub use rotsprite::{rotsprite, rotsprite_rgba, scale2x_rgba};
-pub use runtime_export::{ExportFile, RuntimeExport, RuntimeExportOptions, export_runtime};
+pub use runtime_export::{
+    ExportFile, RuntimeExport, RuntimeExportOptions, RuntimeFormat, export_runtime,
+};
 pub use scene::{Region, Scene, SceneClip, region_sources};
 pub use sheet::{Atlas, AtlasFrame, FrameTag, Layout, SheetOptions, SpriteSheet, pack_sheet};
 pub use source::{DirImages, ImageSource, MemoryImages, raster_to_image};

@@ -61,6 +61,22 @@ pub fn to_godot_2d(m: &Affine3A) -> Xf2 {
     }
 }
 
+/// Convert a core point or vector for Godot 2D: `t' = F * t`, i.e. negate y.
+pub fn to_godot_2d_point(v: glam::Vec2) -> [f32; 2] {
+    [v.x, -v.y]
+}
+
+/// Back from Godot axes to core: the conjugation is its own inverse.
+pub fn from_godot_2d_point(p: [f32; 2]) -> [f32; 2] {
+    [p[0], -p[1]]
+}
+
+/// A Godot-space matrix converted back to core space as `[a, b, c, d, tx, ty]` (x axis, y axis,
+/// translation), the layout of `petunia_core::conformance::Frame::bone_world`.
+pub fn to_core_mat6(m: &Xf2) -> [f32; 6] {
+    [m.x[0], -m.x[1], -m.y[0], m.y[1], m.o[0], -m.o[1]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

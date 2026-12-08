@@ -1,13 +1,17 @@
 //! Versioned runtime transfer formats.
 //!
-//! [`v2`] is the current writer. [`v1`] files still load: [`load_json`] reads either, picking the
+//! [`v2`] is the current writer; [`bin`] (feature `runtime-bin`) is its compact binary encoding.
+//! [`v1`] files still load: [`load_json`] reads either, picking the
 //! version from `format_version`.
+#[cfg(feature = "runtime-bin")]
+pub mod bin;
 pub mod v1;
 pub mod v2;
 
 use crate::runtime::{CompiledClip, CompiledRig};
 pub use v1::FormatError;
 
+#[cfg(feature = "runtime-json")]
 /// Parse and validate a runtime file of any supported major version (1 or 2).
 pub fn load_json(text: &str) -> Result<(CompiledRig, Vec<CompiledClip>), FormatError> {
     #[derive(serde::Deserialize)]
@@ -33,10 +37,13 @@ pub struct Loaded {
     pub atlas: v1::Atlas,
     /// `BoneId` table (16-hex strings), if the file has one.
     pub bone_ids: Option<Vec<String>>,
+    /// Hot-reload ID table of a 2.2+ file that has one.
+    pub ids: Option<v2::IdTable>,
     /// Major version of the file that was read.
     pub major: u16,
 }
 
+#[cfg(feature = "runtime-json")]
 /// Like [`load_json`], also returning the atlas and bone id table.
 pub fn load_file_json(text: &str) -> Result<Loaded, FormatError> {
     #[derive(serde::Deserialize)]
@@ -53,6 +60,7 @@ pub fn load_file_json(text: &str) -> Result<Loaded, FormatError> {
                 clips,
                 atlas: f.atlas,
                 bone_ids: f.bone_ids,
+                ids: None,
                 major: v1::MAJOR,
             })
         }
@@ -64,6 +72,7 @@ pub fn load_file_json(text: &str) -> Result<Loaded, FormatError> {
                 clips,
                 atlas: f.atlas,
                 bone_ids: f.bone_ids,
+                ids: f.ids,
                 major: v2::MAJOR,
             })
         }

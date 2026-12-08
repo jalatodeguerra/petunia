@@ -11,11 +11,12 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-petunia_core = { workspace = true, features = ["runtime-json"] }
+petunia_core = { workspace = true, features = ["runtime-json", "runtime-bin"] }
 glam.workspace = true
 # Godot 4.3+ (api-4-3 sets the minimum compatibility level of the prebuilt API).
 godot = { version = "=0.5.6", features = ["api-4-3"] }
 
 [dev-dependencies]
-petunia_core = { workspace = true, features = ["authoring", "runtime-json"] }
+petunia_core = { workspace = true, features = ["authoring", "runtime-json", "runtime-bin", "conformance"] }
+serde_json.workspace = true
 petunia_bake = { path = "../petunia_bake" }

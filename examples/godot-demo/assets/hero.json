@@ -1,7 +1,7 @@
 {
   "format_version": [
     2,
-    1
+    2
   ],
   "rig": {
     "name": "hero",
@@ -893,5 +893,46 @@
       }
     ]
   },
-  "bone_ids": null
+  "bone_ids": [
+    "9f6d8fecf88eecd5",
+    "4c6f7cbf58dba57f",
+    "230249cae3603297",
+    "98aa033e99c4a792",
+    "1dbe69e0ae9bb859",
+    "d4a0c1656476437a",
+    "8d6b7b6d69455aeb"
+  ],
+  "ids": {
+    "bones": [
+      "9f6d8fecf88eecd5",
+      "4c6f7cbf58dba57f",
+      "230249cae3603297",
+      "98aa033e99c4a792",
+      "1dbe69e0ae9bb859",
+      "d4a0c1656476437a",
+      "8d6b7b6d69455aeb"
+    ],
+    "slots": [
+      "d811dfdb557fab8b",
+      "25430e1349d55355",
+      "fde34b132f5500f5",
+      "cef6840b1a91221b",
+      "8068df90398a7f70",
+      "5c6941a729feeefb",
+      "318f020b11bde716"
+    ],
+    "attachments": [
+      "a955c3c7d9d3af85",
+      "b05386bf060a34c7",
+      "56cac227eef3fb1f",
+      "723f9a19f4272247",
+      "a98f8b200a492ee2",
+      "edb7f2a567a3a0af",
+      "31199e0ead300780"
+    ],
+    "clips": [
+      "4a6cf854c5a003a2",
+      "5b91c5fd2b924035"
+    ]
+  }
 }

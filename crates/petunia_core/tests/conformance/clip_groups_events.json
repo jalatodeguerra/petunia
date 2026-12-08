@@ -1,0 +1,791 @@
+{
+  "format_version": [
+    2,
+    2
+  ],
+  "rig": {
+    "name": "test",
+    "pixels_per_unit": 1.0,
+    "bones": [
+      {
+        "name": "root",
+        "parent": null,
+        "rest": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 0.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "body",
+        "parent": 0,
+        "rest": {
+          "x": 0.0,
+          "y": 8.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 16.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "head",
+        "parent": 1,
+        "rest": {
+          "x": 0.0,
+          "y": 16.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 12.0,
+        "inherit": "normal"
+      }
+    ],
+    "slots": [
+      {
+        "name": "torso",
+        "bone": 1,
+        "default_attachment": 0,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "shirt",
+        "bone": 1,
+        "default_attachment": 1,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": true,
+        "clip_base": 0
+      },
+      {
+        "name": "stripes",
+        "bone": 1,
+        "default_attachment": 3,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": true,
+        "clip_base": 0
+      },
+      {
+        "name": "badge",
+        "bone": 2,
+        "default_attachment": 4,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "badge_icon",
+        "bone": 2,
+        "default_attachment": 5,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": true,
+        "clip_base": 3
+      },
+      {
+        "name": "ghost_base",
+        "bone": 2,
+        "default_attachment": 6,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 0.5,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "ghost_clip",
+        "bone": 2,
+        "default_attachment": 7,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 0.5,
+        "clip": true,
+        "clip_base": 5
+      },
+      {
+        "name": "spark",
+        "bone": 2,
+        "default_attachment": 8,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      }
+    ],
+    "attachments": [
+      {
+        "slot": 0,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 0,
+          "pivot": [
+            8.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "slot": 1,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 1,
+          "pivot": [
+            8.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "slot": 1,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 2,
+          "pivot": [
+            6.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "slot": 2,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 3,
+          "pivot": [
+            8.0,
+            2.0
+          ]
+        }
+      },
+      {
+        "slot": 3,
+        "transform": {
+          "x": 0.0,
+          "y": 4.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "mesh",
+          "region": 4,
+          "vertices": [
+            [
+              0.0,
+              -6.0
+            ],
+            [
+              6.0,
+              0.0
+            ],
+            [
+              0.0,
+              6.0
+            ],
+            [
+              -6.0,
+              0.0
+            ]
+          ],
+          "uvs": [
+            [
+              0.5,
+              1.0
+            ],
+            [
+              1.0,
+              0.5
+            ],
+            [
+              0.5,
+              0.0
+            ],
+            [
+              0.0,
+              0.5
+            ]
+          ],
+          "indices": [
+            0,
+            1,
+            2,
+            0,
+            2,
+            3
+          ],
+          "hull": 4,
+          "bind_bones": [],
+          "bind_mats": [],
+          "weights": []
+        }
+      },
+      {
+        "slot": 4,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 5,
+          "pivot": [
+            8.0,
+            8.0
+          ]
+        }
+      },
+      {
+        "slot": 5,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 6,
+          "pivot": [
+            8.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "slot": 6,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 7,
+          "pivot": [
+            4.0,
+            0.0
+          ]
+        }
+      },
+      {
+        "slot": 7,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 8,
+          "pivot": [
+            8.0,
+            8.0
+          ]
+        }
+      }
+    ],
+    "draw_order": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "constraints": [],
+    "events": [
+      {
+        "name": "footstep",
+        "int": 1,
+        "float": 0.5,
+        "string": "default"
+      },
+      {
+        "name": "blink",
+        "int": 0,
+        "float": 0.0,
+        "string": ""
+      }
+    ]
+  },
+  "clips": [
+    {
+      "name": "main",
+      "duration": 12000,
+      "looping": true,
+      "bone_tracks": [
+        {
+          "bone": 1,
+          "channel": "x",
+          "keys": [
+            {
+              "time": 0,
+              "value": -2.0,
+              "curve": "linear"
+            },
+            {
+              "time": 12000,
+              "value": 2.0,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "bone": 2,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 0.4,
+              "curve": "linear"
+            },
+            {
+              "time": 12000,
+              "value": 0.0,
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "attachment_tracks": [
+        {
+          "slot": 1,
+          "keys": [
+            {
+              "time": 0,
+              "value": 1,
+              "curve": "stepped"
+            },
+            {
+              "time": 6000,
+              "value": 2,
+              "curve": "stepped"
+            }
+          ]
+        }
+      ],
+      "color_tracks": [
+        {
+          "slot": 2,
+          "keys": [
+            {
+              "time": 0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "curve": "linear"
+            },
+            {
+              "time": 12000,
+              "value": [
+                0.2,
+                0.4,
+                0.8,
+                0.25
+              ],
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "slot": 4,
+          "keys": [
+            {
+              "time": 0,
+              "value": [
+                1.0,
+                0.5,
+                0.5,
+                1.0
+              ],
+              "curve": "stepped"
+            }
+          ]
+        }
+      ],
+      "cel_tracks": [],
+      "deform_tracks": [],
+      "ik_mix_tracks": [],
+      "ik_softness_tracks": [],
+      "ik_flags_tracks": [],
+      "draw_order": [
+        {
+          "time": 0,
+          "value": [],
+          "curve": "stepped"
+        },
+        {
+          "time": 6000,
+          "value": [
+            [
+              7,
+              -2
+            ]
+          ],
+          "curve": "stepped"
+        }
+      ],
+      "events": [
+        {
+          "time": 1800,
+          "name": "footstep",
+          "int": 1,
+          "float": 0.5,
+          "string": "left"
+        },
+        {
+          "time": 7800,
+          "name": "footstep",
+          "int": 2,
+          "float": 0.75,
+          "string": "right"
+        },
+        {
+          "time": 10200,
+          "name": "blink",
+          "int": 0,
+          "float": 0.0,
+          "string": ""
+        }
+      ]
+    }
+  ],
+  "atlas": {
+    "pages": [
+      {
+        "image_path": "conformance.atlas.png"
+      }
+    ],
+    "regions": [
+      {
+        "page": 0,
+        "rect": [
+          0,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          16,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          32,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          48,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          64,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          80,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          96,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          112,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          0,
+          16,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      }
+    ]
+  },
+  "bone_ids": [
+    "63cbe1e459320dd7",
+    "e6984080bab12a02",
+    "953aeb70673e29cb"
+  ],
+  "ids": {
+    "bones": [
+      "63cbe1e459320dd7",
+      "e6984080bab12a02",
+      "953aeb70673e29cb"
+    ],
+    "slots": [
+      "73d33b666a1e21da",
+      "53fcd6513d02befe",
+      "1a82e79b05b5faeb",
+      "8c5c906b1aeb85f8",
+      "9e7eb00e4c9c9e35",
+      "1b5051c62d0332cd",
+      "e70cd6df5d49ce30",
+      "683409b1f2fb545f"
+    ],
+    "attachments": [
+      "3fdabe86cbbeaa11",
+      "225ec07a99506761",
+      "df0f9924a3016430",
+      "f5ba4eb728dd632c",
+      "e12e5d006cd3d6af",
+      "c1dfda7a5eb236f8",
+      "582d6717a91d279d",
+      "f5d81f333a1fb9e9",
+      "e6df52ffdf834b47"
+    ],
+    "events": [
+      "0de2b0ab6b89f8ac",
+      "62184fdaeffa95c8"
+    ],
+    "clips": [
+      "8eb67bb2bf528e01"
+    ]
+  }
+}
