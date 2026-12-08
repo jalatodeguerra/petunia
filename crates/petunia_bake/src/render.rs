@@ -223,6 +223,10 @@ enum Geometry {
 
 #[derive(Clone, Debug)]
 struct DrawItem {
+    /// Slot index of the item.
+    slot: u16,
+    /// For a clipping slot, the slot whose coverage masks it.
+    clip_base: Option<u16>,
     region: usize,
     geom: Geometry,
     rgb: [f32; 3],
@@ -305,6 +309,8 @@ fn draw_list(scene: &Scene, pose: &PoseBuffer, snap: bool) -> Vec<DrawItem> {
                     })
                     .collect();
                 out.push(DrawItem {
+                    slot,
+                    clip_base: cslot.clip_base,
                     region: mesh.region as usize,
                     geom: Geometry::Mesh(tris),
                     rgb: [color[0], color[1], color[2]],
@@ -349,6 +355,8 @@ fn draw_list(scene: &Scene, pose: &PoseBuffer, snap: bool) -> Vec<DrawItem> {
             DVec2::new(tx, ty),
         );
         out.push(DrawItem {
+            slot,
+            clip_base: cslot.clip_base,
             region,
             geom: Geometry::Quad(a * t),
             rgb: [color[0], color[1], color[2]],
@@ -448,7 +456,14 @@ fn edge_owns(a: DVec2, b: DVec2) -> bool {
     dy < 0.0 || (dy == 0.0 && dx > 0.0)
 }
 
-fn draw_mesh(scene: &Scene, it: &DrawItem, tris: &[Tri], canvas: &mut [[f32; 4]], rect: WorldRect) {
+fn draw_mesh(
+    scene: &Scene,
+    it: &DrawItem,
+    tris: &[Tri],
+    canvas: &mut [[f32; 4]],
+    rect: WorldRect,
+    mask: Option<&[f32]>,
+) {
     let img = &scene.regions[it.region].image;
     for t in tris {
         let [p0, mut p1, mut p2] = t.pos;
@@ -497,22 +512,29 @@ fn draw_mesh(scene: &Scene, it: &DrawItem, tris: &[Tri], canvas: &mut [[f32; 4]]
                     (tex[1] as f32 / 255.0 * it.rgb[1]).clamp(0.0, 1.0),
                     (tex[2] as f32 / 255.0 * it.rgb[2]).clamp(0.0, 1.0),
                 ];
-                let a_s = tex[3] as f32 / 255.0 * it.alpha;
-                composite(
-                    &mut canvas[py as usize * rect.width as usize + px as usize],
-                    cs,
-                    a_s,
-                    it.blend,
-                );
+                let idx = py as usize * rect.width as usize + px as usize;
+                let a_s = tex[3] as f32 / 255.0 * it.alpha * mask.map_or(1.0, |m| m[idx]);
+                if a_s <= 0.0 {
+                    continue;
+                }
+                composite(&mut canvas[idx], cs, a_s, it.blend);
             }
         }
     }
 }
 
-fn draw_item(scene: &Scene, it: &DrawItem, canvas: &mut [[f32; 4]], rect: WorldRect) {
+/// Draw one item. With `mask`, the item's alpha is multiplied by the mask value of each pixel
+/// (the coverage of the clip base).
+fn draw_item(
+    scene: &Scene,
+    it: &DrawItem,
+    canvas: &mut [[f32; 4]],
+    rect: WorldRect,
+    mask: Option<&[f32]>,
+) {
     let m = match &it.geom {
         Geometry::Quad(m) => m,
-        Geometry::Mesh(tris) => return draw_mesh(scene, it, tris, canvas, rect),
+        Geometry::Mesh(tris) => return draw_mesh(scene, it, tris, canvas, rect, mask),
     };
     let (x0, y0, x1, y1) = item_bounds(scene, it);
     let det = m.matrix2.determinant();
@@ -547,13 +569,12 @@ fn draw_item(scene: &Scene, it: &DrawItem, canvas: &mut [[f32; 4]], rect: WorldR
                 (t[1] as f32 / 255.0 * it.rgb[1]).clamp(0.0, 1.0),
                 (t[2] as f32 / 255.0 * it.rgb[2]).clamp(0.0, 1.0),
             ];
-            let a_s = t[3] as f32 / 255.0 * it.alpha;
-            composite(
-                &mut canvas[py as usize * rect.width as usize + px as usize],
-                cs,
-                a_s,
-                it.blend,
-            );
+            let idx = py as usize * rect.width as usize + px as usize;
+            let a_s = t[3] as f32 / 255.0 * it.alpha * mask.map_or(1.0, |m| m[idx]);
+            if a_s <= 0.0 {
+                continue;
+            }
+            composite(&mut canvas[idx], cs, a_s, it.blend);
         }
     }
 }
@@ -564,8 +585,32 @@ fn to_u8(v: f32) -> u8 {
 
 fn rasterise(scene: &Scene, items: &[DrawItem], rect: WorldRect, scale: u32) -> Image {
     let mut canvas = vec![[0.0f32; 4]; rect.width as usize * rect.height as usize];
-    for it in items {
-        draw_item(scene, it, &mut canvas, rect);
+    // Clipping: a clipping item is drawn only where its base drew, with its alpha multiplied by
+    // the base's coverage there (as Aseprite and Photoshop do). The coverage of the most recent
+    // non-clipping item is kept while clipping items follow it.
+    let mut mask: Option<(u16, Vec<f32>)> = None;
+    for (i, it) in items.iter().enumerate() {
+        match it.clip_base {
+            None => {
+                draw_item(scene, it, &mut canvas, rect, None);
+                mask = None;
+                if items
+                    .get(i + 1)
+                    .is_some_and(|n| n.clip_base == Some(it.slot))
+                {
+                    let mut scratch = vec![[0.0f32; 4]; canvas.len()];
+                    draw_item(scene, it, &mut scratch, rect, None);
+                    mask = Some((it.slot, scratch.iter().map(|p| p[3]).collect()));
+                }
+            }
+            Some(base) => {
+                if let Some((slot, m)) = &mask {
+                    if *slot == base {
+                        draw_item(scene, it, &mut canvas, rect, Some(m));
+                    }
+                }
+            }
+        }
     }
     let mut img = Image::new(rect.width, rect.height);
     for (px, out) in canvas.iter().zip(img.data.chunks_exact_mut(4)) {
@@ -617,7 +662,8 @@ fn build_timeline(scene: &Scene, clip: &SceneClip, opts: &RenderOptions) -> Time
             t,
         );
         let items = draw_list(scene, &pose, snap);
-        for it in &items {
+        // Clipped content stays inside its base, so it does not widen the bounds.
+        for it in items.iter().filter(|it| it.clip_base.is_none()) {
             bounds = union(bounds, item_bounds(scene, it));
         }
         frames.push((w[0], w[1], items));

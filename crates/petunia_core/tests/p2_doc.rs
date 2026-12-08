@@ -525,6 +525,23 @@ fn remove_bone_fails_while_a_mesh_weight_uses_it() {
     ));
     // moving the weight to the parent (the editor's "Delete bone" does this) unblocks it
     must(&mut doc, set_w(&fx, vec![(0, vw(&[(fx.root, 1.0)]))]));
+    // ... but the bind pose still has an inverse bind for it, which also pins the bone
+    assert!(matches!(
+        doc.apply(remove.clone()),
+        Err(CommandError::StillReferenced(m)) if m.contains("bone")
+    ));
+    let mut bind = rest_bind(&doc, &fx);
+    bind.inverse_binds.remove(&fx.extra);
+    must(
+        &mut doc,
+        Command::SetMeshBind {
+            skeleton: fx.sk,
+            skin: fx.skin,
+            slot: fx.spare,
+            attachment: att(),
+            bind: Some(bind),
+        },
+    );
     doc.apply(remove).unwrap();
 }
 
@@ -540,9 +557,20 @@ fn clip_cmd(fx: &Fx, slot: SlotId, on: bool) -> Command {
 
 #[test]
 fn set_slot_clip_round_trip_and_rule() {
-    let (doc, fx) = fixture();
+    let (mut doc, fx) = fixture();
+    // `layers` is [body, group(front)[head], empty_group, spare] after the fixture's inserts.
+    // Put one more layer right above `body`, so there is something that can clip to it.
+    must(
+        &mut doc,
+        Command::AddSlot {
+            skeleton: fx.sk,
+            id: SlotId::from_u64(950),
+            slot: Slot::new("above", fx.root),
+            parent: None,
+            index: 1,
+        },
+    );
     let sk = &doc.skeletons[&fx.sk];
-    // `layers` is [group(front)[head], body, spare, empty_group] after the fixture's inserts.
     let top = sk.layers.clone();
     let slots_top: Vec<SlotId> = top
         .iter()
@@ -554,7 +582,13 @@ fn set_slot_clip_round_trip_and_rule() {
     // The bottom-most top-level layer cannot clip; anything above a non-clipping one can.
     let bottom = slots_top[0];
     let above = slots_top[1];
+    assert_eq!(above, SlotId::from_u64(950));
     let mut d = doc.clone();
+    // `spare` sits above a group: groups break the clip chain, so it cannot clip to `body`
+    assert!(matches!(
+        d.apply(clip_cmd(&fx, fx.spare, true)),
+        Err(CommandError::Invalid(_))
+    ));
     assert!(matches!(
         d.apply(clip_cmd(&fx, bottom, true)),
         Err(CommandError::Invalid(_))
@@ -579,10 +613,10 @@ fn set_slot_clip_round_trip_and_rule() {
 fn consecutive_clipping_layers_share_one_base_and_edits_that_break_it_are_rejected() {
     let (mut doc, fx) = fixture();
     let sk = fx.sk;
-    // top level: [group, body, spare, empty]. Put clip slots above `body`.
+    // top level: [body, group, empty, spare]. Put clip slots directly above `body`.
     let extra1 = SlotId::from_u64(900);
     let extra2 = SlotId::from_u64(901);
-    for (id, idx) in [(extra1, 2), (extra2, 3)] {
+    for (id, idx) in [(extra1, 1), (extra2, 2)] {
         must(
             &mut doc,
             Command::AddSlot {
@@ -655,6 +689,60 @@ fn consecutive_clipping_layers_share_one_base_and_edits_that_break_it_are_reject
 }
 
 #[test]
+fn a_group_breaks_the_clip_chain_and_group_edits_cannot_cross_it() {
+    let (mut doc, fx) = fixture();
+    let sk = fx.sk;
+    // [body, group, empty, spare]: spare may not clip to body across the groups
+    assert!(matches!(
+        doc.apply(clip_cmd(&fx, fx.spare, true)),
+        Err(CommandError::Invalid(_))
+    ));
+    // [body, hat(clip), spare]: valid. Inserting a group between body and hat is rejected,
+    let hat = SlotId::from_u64(960);
+    must(
+        &mut doc,
+        Command::AddSlot {
+            skeleton: sk,
+            id: hat,
+            slot: Slot::new("hat", fx.root),
+            parent: None,
+            index: 1,
+        },
+    );
+    must(&mut doc, clip_cmd(&fx, hat, true));
+    let before = doc.clone();
+    let r = doc.apply(Command::AddLayerGroup {
+        skeleton: sk,
+        id: LayerGroupId::from_u64(961),
+        name: "g".into(),
+        parent: None,
+        index: 1,
+    });
+    assert!(matches!(r, Err(CommandError::Invalid(_))), "{r:?}");
+    assert_eq!(doc, before);
+    // as is moving an existing group there,
+    let r = doc.apply(Command::MoveLayerNode {
+        skeleton: sk,
+        node: LayerNode::Group(fx.empty_group),
+        parent: None,
+        index: 1,
+    });
+    assert!(matches!(r, Err(CommandError::Invalid(_))), "{r:?}");
+    assert_eq!(doc, before);
+    // while a group right above the clip chain is fine
+    let n = doc.skeletons[&sk].layers.len() as u32;
+    doc.apply(Command::AddLayerGroup {
+        skeleton: sk,
+        id: LayerGroupId::from_u64(962),
+        name: "g2".into(),
+        parent: None,
+        index: n,
+    })
+    .unwrap();
+    assert!(doc.skeletons[&sk].invalid_clip_slots().is_empty());
+}
+
+#[test]
 fn clipping_is_per_group() {
     // The bottom layer of a group cannot clip even when layers below the group exist.
     let (mut doc, fx) = fixture();
@@ -717,6 +805,16 @@ fn event_commands_round_trip() {
             id,
         },
     );
+    // editing an event is a structural change (it changes the compiled rig)
+    let applied = d
+        .clone()
+        .apply(Command::SetEvent {
+            skeleton: fx.sk,
+            id,
+            def: ev("step"),
+        })
+        .unwrap();
+    assert!(applied.dirty.structure_changed);
     // a no-op rename to the same name is fine (own name does not clash)
     d.apply(Command::SetEvent {
         skeleton: fx.sk,
@@ -1226,6 +1324,50 @@ fn deform_track_length_mismatch_is_repaired_by_resizing() {
 }
 
 #[test]
+fn deform_track_repair_with_disagreeing_skins_only_drops_the_track() {
+    let (mut doc, fx) = with_mesh();
+    // a second skin stores a 3-vertex mesh under the same (slot, attachment)
+    let mut m = mesh_of(&doc, &fx);
+    if let Attachment::Mesh {
+        vertices,
+        uvs,
+        indices,
+        hull,
+        ..
+    } = &mut m
+    {
+        vertices.truncate(3);
+        uvs.truncate(3);
+        *indices = vec![0, 1, 2];
+        *hull = 3;
+    }
+    doc.skeletons
+        .get_mut(&fx.sk)
+        .unwrap()
+        .skins
+        .get_mut(&fx.skin2)
+        .unwrap()
+        .attachments
+        .insert((fx.spare, att()), m);
+    let t = deform_target(&fx);
+    doc.clips.get_mut(&fx.clip).unwrap().tracks.insert(
+        t.clone(),
+        Track::Deform(vec![Keyframe::linear(Ticks(0), vec![Vec2::ONE; 4])]),
+    );
+    let ps = problems(&doc);
+    let p = ps
+        .iter()
+        .find(|p| p.message.contains("offsets") || p.message.contains("vertex"))
+        .unwrap_or_else(|| panic!("{ps:?}"));
+    assert!(matches!(
+        p.repair,
+        Some(Command::RemoveTrack { .. }) | Some(Command::Transaction { .. })
+    ));
+    repair_and_undo(&mut doc);
+    assert!(!doc.clips[&fx.clip].tracks.contains_key(&t));
+}
+
+#[test]
 fn deform_track_on_a_non_mesh_or_missing_target_is_dropped() {
     let (mut doc, fx) = fixture();
     let t = TrackTarget::Deform(fx.body, fx.att_body); // a sprite
@@ -1292,6 +1434,10 @@ fn clip_without_a_base_is_cleared_by_repair() {
 fn clearing_the_bottom_flag_keeps_valid_flags_above_it() {
     let (mut doc, fx) = fixture();
     let sk = doc.skeletons.get_mut(&fx.sk).unwrap();
+    // a layer directly above `body` (the fixture's `spare` sits above a group)
+    let above = SlotId::from_u64(951);
+    sk.slots.insert(above, Slot::new("above", fx.root));
+    sk.layers.insert(1, LayerNode::Layer(above));
     let tops: Vec<SlotId> = sk
         .layers
         .iter()
@@ -1326,4 +1472,58 @@ fn duplicate_event_names_are_a_warning() {
     let sk = doc.skeletons.get_mut(&fx.sk).unwrap();
     sk.events.get_mut(&EventId::from_u64(2)).unwrap().float = f32::NAN;
     assert!(problems(&doc).iter().any(|p| p.severity == Severity::Error));
+}
+
+#[test]
+fn set_weights_undo_is_bit_exact_for_random_weights() {
+    // deterministic xorshift, no dependencies
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let (doc0, fx) = with_mesh();
+    let bones = [fx.root, fx.arm];
+    for case in 0..300 {
+        let rand_changes = |next: &mut dyn FnMut() -> u64| -> Vec<(u32, VertexWeights)> {
+            let mut out = Vec::new();
+            for v in 0..4u32 {
+                if next() % 4 == 0 {
+                    continue;
+                }
+                let n = (next() % 4) as usize;
+                let mut list = Vec::new();
+                for _ in 0..n {
+                    let b = bones[(next() % 2) as usize];
+                    // awkward magnitudes make the f32 sum rarely exactly 1
+                    let w = ((next() >> 40) as f32 / (1u64 << 24) as f32) * 3.7 + 1e-3;
+                    list.push((b, w));
+                }
+                out.push((v, VertexWeights(list)));
+            }
+            out
+        };
+        let mut doc = doc0.clone();
+        let first = rand_changes(&mut next);
+        if first.is_empty() {
+            continue;
+        }
+        must(&mut doc, set_w(&fx, first));
+        let snapshot = doc.clone();
+        let second = rand_changes(&mut next);
+        if second.is_empty() {
+            continue;
+        }
+        let applied = doc.apply(set_w(&fx, second)).unwrap();
+        // the stored weights are canonical, so renormalizing is a no-op
+        assert!(weights_of(&doc, &fx).iter().all(|w| w.is_canonical()));
+        let after = doc.clone();
+        let inv = doc.apply(applied.inverse).unwrap();
+        assert_eq!(doc, snapshot, "case {case}: undo not exact");
+        assert_eq!(ron_of(&doc), ron_of(&snapshot), "case {case}: RON differs");
+        doc.apply(inv.inverse).unwrap();
+        assert_eq!(doc, after, "case {case}: redo not exact");
+    }
 }

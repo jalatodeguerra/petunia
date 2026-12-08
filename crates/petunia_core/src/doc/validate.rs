@@ -258,7 +258,7 @@ pub(crate) fn fix_mesh(sk: &Skeleton, slot: SlotId, a: &Attachment) -> Option<Me
             missing += 1;
         }
         let norm = kept.normalized();
-        if norm != *w && kept.0.len() == w.0.len() {
+        if !w.is_canonical() && kept.0.len() == w.0.len() {
             noncanon += 1;
         }
         new_weights.push(norm);
@@ -1013,6 +1013,9 @@ fn check_clip(doc: &Document, cid: ClipId, clip: &AnimationClip, out: &mut Vec<P
                     })
                     .or_else(|| counts.iter().next().copied());
                 let repair = match want {
+                    // Skins disagree on the vertex count: no single size is right, so only
+                    // dropping the track is offered.
+                    _ if counts.len() > 1 => Some(drop.clone()),
                     None => Some(drop.clone()),
                     Some(n) => {
                         let fixed = Track::Deform(

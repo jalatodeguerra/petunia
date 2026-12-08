@@ -166,6 +166,8 @@ impl Skeleton {
                         _ => base = Some(*s),
                     },
                     LayerNode::Group(g) => {
+                        // A group breaks the clip chain: a layer above it has no base.
+                        base = None;
                         if let Some(grp) = sk.layer_groups.get(g) {
                             scan(&grp.children, sk, out, depth + 1);
                         }
@@ -215,6 +217,8 @@ impl Skeleton {
                         _ => has_base = true,
                     },
                     LayerNode::Group(g) => {
+                        // A group breaks the clip chain: a layer above it has no base.
+                        has_base = false;
                         if let Some(grp) = sk.layer_groups.get(g) {
                             scan(&grp.children, sk, repair, out, depth + 1);
                         }
@@ -483,7 +487,13 @@ pub const WEIGHT_SUM_TOLERANCE: f32 = 1e-4;
 impl VertexWeights {
     /// Canonical form: duplicate bones merged, non-positive and non-finite weights dropped,
     /// sorted by `BoneId`, scaled to sum to 1. An all-zero list becomes empty.
+    ///
+    /// Idempotent: a list that is already [`canonical`](Self::is_canonical) is returned as is,
+    /// so re-normalizing never perturbs the stored bits.
     pub fn normalized(&self) -> VertexWeights {
+        if self.is_canonical() {
+            return self.clone();
+        }
         let mut merged: BTreeMap<BoneId, f32> = BTreeMap::new();
         for (b, w) in &self.0 {
             if w.is_finite() && *w > 0.0 {

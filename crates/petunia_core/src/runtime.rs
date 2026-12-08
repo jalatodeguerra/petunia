@@ -610,7 +610,10 @@ pub fn compile_rig_with(
                 };
                 if !weights.is_empty() {
                     // Bind entries are added on first use, in vertex order.
-                    let mut bind_slot: BTreeMap<u16, u16> = BTreeMap::new();
+                    // Keyed by (dense bone, rigid): the rigid identity entry of the slot bone (for
+                    // vertices without influences) is distinct from a real bind entry of that
+                    // same bone, whose matrix is `inverse_bind * slot_bone_world`.
+                    let mut bind_slot: BTreeMap<(u16, bool), u16> = BTreeMap::new();
                     mesh.weight_start.push(0);
                     for (vi, w) in weights.iter().enumerate() {
                         let mut kept: Vec<(BoneId, f32)> = w.normalized().0;
@@ -644,11 +647,12 @@ pub fn compile_rig_with(
                         }
                         if kept.is_empty() {
                             // Unbound vertex: follows the slot bone with an identity bind.
-                            let e = *bind_slot.entry(slot_bone_dense).or_insert_with(|| {
-                                mesh.bind_bones.push(slot_bone_dense);
-                                mesh.bind_mats.push(Affine2::IDENTITY);
-                                (mesh.bind_bones.len() - 1) as u16
-                            });
+                            let e =
+                                *bind_slot.entry((slot_bone_dense, true)).or_insert_with(|| {
+                                    mesh.bind_bones.push(slot_bone_dense);
+                                    mesh.bind_mats.push(Affine2::IDENTITY);
+                                    (mesh.bind_bones.len() - 1) as u16
+                                });
                             mesh.weights.push(MeshWeight {
                                 bind: e,
                                 weight: 1.0,
@@ -666,7 +670,7 @@ pub fn compile_rig_with(
                                 });
                             };
                             let dense = index[&b];
-                            let e = *bind_slot.entry(dense).or_insert_with(|| {
+                            let e = *bind_slot.entry((dense, false)).or_insert_with(|| {
                                 mesh.bind_bones.push(dense);
                                 mesh.bind_mats.push(*inv.1 * inv.0.slot_bone_world);
                                 (mesh.bind_bones.len() - 1) as u16

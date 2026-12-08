@@ -844,7 +844,7 @@ fn clip_groups_get_their_base_slot() {
         mk("D", false),
         mk("E", false),
         mk("F", true),
-        mk("H", true),
+        mk("H", false),
     );
     let g: LayerGroupId = b.ids.mint();
     b.sk.layer_groups.insert(
@@ -880,10 +880,17 @@ fn clip_groups_get_their_base_slot() {
             (false, None),
             (false, None),
             (true, Some(4)), // F -> E: inside the group, E is the nearest non-clipping layer
-            (true, Some(3)), // H -> D: groups are not layers, so H skips the group
+            (false, None),   // H: a group breaks the chain, so H is a plain layer here
         ]
     );
     assert!((rig.slots[5].group_alpha - 0.5).abs() < 1e-6);
+    // A clipping layer directly above a group has no base: it must not clip across the group.
+    b.sk.slots.get_mut(&h).unwrap().clip_to_below = true;
+    assert_eq!(b.sk.invalid_clip_slots(), vec![h]);
+    assert!(matches!(
+        compile_rig(&b.sk),
+        Err(CompileError::ClipWithoutBase(s)) if s == h
+    ));
     // every base precedes its clipping slot
     for (i, s) in rig.slots.iter().enumerate() {
         if let Some(bs) = s.clip_base {
@@ -961,4 +968,39 @@ fn skinning_is_deterministic() {
     // pinned values guard against accidental changes of the formula (f32 operations in a fixed order)
     let bits: Vec<[u32; 2]> = a.iter().map(|p| [p.x.to_bits(), p.y.to_bits()]).collect();
     assert_eq!(bits.len(), 3);
+}
+
+#[test]
+fn slot_bone_bind_entries_do_not_collide_with_rigid_vertices() {
+    // A custom bind whose slot-bone matrices differ from the identity, so a rigid vertex
+    // (no influences) and a vertex weighted to the slot bone need different bind matrices.
+    let build = |swap: bool| {
+        let Rigs { mut b, arm } = base();
+        let mut bind = b.sk.bind_at_rest(arm, [arm]);
+        bind.slot_bone_world = glam::Affine2::from_translation(v(3.0, 2.0));
+        let mut verts = vec![v(1.0, 1.0), v(5.0, 0.0), v(2.0, 6.0)];
+        let mut w = vec![
+            VertexWeights::default(),
+            vw(&[(arm, 1.0)]),
+            VertexWeights::default(),
+        ];
+        if swap {
+            verts.swap(0, 1);
+            w.swap(0, 1);
+        }
+        b.mesh_slot("m", arm, verts, w, Some(bind));
+        let (rig, c, _) = rig_clip(&b, vec![hold(TrackTarget::BoneRotation(arm), 0.7)]);
+        let out = skin(&rig, &posed(&rig, &c, 0.0), "m");
+        if swap {
+            vec![out[1], out[0], out[2]]
+        } else {
+            out
+        }
+    };
+    let (a, b) = (build(false), build(true));
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        close(*x, *y, &format!("vertex {i}"));
+    }
+    // Sanity: the two kinds of vertex really use different matrices.
+    assert!((a[0] - a[1]).length() > 1e-3);
 }

@@ -630,6 +630,12 @@ fn cel_keys(track: &crate::clip::Track) -> impl Iterator<Item = CelId> + '_ {
     keys.iter().filter_map(|k| k.value)
 }
 
+/// True if `sk` has an invalid clip slot that was not in `before` (compares the set of slot
+/// IDs, not counts, so swapping one invalid slot for another is still rejected).
+fn gained_invalid_clip(sk: &Skeleton, before: &[SlotId]) -> bool {
+    sk.invalid_clip_slots().iter().any(|s| !before.contains(s))
+}
+
 fn find_node(sk: &Skeleton, node: LayerNode) -> Option<(Option<LayerGroupId>, usize)> {
     if let Some(i) = sk.layers.iter().position(|n| *n == node) {
         return Some((None, i));
@@ -1124,8 +1130,9 @@ impl Document {
                     || sk.constraints.values().any(|c| c.bones().contains(&bone))
                     || sk.skins.values().any(|k| {
                         k.attachments.values().any(|a| {
-                            matches!(a, Attachment::Mesh { weights, .. }
-                                if weights.iter().any(|w| w.0.iter().any(|(b, _)| *b == bone)))
+                            matches!(a, Attachment::Mesh { weights, bind, .. }
+                                if weights.iter().any(|w| w.0.iter().any(|(b, _)| *b == bone))
+                                    || bind.as_ref().is_some_and(|bd| bd.inverse_binds.contains_key(&bone)))
                         })
                     })
                     || self
@@ -1322,12 +1329,12 @@ impl Document {
                 }
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
-                let bad_before = sk.invalid_clip_slots().len();
+                let bad_before = sk.invalid_clip_slots();
                 sk.slots.insert(id, slot);
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
                 list.insert(at, LayerNode::Layer(id));
-                if sk.invalid_clip_slots().len() > bad_before {
+                if gained_invalid_clip(sk, &bad_before) {
                     sk.slots.remove(&id);
                     put_back_layers(sk, before);
                     return invalid("slot would clip without a non-clipping layer below it");
@@ -1376,10 +1383,10 @@ impl Document {
                 };
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
-                let bad_before = sk.invalid_clip_slots().len();
+                let bad_before = sk.invalid_clip_slots();
                 list_mut(sk, parent).remove(index);
                 let old = sk.slots.remove(&slot).expect("checked");
-                if sk.invalid_clip_slots().len() > bad_before {
+                if gained_invalid_clip(sk, &bad_before) {
                     sk.slots.insert(slot, old);
                     put_back_layers(sk, before);
                     return invalid("removing the slot leaves a clipping layer without a base");
@@ -1482,14 +1489,14 @@ impl Document {
                 clip_to_below,
             } => {
                 let sk = self.sk_mut(skeleton)?;
-                let bad_before = sk.invalid_clip_slots().len();
+                let bad_before = sk.invalid_clip_slots();
                 let s = sk
                     .slots
                     .get_mut(&slot)
                     .ok_or_else(|| CommandError::NotFound(format!("slot {slot}")))?;
                 let before = s.clone();
                 s.clip_to_below = clip_to_below;
-                if clip_to_below && sk.invalid_clip_slots().len() > bad_before {
+                if clip_to_below && gained_invalid_clip(sk, &bad_before) {
                     sk.slots.insert(slot, before);
                     return invalid(
                         "a clipping layer needs a non-clipping layer below it in its group",
@@ -1525,12 +1532,12 @@ impl Document {
                     }
                 }
                 let before = restore_layers(skeleton, sk);
-                let bad_before = sk.invalid_clip_slots().len();
+                let bad_before = sk.invalid_clip_slots();
                 list_mut(sk, old_parent).remove(old_index);
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
                 list.insert(at, node);
-                if sk.invalid_clip_slots().len() > bad_before {
+                if gained_invalid_clip(sk, &bad_before) {
                     put_back_layers(sk, before);
                     return invalid("the move leaves a clipping layer without a base");
                 }
@@ -1569,6 +1576,7 @@ impl Document {
                 }
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 sk.layer_groups.insert(
                     id,
                     LayerGroup {
@@ -1580,6 +1588,11 @@ impl Document {
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
                 list.insert(at, LayerNode::Group(id));
+                if gained_invalid_clip(sk, &bad_before) {
+                    sk.layer_groups.remove(&id);
+                    put_back_layers(sk, before);
+                    return invalid("the group would leave a clipping layer without a base");
+                }
                 d.layer_groups.insert((skeleton, id));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
@@ -1600,8 +1613,14 @@ impl Document {
                 };
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 list_mut(sk, parent).remove(index);
-                sk.layer_groups.remove(&group).expect("checked");
+                let old_group = sk.layer_groups.remove(&group).expect("checked");
+                if gained_invalid_clip(sk, &bad_before) {
+                    sk.layer_groups.insert(group, old_group);
+                    put_back_layers(sk, before);
+                    return invalid("removing the group leaves a clipping layer without a base");
+                }
                 d.layer_groups.insert((skeleton, group));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
@@ -2104,6 +2123,7 @@ impl Document {
                     .insert(id, def)
                     .expect("checked");
                 d.skeletons.insert(skeleton);
+                d.structure_changed = true;
                 Command::RestoreEvent {
                     skeleton,
                     id,

@@ -368,21 +368,52 @@ pub fn rig_from_v2(r: &Rig) -> Result<CompiledRig, FormatError> {
             _ => return bad("slot: clip and clip_base disagree or are out of range"),
         }
     }
+    // A clip group is contiguous in draw order: the base is a non-clipping slot drawn before the
+    // clipping slot, and everything drawn between them clips to that same base.
+    {
+        let mut pos = vec![0usize; ns];
+        for (p, &s) in rig.draw_order.iter().enumerate() {
+            pos[s as usize] = p;
+        }
+        for (i, s) in r.slots.iter().enumerate() {
+            let Some(b) = s.clip_base else { continue };
+            let b = b as usize;
+            if r.slots[b].clip || pos[b] >= pos[i] {
+                return bad("slot: clip base must be a non-clipping slot drawn before the slot");
+            }
+            for &mid in &rig.draw_order[pos[b] + 1..pos[i]] {
+                let m = &r.slots[mid as usize];
+                if !m.clip || m.clip_base != Some(b as u16) {
+                    return bad("slot: a clip group must be contiguous in draw order");
+                }
+            }
+        }
+    }
     for (a, c) in r.attachments.iter().zip(rig.attachments.iter_mut()) {
         c.kind = match &a.kind {
-            AttachmentKind::Sprite { region, pivot } => CompiledAttachmentKind::Sprite {
-                region: *region,
-                pivot: Vec2::from_array(*pivot),
-            },
-            AttachmentKind::Sequence { cels } => CompiledAttachmentKind::Sequence {
-                cels: cels
-                    .iter()
-                    .map(|c| CompiledCel {
-                        region: c.region,
-                        offset: Vec2::from_array(c.offset),
-                    })
-                    .collect(),
-            },
+            AttachmentKind::Sprite { region, pivot } => {
+                if !finite2(pivot) {
+                    return bad("sprite: non-finite pivot");
+                }
+                CompiledAttachmentKind::Sprite {
+                    region: *region,
+                    pivot: Vec2::from_array(*pivot),
+                }
+            }
+            AttachmentKind::Sequence { cels } => {
+                if !cels.iter().all(|c| finite2(&c.offset)) {
+                    return bad("sequence: non-finite cel offset");
+                }
+                CompiledAttachmentKind::Sequence {
+                    cels: cels
+                        .iter()
+                        .map(|c| CompiledCel {
+                            region: c.region,
+                            offset: Vec2::from_array(c.offset),
+                        })
+                        .collect(),
+                }
+            }
             AttachmentKind::Mesh {
                 region,
                 vertices,

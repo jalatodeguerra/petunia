@@ -321,6 +321,79 @@ fn rejects_bad_clip_base() {
 }
 
 #[test]
+fn rejects_clip_groups_that_are_not_contiguous() {
+    // sample slots: 0 = mesh base, 1 = clipping slot with base 0
+    let clip_idx = |v: &serde_json::Value| {
+        v["rig"]["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|s| s["clip"] == true)
+            .unwrap()
+    };
+    assert_eq!(corrupt(|_| {}), Ok(()));
+    // base drawn after the clipping slot
+    assert!(
+        corrupt(|v| {
+            let n = v["rig"]["slots"].as_array().unwrap().len();
+            v["rig"]["draw_order"] = (0..n).rev().collect::<Vec<_>>().into();
+        })
+        .is_err()
+    );
+    // a non-clipping slot drawn between base and clipping slot
+    assert!(
+        corrupt(|v| {
+            let mut extra = v["rig"]["slots"][0].clone();
+            extra["name"] = "extra".into();
+            v["rig"]["slots"].as_array_mut().unwrap().push(extra);
+            let ci = clip_idx(v);
+            let n = v["rig"]["slots"].as_array().unwrap().len();
+            assert_eq!(ci, 1);
+            let mut order: Vec<usize> = (0..n - 1).collect();
+            order.insert(1, n - 1);
+            v["rig"]["draw_order"] = order.into();
+        })
+        .is_err()
+    );
+    // the base itself clips
+    assert!(
+        corrupt(|v| {
+            let mut extra = v["rig"]["slots"][1].clone();
+            extra["name"] = "extra".into();
+            extra["clip_base"] = 1.into();
+            v["rig"]["slots"].as_array_mut().unwrap().push(extra);
+            let n = v["rig"]["slots"].as_array().unwrap().len();
+            v["rig"]["draw_order"] = (0..n).collect::<Vec<_>>().into();
+        })
+        .is_err()
+    );
+    // a clipping slot between, with the same base, is fine
+    corrupt(|v| {
+        let mut extra = v["rig"]["slots"][1].clone();
+        extra["name"] = "extra".into();
+        v["rig"]["slots"].as_array_mut().unwrap().push(extra);
+        let n = v["rig"]["slots"].as_array().unwrap().len();
+        v["rig"]["draw_order"] = (0..n).collect::<Vec<_>>().into();
+    })
+    .unwrap();
+}
+
+#[test]
+fn rejects_non_finite_pivot_and_cel_offset() {
+    // JSON cannot carry NaN, but an out-of-range number parses to infinity in f32.
+    assert!(
+        corrupt(|v| {
+            for a in v["rig"]["attachments"].as_array_mut().unwrap() {
+                if a["kind"]["type"] == "sprite" {
+                    a["kind"]["pivot"] = serde_json::json!([1e60, 0.0]);
+                }
+            }
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn rejects_bad_deform_tracks() {
     // key with the wrong vertex count
     assert!(
