@@ -1269,3 +1269,491 @@ pub fn load_bin(bytes: &[u8]) -> Result<super::Loaded, FormatError> {
 pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime_format::v1::Cel;
+
+    fn xf(x: f32, rot: f32) -> Xform {
+        Xform {
+            x,
+            y: -x,
+            rotation: rot,
+            scale_x: 1.0,
+            scale_y: 2.0,
+            shear_x: 0.0,
+            shear_y: 0.25,
+        }
+    }
+
+    fn key<T>(time: i64, value: T) -> Key<T> {
+        Key {
+            time,
+            value,
+            curve: Curve::Linear,
+            in_handle: None,
+            out_handle: None,
+        }
+    }
+
+    /// A small file that uses every record type.
+    pub(super) fn sample() -> RuntimeFile {
+        let sprite = AttachmentKind::Sprite {
+            region: 0,
+            pivot: [1.5, 2.5],
+        };
+        let mesh = AttachmentKind::Mesh {
+            region: 1,
+            vertices: vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]],
+            uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            hull: 4,
+            bind_bones: vec![0, 1],
+            bind_mats: vec![
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0, 1.0, -3.0, 0.0],
+            ],
+            weights: vec![
+                vec![(0, 1.0)],
+                vec![(0, 0.5), (1, 0.5)],
+                vec![(1, 1.0)],
+                vec![(0, 0.25), (1, 0.75)],
+            ],
+        };
+        let mut bez = key(100, 0.5f32);
+        bez.curve = Curve::Bezier;
+        bez.in_handle = Some([-10.0, 0.0]);
+        bez.out_handle = Some([10.0, 1.0]);
+        RuntimeFile {
+            format_version: (v2::MAJOR, v2::MINOR),
+            rig: v2::Rig {
+                name: "sample".into(),
+                pixels_per_unit: 16.0,
+                bones: vec![
+                    Bone {
+                        name: "root".into(),
+                        parent: None,
+                        rest: xf(0.0, 0.0),
+                        length: 5.0,
+                        inherit: Inherit::Normal,
+                    },
+                    Bone {
+                        name: "arm".into(),
+                        parent: Some(0),
+                        rest: xf(3.0, 0.5),
+                        length: 4.0,
+                        inherit: Inherit::NoScale,
+                    },
+                    Bone {
+                        name: "hand".into(),
+                        parent: Some(1),
+                        rest: xf(2.0, 0.0),
+                        length: 2.0,
+                        inherit: Inherit::Normal,
+                    },
+                    Bone {
+                        name: "target".into(),
+                        parent: Some(0),
+                        rest: xf(1.0, 0.0),
+                        length: 1.0,
+                        inherit: Inherit::OnlyTranslation,
+                    },
+                ],
+                slots: vec![
+                    Slot {
+                        name: "body".into(),
+                        bone: 0,
+                        default_attachment: Some(1),
+                        color: [1.0, 0.5, 0.25, 1.0],
+                        blend: Blend::Normal,
+                        group_alpha: 1.0,
+                        clip: false,
+                        clip_base: None,
+                    },
+                    Slot {
+                        name: "shirt".into(),
+                        bone: 1,
+                        default_attachment: Some(0),
+                        color: [1.0; 4],
+                        blend: Blend::Multiply,
+                        group_alpha: 0.5,
+                        clip: true,
+                        clip_base: Some(0),
+                    },
+                ],
+                attachments: vec![
+                    Attachment {
+                        slot: 1,
+                        transform: xf(0.0, 0.0),
+                        kind: sprite.clone(),
+                    },
+                    Attachment {
+                        slot: 0,
+                        transform: xf(1.0, 0.1),
+                        kind: mesh.clone(),
+                    },
+                    Attachment {
+                        slot: 0,
+                        transform: xf(0.0, 0.0),
+                        kind: AttachmentKind::Hitbox {
+                            name: "box".into(),
+                            points: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+                        },
+                    },
+                    Attachment {
+                        slot: 1,
+                        transform: xf(0.0, 0.0),
+                        kind: AttachmentKind::Sequence {
+                            cels: vec![
+                                Cel {
+                                    region: 0,
+                                    offset: [1.0, 2.0],
+                                },
+                                Cel {
+                                    region: 1,
+                                    offset: [-1.0, 0.0],
+                                },
+                            ],
+                        },
+                    },
+                ],
+                draw_order: vec![0, 1],
+                constraints: vec![
+                    Constraint::TwoBoneIk {
+                        name: "ik".into(),
+                        parent: 1,
+                        child: 2,
+                        target: 3,
+                        mix: 1.0,
+                        softness: 0.5,
+                        bend_positive: true,
+                        compress: false,
+                        stretch: true,
+                    },
+                    Constraint::Fabrik {
+                        name: "fab".into(),
+                        chain: vec![1, 2],
+                        target: 3,
+                        iterations: 8,
+                        tolerance: 0.01,
+                        mix: 0.75,
+                        stretch: true,
+                    },
+                    Constraint::Transform {
+                        name: "tf".into(),
+                        bones: vec![2],
+                        target: 3,
+                        mix: [1.0, 0.5, 0.5, 0.25, 0.0, 1.0],
+                        offset: [0.1, 1.0, -1.0, 0.5, 0.0, 0.05],
+                        local: true,
+                    },
+                ],
+                events: vec![EventDef {
+                    name: "step".into(),
+                    int: -2,
+                    float: 0.5,
+                    string: "s".into(),
+                }],
+                masks: vec![MaskDef {
+                    name: "arm".into(),
+                    bones: vec![1],
+                }],
+                default_skin: "default".into(),
+                skins: vec![SkinDef {
+                    name: "red".into(),
+                    attachments: vec![
+                        SkinAttachmentDef {
+                            attachment: 0,
+                            transform: xf(2.0, 0.0),
+                            kind: sprite,
+                        },
+                        SkinAttachmentDef {
+                            attachment: 1,
+                            transform: xf(0.0, 0.0),
+                            kind: mesh,
+                        },
+                    ],
+                }],
+            },
+            clips: vec![Clip {
+                name: "walk".into(),
+                duration: 6000,
+                looping: true,
+                bone_tracks: vec![BoneTrack {
+                    bone: 1,
+                    channel: v1::Channel::Rotation,
+                    keys: vec![key(0, 0.0), bez, key(6000, -300.0)],
+                }],
+                attachment_tracks: vec![AttachmentTrack {
+                    slot: 1,
+                    keys: vec![key(0, Some(0)), key(60, None)],
+                }],
+                color_tracks: vec![ColorTrack {
+                    slot: 0,
+                    keys: vec![
+                        key(0, [1.0, 1.0, 1.0, 1.0]),
+                        key(600, [0.0, 0.5, 1.0, 0.25]),
+                    ],
+                }],
+                cel_tracks: vec![CelTrack {
+                    slot: 1,
+                    attachment: 3,
+                    keys: vec![key(0, 0), key(300, -1)],
+                }],
+                deform_tracks: vec![DeformTrack {
+                    slot: 0,
+                    attachment: 1,
+                    keys: vec![key(0, vec![[0.0, 0.0]; 4]), key(300, vec![[1.0, -1.0]; 4])],
+                }],
+                ik_mix_tracks: vec![ScalarTrack {
+                    constraint: 0,
+                    keys: vec![key(0, 1.0), key(600, 0.0)],
+                }],
+                ik_softness_tracks: vec![ScalarTrack {
+                    constraint: 0,
+                    keys: vec![key(0, 0.0)],
+                }],
+                ik_flags_tracks: vec![FlagsTrack {
+                    constraint: 0,
+                    keys: vec![key(
+                        0,
+                        v1::Flags {
+                            bend_positive: false,
+                            compress: true,
+                            stretch: true,
+                        },
+                    )],
+                }],
+                constraint_channel_tracks: vec![ChannelTrack {
+                    constraint: 2,
+                    channel: Channel::Rotate,
+                    keys: vec![key(0, 1.0), key(600, 0.0)],
+                }],
+                draw_order: vec![key(0, vec![]), key(300, vec![[1, -1]])],
+                events: vec![Event {
+                    time: 300,
+                    name: "step".into(),
+                    int: 7,
+                    float: 0.5,
+                    string: "left".into(),
+                }],
+            }],
+            atlas: Atlas {
+                pages: vec![AtlasPage {
+                    image_path: "a.png".into(),
+                }],
+                regions: vec![
+                    AtlasRegion {
+                        page: 0,
+                        rect: [0, 0, 8, 8],
+                        rotated: false,
+                        trim_offset: [1, -2],
+                        original_size: [10, 12],
+                    },
+                    AtlasRegion {
+                        page: 0,
+                        rect: [8, 0, 8, 8],
+                        rotated: false,
+                        trim_offset: [0, 0],
+                        original_size: [8, 8],
+                    },
+                ],
+            },
+            bone_ids: Some((1..=4).map(|i| format!("{:016x}", 0xa0 + i)).collect()),
+            ids: Some(IdTable {
+                bones: (1..=4).map(|i| format!("{:016x}", 0xa0 + i)).collect(),
+                slots: vec!["00000000000000b1".into(), "00000000000000b2".into()],
+                attachments: (1..=4).map(|i| format!("{:016x}", 0xc0 + i)).collect(),
+                constraints: (1..=3).map(|i| format!("{:016x}", 0xd0 + i)).collect(),
+                skins: vec!["00000000000000e1".into()],
+                masks: vec!["00000000000000f1".into()],
+                events: vec!["0000000000000101".into()],
+                clips: vec!["0000000000000201".into()],
+            }),
+        }
+    }
+
+    #[test]
+    fn sample_is_a_valid_file_and_round_trips() {
+        let f = sample();
+        let (rig, clips) = v2::from_runtime_file(&f).expect("hand-built sample validates");
+        assert_eq!(rig.skins.len(), 1);
+        let bytes = encode_file(&f);
+        assert!(is_binary(&bytes));
+        assert_eq!(decode_file(&bytes).unwrap(), f);
+        let loaded = load_bin(&bytes).unwrap();
+        assert_eq!((loaded.rig, loaded.clips), (rig, clips));
+        assert_eq!(loaded.ids, f.ids);
+        assert_eq!(loaded.bone_ids, f.bone_ids);
+        // Deterministic.
+        assert_eq!(encode_file(&f), bytes);
+    }
+
+    #[test]
+    fn file_without_ids_round_trips() {
+        let mut f = sample();
+        f.ids = None;
+        f.bone_ids = None;
+        assert_eq!(decode_file(&encode_file(&f)).unwrap(), f);
+    }
+
+    #[test]
+    fn every_truncation_is_an_error() {
+        let bytes = encode_file(&sample());
+        for n in 0..bytes.len() {
+            assert!(
+                decode_file(&bytes[..n]).is_err(),
+                "prefix of {n} bytes decoded"
+            );
+        }
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    #[test]
+    fn mutated_files_never_panic() {
+        let bytes = encode_file(&sample());
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut accepted = 0;
+        for round in 0..6000 {
+            let mut b = bytes.clone();
+            for _ in 0..1 + round % 4 {
+                let i = rng.next() as usize % b.len();
+                match rng.next() % 4 {
+                    0 => b[i] = rng.next() as u8,
+                    1 => b[i] ^= 1 << (rng.next() % 8),
+                    2 => b[i] = 0xff,
+                    _ => {
+                        b.remove(i);
+                    }
+                }
+            }
+            // Keep the header length honest half the time so mutations reach the sections.
+            if round % 2 == 0 {
+                let n = b.len() as u32;
+                b[12..16].copy_from_slice(&n.to_le_bytes());
+            }
+            if let Ok(f) = decode_file(&b) {
+                accepted += 1;
+                let _ = v2::from_runtime_file(&f);
+            }
+        }
+        assert!(accepted < 6000);
+    }
+
+    #[test]
+    fn huge_counts_do_not_allocate() {
+        // A valid header and strings section followed by a rig that claims 2^60 bones.
+        let mut e = Enc {
+            b: Vec::new(),
+            strs: Strings::default(),
+        };
+        e.uv(0); // name (string 0)
+        e.f32(1.0);
+        e.uv(1 << 60); // bone count
+        let body = e.b;
+        let strings = [0x01u8, 0x00]; // one empty string
+        let mut f = Vec::new();
+        f.extend_from_slice(&MAGIC);
+        f.extend_from_slice(&MAJOR.to_le_bytes());
+        f.extend_from_slice(&MINOR.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&[0; 4]);
+        for (tag, b) in [(1u8, &strings[..]), (3, &body[..])] {
+            f.push(tag);
+            f.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            f.extend_from_slice(b);
+        }
+        let n = f.len() as u32;
+        f[12..16].copy_from_slice(&n.to_le_bytes());
+        let err = decode_file(&f).unwrap_err().to_string();
+        assert!(err.contains("exceeds"), "{err}");
+    }
+
+    #[test]
+    fn header_errors() {
+        let good = encode_file(&sample());
+        let mut b = good.clone();
+        b[0] = b'X';
+        assert!(decode_file(&b).unwrap_err().to_string().contains("magic"));
+        let mut b = good.clone();
+        b[4] = 9;
+        assert!(matches!(
+            decode_file(&b),
+            Err(FormatError::UnsupportedMajor { found: 9, .. })
+        ));
+        let mut b = good.clone();
+        b.push(0);
+        assert!(decode_file(&b).is_err(), "trailing byte");
+        assert!(decode_file(&[]).is_err());
+        // An unknown skippable section is ignored; an unknown low tag is not.
+        let mut skip = good.clone();
+        skip.extend_from_slice(&[40, 2, 0, 0, 0, 1, 2]);
+        let n = skip.len() as u32;
+        skip[12..16].copy_from_slice(&n.to_le_bytes());
+        assert_eq!(decode_file(&skip).unwrap(), sample());
+        let mut low = good;
+        low.extend_from_slice(&[20, 0, 0, 0, 0]);
+        let n = low.len() as u32;
+        low[12..16].copy_from_slice(&n.to_le_bytes());
+        assert!(decode_file(&low).is_err());
+    }
+
+    #[test]
+    fn varints_round_trip_and_reject_overflow() {
+        for v in [0u64, 1, 127, 128, 300, u32::MAX as u64, u64::MAX] {
+            let mut e = Enc {
+                b: Vec::new(),
+                strs: Strings::default(),
+            };
+            e.uv(v);
+            let mut r = Rd { b: &e.b, strs: &[] };
+            assert_eq!(r.uv().unwrap(), v);
+            r.done().unwrap();
+        }
+        for v in [0i64, -1, 1, i64::MIN, i64::MAX, -123456] {
+            let mut e = Enc {
+                b: Vec::new(),
+                strs: Strings::default(),
+            };
+            e.iv(v);
+            let mut r = Rd { b: &e.b, strs: &[] };
+            assert_eq!(r.iv().unwrap(), v);
+        }
+        let too_long = [0xffu8; 11];
+        assert!(
+            Rd {
+                b: &too_long,
+                strs: &[]
+            }
+            .uv()
+            .is_err()
+        );
+        let overflow = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
+        assert!(
+            Rd {
+                b: &overflow,
+                strs: &[]
+            }
+            .uv()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_id_in_file_is_rejected_on_decode_of_zero() {
+        let mut f = sample();
+        f.ids.as_mut().unwrap().slots[0] = "not-hex".into();
+        // Encoding maps a malformed ID to 0 and decoding refuses it.
+        assert!(decode_file(&encode_file(&f)).is_err());
+    }
+}

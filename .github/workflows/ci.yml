@@ -42,6 +42,8 @@ jobs:
         run: cargo test --workspace --all-features
       - name: Test core as a runtime (no authoring)
         run: cargo test -p petunia_core --no-default-features --features runtime-json
+      - name: Test core binary runtime format (no authoring)
+        run: cargo test -p petunia_core --no-default-features --features runtime-bin
       - name: Build core with libm
         run: cargo build -p petunia_core --no-default-features --features libm
 

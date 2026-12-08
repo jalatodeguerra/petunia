@@ -126,7 +126,13 @@ fn slot_only(b: &mut Builder, name: &str, bone: BoneId) -> (SlotId, AttachmentId
     (slot, att)
 }
 
-fn scenario(name: &str, skins: &[&str], scale: [f32; 2], tracks: &[TrackSpec], times: &[f64]) -> Scenario {
+fn scenario(
+    name: &str,
+    skins: &[&str],
+    scale: [f32; 2],
+    tracks: &[TrackSpec],
+    times: &[f64],
+) -> Scenario {
     Scenario {
         name: name.into(),
         skins: skins.iter().map(|s| s.to_string()).collect(),
@@ -161,7 +167,10 @@ fn finish(
     scenarios: Vec<Scenario>,
 ) -> Fixture {
     let rig = compile_rig(&b.sk).unwrap();
-    let clip_ids: Vec<u64> = clips.iter().map(|_| b.ids.mint::<ClipId>().0.get()).collect();
+    let clip_ids: Vec<u64> = clips
+        .iter()
+        .map(|_| b.ids.mint::<ClipId>().0.get())
+        .collect();
     let clips = clips
         .iter()
         .map(|c| compile_clip(&rig, c).unwrap())
@@ -198,7 +207,14 @@ fn mesh_skins() -> Fixture {
     let w = |r: f32| VertexWeights(vec![(b.root, r), (spine, 1.0 - r)]).normalized();
     let weights = vec![w(1.0), w(1.0), w(1.0), w(0.5), w(0.25), w(0.0)];
     let bind = b.sk.bind_at_rest(b.root, [b.root, spine]);
-    let a = mesh(&mut b, grid.clone(), tris.clone(), weights, Some(bind), tr(0.0, 0.0, 0.0));
+    let a = mesh(
+        &mut b,
+        grid.clone(),
+        tris.clone(),
+        weights,
+        Some(bind),
+        tr(0.0, 0.0, 0.0),
+    );
     put(&mut b, default, body, body_att, a);
     // A hitbox on the same slot.
     let hit_att: AttachmentId = b.ids.mint();
@@ -209,7 +225,12 @@ fn mesh_skins() -> Fixture {
         hit_att,
         Attachment::Hitbox {
             name: "torso".into(),
-            points: vec![Vec2::new(-6.0, 0.0), Vec2::new(6.0, 0.0), Vec2::new(5.0, 14.0), Vec2::new(-5.0, 14.0)],
+            points: vec![
+                Vec2::new(-6.0, 0.0),
+                Vec2::new(6.0, 0.0),
+                Vec2::new(5.0, 14.0),
+                Vec2::new(-5.0, 14.0),
+            ],
             import: None,
         },
     );
@@ -225,7 +246,14 @@ fn mesh_skins() -> Fixture {
     let aw = |r: f32| VertexWeights(vec![(arm, r), (hand, 1.0 - r)]).normalized();
     let weights = vec![aw(1.0), aw(0.3), aw(0.3), aw(1.0)];
     let bind = b.sk.bind_at_rest(arm, [arm, hand]);
-    let a = mesh(&mut b, strip.clone(), vec![0, 1, 2, 0, 2, 3], weights, Some(bind), tr(1.0, 0.5, 0.1));
+    let a = mesh(
+        &mut b,
+        strip.clone(),
+        vec![0, 1, 2, 0, 2, 3],
+        weights,
+        Some(bind),
+        tr(1.0, 0.5, 0.1),
+    );
     put(&mut b, default, arm_slot, arm_att, a);
 
     // Head: a plain sprite on the spine; the "hat" slot has nothing in the default skin.
@@ -246,7 +274,14 @@ fn mesh_skins() -> Fixture {
     let pw = |r: f32| VertexWeights(vec![(b.root, r), (spine, 1.0 - r)]).normalized();
     let weights = vec![pw(1.0), pw(1.0), pw(0.4), pw(0.0), pw(0.4)];
     let bind = b.sk.bind_at_rest(b.root, [b.root, spine]);
-    let a = mesh(&mut b, pent, vec![0, 1, 2, 0, 2, 4, 2, 3, 4], weights, Some(bind), Transform2D::IDENTITY);
+    let a = mesh(
+        &mut b,
+        pent,
+        vec![0, 1, 2, 0, 2, 4, 2, 3, 4],
+        weights,
+        Some(bind),
+        Transform2D::IDENTITY,
+    );
     put(&mut b, red, body, body_att, a);
     let a = sprite(&mut b, Vec2::new(8.0, 16.0));
     put(&mut b, red, head, head_att, a);
@@ -260,7 +295,14 @@ fn mesh_skins() -> Fixture {
     ];
     let weights = vec![aw(1.0), aw(0.0), aw(0.0), aw(1.0)];
     let bind = b.sk.bind_at_rest(arm, [arm, hand]);
-    let a = mesh(&mut b, long, vec![0, 1, 2, 0, 2, 3], weights, Some(bind), Transform2D::IDENTITY);
+    let a = mesh(
+        &mut b,
+        long,
+        vec![0, 1, 2, 0, 2, 3],
+        weights,
+        Some(bind),
+        Transform2D::IDENTITY,
+    );
     put(&mut b, tall, arm_slot, arm_att, a);
     let a = sprite(&mut b, Vec2::new(8.0, 0.0));
     put(&mut b, tall, hat, hat_att, a);
@@ -280,11 +322,13 @@ fn mesh_skins() -> Fixture {
         TrackTarget::BoneRotation(hand),
         ramp(&[(0, 0.0), (1000, 0.8)]),
     );
-    sway.tracks.insert(
-        TrackTarget::BoneX(b.root),
-        ramp(&[(0, 0.0), (1000, 4.0)]),
-    );
-    let off = |s: f32| -> Vec<Vec2> { (0..6).map(|i| Vec2::new(s * (i as f32 - 2.5), s * 0.5)).collect() };
+    sway.tracks
+        .insert(TrackTarget::BoneX(b.root), ramp(&[(0, 0.0), (1000, 4.0)]));
+    let off = |s: f32| -> Vec<Vec2> {
+        (0..6)
+            .map(|i| Vec2::new(s * (i as f32 - 2.5), s * 0.5))
+            .collect()
+    };
     sway.tracks.insert(
         TrackTarget::Deform(body, body_att),
         Track::Deform(vec![
@@ -316,9 +360,27 @@ fn mesh_skins() -> Fixture {
     let scenarios = vec![
         scenario("default_sway", &[], [1.0, 1.0], &[track("sway")], &times),
         scenario("red_skin", &["red"], [1.0, 1.0], &[track("sway")], &times),
-        scenario("red_and_tall", &["red", "tall"], [1.0, 1.0], &[track("sway")], &times),
-        scenario("tall_flipped", &["tall"], [-1.0, 1.0], &[track("sway")], &times),
-        scenario("pose_hat", &["tall"], [1.0, -1.0], &[track("pose")], &[0.0, 0.2, 0.3, 0.5]),
+        scenario(
+            "red_and_tall",
+            &["red", "tall"],
+            [1.0, 1.0],
+            &[track("sway")],
+            &times,
+        ),
+        scenario(
+            "tall_flipped",
+            &["tall"],
+            [-1.0, 1.0],
+            &[track("sway")],
+            &times,
+        ),
+        scenario(
+            "pose_hat",
+            &["tall"],
+            [1.0, -1.0],
+            &[track("pose")],
+            &[0.0, 0.2, 0.3, 0.5],
+        ),
     ];
     finish("mesh_skins", &mut b, vec![sway, pose], scenarios)
 }
@@ -358,7 +420,14 @@ fn clip_groups_events() -> Fixture {
         Vec2::new(0.0, 6.0),
         Vec2::new(-6.0, 0.0),
     ];
-    let a = mesh(&mut b, diamond, vec![0, 1, 2, 0, 2, 3], Vec::new(), None, tr(0.0, 4.0, 0.0));
+    let a = mesh(
+        &mut b,
+        diamond,
+        vec![0, 1, 2, 0, 2, 3],
+        Vec::new(),
+        None,
+        tr(0.0, 4.0, 0.0),
+    );
     put(&mut b, default, badge, badge_att, a);
     let (icon, _) = clipped(&mut b, "badge_icon", head, Vec2::new(8.0, 8.0));
 
@@ -371,9 +440,8 @@ fn clip_groups_events() -> Fixture {
     let a = sprite(&mut b, Vec2::new(8.0, 8.0));
     put(&mut b, default, spark, spark_att, a);
     let g: LayerGroupId = b.ids.mint();
-    b.sk.layers.retain(|n| {
-        !matches!(n, LayerNode::Layer(s) if *s == ghost_base || *s == ghost_clip)
-    });
+    b.sk.layers
+        .retain(|n| !matches!(n, LayerNode::Layer(s) if *s == ghost_base || *s == ghost_clip));
     b.sk.layer_groups.insert(
         g,
         LayerGroup {
@@ -409,10 +477,8 @@ fn clip_groups_events() -> Fixture {
         TrackTarget::BoneRotation(head),
         ramp(&[(0, 0.0), (1000, 0.4), (2000, 0.0)]),
     );
-    main.tracks.insert(
-        TrackTarget::BoneX(body),
-        ramp(&[(0, -2.0), (2000, 2.0)]),
-    );
+    main.tracks
+        .insert(TrackTarget::BoneX(body), ramp(&[(0, -2.0), (2000, 2.0)]));
     main.tracks.insert(
         TrackTarget::SlotAttachment(shirt),
         Track::Attachment(vec![
@@ -461,7 +527,13 @@ fn clip_groups_events() -> Fixture {
     let times = [0.0, 0.2, 0.4, 0.9, 1.1, 1.5, 1.8, 2.2, 2.6];
     let scenarios = vec![
         scenario("main_loop", &[], [1.0, 1.0], &[track("main")], &times),
-        scenario("main_mirrored", &[], [-1.0, 1.0], &[track("main")], &[0.0, 0.5, 1.5]),
+        scenario(
+            "main_mirrored",
+            &[],
+            [-1.0, 1.0],
+            &[track("main")],
+            &[0.0, 0.5, 1.5],
+        ),
     ];
     finish("clip_groups_events", &mut b, vec![main], scenarios)
 }
@@ -495,7 +567,14 @@ fn constraints_masks() -> Fixture {
     let sw = |a: f32| VertexWeights(vec![(up, a), (lo, 1.0 - a)]).normalized();
     let weights = vec![sw(1.0), sw(0.5), sw(0.0), sw(0.0), sw(0.5), sw(1.0)];
     let bind = b.sk.bind_at_rest(up, [up, lo]);
-    let a = mesh(&mut b, verts, vec![0, 1, 4, 0, 4, 5, 1, 2, 3, 1, 3, 4], weights, Some(bind), Transform2D::IDENTITY);
+    let a = mesh(
+        &mut b,
+        verts,
+        vec![0, 1, 4, 0, 4, 5, 1, 2, 3, 1, 3, 4],
+        weights,
+        Some(bind),
+        Transform2D::IDENTITY,
+    );
     put(&mut b, default, sleeve, sleeve_att, a);
     for (name, bone) in [("tail_tip", t3), ("copier", copier)] {
         let (s, a) = slot_only(&mut b, name, bone);
@@ -545,8 +624,10 @@ fn constraints_masks() -> Fixture {
     );
     b.sk.constraint_order.push(trc);
     let (m_arm, m_tail): (BoneMaskId, BoneMaskId) = (b.ids.mint(), b.ids.mint());
-    b.sk.masks.insert(m_arm, BoneMask::new("arm", [up]).with_descendants());
-    b.sk.masks.insert(m_tail, BoneMask::new("tail", [t1]).with_descendants());
+    b.sk.masks
+        .insert(m_arm, BoneMask::new("arm", [up]).with_descendants());
+    b.sk.masks
+        .insert(m_tail, BoneMask::new("tail", [t1]).with_descendants());
     let ev: EventId = b.ids.mint();
     b.sk.events.insert(
         ev,
@@ -561,9 +642,16 @@ fn constraints_masks() -> Fixture {
     let skel: SkeletonId = b.ids.mint();
     let mut wave = AnimationClip::new("wave", skel, Ticks(SEC), 60.0);
     wave.looping = true;
-    wave.tracks.insert(TrackTarget::BoneRotation(up), ramp(&[(0, 0.0), (1000, 0.6)]));
-    wave.tracks.insert(TrackTarget::BoneY(ik_target), ramp(&[(0, 0.0), (500, 6.0), (1000, 0.0)]));
-    wave.tracks.insert(TrackTarget::IkMix(ik), ramp(&[(0, 1.0), (1000, 0.4)]));
+    wave.tracks.insert(
+        TrackTarget::BoneRotation(up),
+        ramp(&[(0, 0.0), (1000, 0.6)]),
+    );
+    wave.tracks.insert(
+        TrackTarget::BoneY(ik_target),
+        ramp(&[(0, 0.0), (500, 6.0), (1000, 0.0)]),
+    );
+    wave.tracks
+        .insert(TrackTarget::IkMix(ik), ramp(&[(0, 1.0), (1000, 0.4)]));
     wave.tracks.insert(
         TrackTarget::ConstraintMix(fab, ConstraintChannel::Mix),
         ramp(&[(0, 0.25), (1000, 1.0)]),
@@ -576,8 +664,14 @@ fn constraints_masks() -> Fixture {
         TrackTarget::ConstraintMix(trc, ConstraintChannel::X),
         ramp(&[(0, 0.0), (1000, 1.0)]),
     );
-    wave.tracks.insert(TrackTarget::BoneRotation(copy_src), ramp(&[(0, 0.0), (1000, 1.0)]));
-    wave.tracks.insert(TrackTarget::BoneX(tail_target), ramp(&[(0, 0.0), (1000, -6.0)]));
+    wave.tracks.insert(
+        TrackTarget::BoneRotation(copy_src),
+        ramp(&[(0, 0.0), (1000, 1.0)]),
+    );
+    wave.tracks.insert(
+        TrackTarget::BoneX(tail_target),
+        ramp(&[(0, 0.0), (1000, -6.0)]),
+    );
     wave.tracks.insert(
         TrackTarget::Events,
         Track::Events(vec![Keyframe::stepped(
@@ -592,13 +686,22 @@ fn constraints_masks() -> Fixture {
     );
     let mut idle = AnimationClip::new("idle", skel, Ticks(SEC), 60.0);
     idle.looping = true;
-    idle.tracks.insert(TrackTarget::BoneRotation(up), ramp(&[(0, -0.3), (1000, -0.3)]));
+    idle.tracks.insert(
+        TrackTarget::BoneRotation(up),
+        ramp(&[(0, -0.3), (1000, -0.3)]),
+    );
     idle.tracks.insert(
         TrackTarget::BoneRotation(t1),
         ramp(&[(0, 0.0), (250, 0.3), (750, -0.3), (1000, 0.0)]),
     );
-    idle.tracks.insert(TrackTarget::BoneY(tail_target), ramp(&[(0, 0.0), (1000, 5.0)]));
-    idle.tracks.insert(TrackTarget::BoneRotation(copy_src), ramp(&[(0, 0.5), (1000, -0.5)]));
+    idle.tracks.insert(
+        TrackTarget::BoneY(tail_target),
+        ramp(&[(0, 0.0), (1000, 5.0)]),
+    );
+    idle.tracks.insert(
+        TrackTarget::BoneRotation(copy_src),
+        ramp(&[(0, 0.5), (1000, -0.5)]),
+    );
     let times = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25];
     let additive = TrackSpec {
         additive: true,
@@ -608,9 +711,27 @@ fn constraints_masks() -> Fixture {
     let scenarios = vec![
         scenario("wave", &[], [1.0, 1.0], &[track("wave")], &times),
         scenario("idle", &[], [1.0, 1.0], &[track("idle")], &times),
-        scenario("idle_under_masked_wave", &[], [1.0, 1.0], &[track("idle"), masked("wave", "arm", 0.6)], &times),
-        scenario("wave_under_masked_idle", &[], [1.0, 1.0], &[track("wave"), masked("idle", "tail", 1.0)], &times),
-        scenario("wave_plus_additive_idle", &[], [1.0, -1.0], &[track("wave"), additive], &times),
+        scenario(
+            "idle_under_masked_wave",
+            &[],
+            [1.0, 1.0],
+            &[track("idle"), masked("wave", "arm", 0.6)],
+            &times,
+        ),
+        scenario(
+            "wave_under_masked_idle",
+            &[],
+            [1.0, 1.0],
+            &[track("wave"), masked("idle", "tail", 1.0)],
+            &times,
+        ),
+        scenario(
+            "wave_plus_additive_idle",
+            &[],
+            [1.0, -1.0],
+            &[track("wave"), additive],
+            &times,
+        ),
     ];
     finish("constraints_masks", &mut b, vec![wave, idle], scenarios)
 }
@@ -620,11 +741,11 @@ fn constraints_masks() -> Fixture {
 fn atlas_for(rig: &CompiledRig) -> Atlas {
     let mut n = 0usize;
     let mut see = |r: u32| n = n.max(r as usize + 1);
-    for a in rig
-        .attachments
-        .iter()
-        .chain(rig.skins.iter().flat_map(|s| s.attachments.iter().map(|e| &e.payload)))
-    {
+    for a in rig.attachments.iter().chain(
+        rig.skins
+            .iter()
+            .flat_map(|s| s.attachments.iter().map(|e| &e.payload)),
+    ) {
         match &a.kind {
             CompiledAttachmentKind::Sprite { region, .. } => see(*region),
             CompiledAttachmentKind::Mesh(m) => see(m.region),
@@ -650,7 +771,8 @@ fn atlas_for(rig: &CompiledRig) -> Atlas {
 }
 
 fn rig_json(f: &Fixture) -> String {
-    let file = v2::to_runtime_file_with_clip_ids(&f.rig, &f.clips, &f.clip_ids, atlas_for(&f.rig), true);
+    let file =
+        v2::to_runtime_file_with_clip_ids(&f.rig, &f.clips, &f.clip_ids, atlas_for(&f.rig), true);
     let mut s = v2::to_json(&file);
     s.push('\n');
     s
@@ -718,7 +840,10 @@ fn conformance_goldens_are_current() {
             serde_json::from_str(&json).unwrap(),
         );
         json_close(&a, &b, "").unwrap_or_else(|e| {
-            panic!("{} is stale ({e}); run with PETUNIA_BLESS=1", rig_path.display())
+            panic!(
+                "{} is stale ({e}); run with PETUNIA_BLESS=1",
+                rig_path.display()
+            )
         });
         let text = std::fs::read_to_string(&golden_path)
             .unwrap_or_else(|e| panic!("{}: {e}; run with PETUNIA_BLESS=1", golden_path.display()));
@@ -730,7 +855,12 @@ fn conformance_goldens_are_current() {
         for sc in &committed.scenarios {
             let frames = run_scenario(&rig, &clips, sc).unwrap();
             let diffs = compare_scenario(sc, &frames, committed.tolerance);
-            assert!(diffs.is_empty(), "{}: golden is stale: {:#?}", f.name, &diffs[..diffs.len().min(10)]);
+            assert!(
+                diffs.is_empty(),
+                "{}: golden is stale: {:#?}",
+                f.name,
+                &diffs[..diffs.len().min(10)]
+            );
         }
     }
 }
@@ -744,8 +874,16 @@ fn fixtures_exercise_the_advertised_features() {
     let all = fixtures();
     let rig = |n: &str| &all.iter().find(|f| f.name == n).unwrap().rig;
     let ms = rig("mesh_skins");
-    assert!(ms.attachments.iter().any(|a| matches!(&a.kind, CompiledAttachmentKind::Mesh(m) if m.is_weighted())));
-    assert!(ms.attachments.iter().any(|a| matches!(a.kind, CompiledAttachmentKind::Hitbox { .. })));
+    assert!(
+        ms.attachments
+            .iter()
+            .any(|a| matches!(&a.kind, CompiledAttachmentKind::Mesh(m) if m.is_weighted()))
+    );
+    assert!(
+        ms.attachments
+            .iter()
+            .any(|a| matches!(a.kind, CompiledAttachmentKind::Hitbox { .. }))
+    );
     assert!(ms.skins.len() == 2 && ms.skins.iter().all(|s| !s.attachments.is_empty()));
     assert!(all[0].clips.iter().any(|c| !c.deform_tracks.is_empty()));
     let ce = rig("clip_groups_events");
@@ -756,6 +894,11 @@ fn fixtures_exercise_the_advertised_features() {
     assert_eq!(cm.constraints.len(), 3);
     assert_eq!(cm.masks.len(), 2);
     // Every scenario has events or poses to compare, and the ones with events do fire them.
-    let fired: usize = generate(&all[1]).scenarios.iter().flat_map(|s| &s.frames).map(|f| f.events.len()).sum();
+    let fired: usize = generate(&all[1])
+        .scenarios
+        .iter()
+        .flat_map(|s| &s.frames)
+        .map(|f| f.events.len())
+        .sum();
     assert!(fired >= 3, "events fired: {fired}");
 }

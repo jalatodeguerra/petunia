@@ -170,57 +170,69 @@ pub fn region_sources(doc: &Document, skeleton: SkeletonId, rig: &CompiledRig) -
     let (Some(sk), Some(ids)) = (doc.skeletons.get(&skeleton), rig.ids.as_ref()) else {
         return Vec::new();
     };
+    // The default skin's payloads, then every other skin's replacements: all of them can show.
+    let mut visit = |kind: &CompiledAttachmentKind, payload: &Attachment| match (kind, payload) {
+        (
+            CompiledAttachmentKind::Sprite { region, .. },
+            Attachment::Sprite {
+                asset, region: r, ..
+            },
+        ) => put(
+            *region,
+            CelSource::Asset {
+                asset: *asset,
+                region: *r,
+                frame: None,
+            },
+        ),
+        (
+            CompiledAttachmentKind::Mesh(mesh),
+            Attachment::Mesh {
+                asset, region: r, ..
+            },
+        ) => put(
+            mesh.region,
+            CelSource::Asset {
+                asset: *asset,
+                region: *r,
+                frame: None,
+            },
+        ),
+        (CompiledAttachmentKind::Sequence { cels }, Attachment::Sequence { cels: src, .. }) => {
+            // Compiled cels follow the authoring cel order.
+            for (cc, cel) in cels.iter().zip(src.values()) {
+                let s = match &cel.source {
+                    CelSource::Asset { asset, region, .. } => CelSource::Asset {
+                        asset: *asset,
+                        region: *region,
+                        frame: None,
+                    },
+                    other => other.clone(),
+                };
+                put(cc.region, s);
+            }
+        }
+        _ => {}
+    };
     for (i, att) in rig.attachments.iter().enumerate() {
         let Some(&(slot, aid)) = ids.attachments.get(i) else {
             continue;
         };
-        let Some(payload) = sk.attachment(sk.default_skin, slot, aid) else {
+        if let Some(payload) = sk.attachment(sk.default_skin, slot, aid) {
+            visit(&att.kind, payload);
+        }
+    }
+    for (skin_id, skin) in ids.skins.iter().zip(&rig.skins) {
+        let Some(authoring) = sk.skins.get(skin_id) else {
             continue;
         };
-        match (&att.kind, payload) {
-            (
-                CompiledAttachmentKind::Sprite { region, .. },
-                Attachment::Sprite {
-                    asset, region: r, ..
-                },
-            ) => put(
-                *region,
-                CelSource::Asset {
-                    asset: *asset,
-                    region: *r,
-                    frame: None,
-                },
-            ),
-            (
-                CompiledAttachmentKind::Mesh(mesh),
-                Attachment::Mesh {
-                    asset, region: r, ..
-                },
-            ) => put(
-                mesh.region,
-                CelSource::Asset {
-                    asset: *asset,
-                    region: *r,
-                    frame: None,
-                },
-            ),
-            (CompiledAttachmentKind::Sequence { cels }, Attachment::Sequence { cels: src, .. }) => {
-                let cel_ids = &ids.cels[i];
-                for (cc, cid) in cels.iter().zip(cel_ids) {
-                    if let Some(cel) = src.get(cid) {
-                        let s = match &cel.source {
-                            CelSource::Asset { asset, region, .. } => CelSource::Asset {
-                                asset: *asset,
-                                region: *region,
-                                frame: None,
-                            },
-                            other => other.clone(),
-                        };
-                        put(cc.region, s);
-                    }
-                }
+        for e in &skin.attachments {
+            let Some(&(slot, aid)) = ids.attachments.get(e.attachment as usize) else {
+                continue;
+            };
+            if let Some(payload) = authoring.attachments.get(&(slot, aid)) {
+                visit(&e.payload.kind, payload);
             }
-            _ => {}
         }
     }
     out.into_iter()
