@@ -14,6 +14,12 @@ serde.workspace = true
 serde_json.workspace = true
 png = "0.18"
 gif = "0.14"
+petunia_paint = { path = "../petunia_paint", optional = true }
+
+[features]
+default = []
+# Palette swap on baked sheets.
+paint = ["dep:petunia_paint"]
 
 [dev-dependencies]
 petunia_format = { path = "../petunia_format" }
