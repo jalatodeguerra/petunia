@@ -179,14 +179,61 @@ fn export_json_loads_with_the_runtime_format() {
 }
 
 #[test]
-fn export_rejects_bin_unknown_clip_and_broken_projects() {
+fn export_bin_writes_a_loadable_binary_only() {
     let (t, hero) = project("hero_project");
     let out = t.path().join("out");
-    let r = cli(&["export", s(&hero), "--out", s(&out), "--format", "bin"]);
-    assert_eq!(r.code, 2);
-    assert!(r.err.contains("not yet supported"), "{}", r.err);
-    assert!(!out.exists(), "nothing written");
+    let r = cli(&[
+        "export",
+        s(&hero),
+        "--out",
+        s(&out),
+        "--format",
+        "bin",
+        "--clips",
+        "Idle/Walk",
+    ]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(!out.join("fixture_hero.json").exists(), "no JSON for bin");
+    let bytes = fs::read(out.join("fixture_hero.bin")).unwrap();
+    assert!(runtime_format::bin::is_binary(&bytes));
+    let loaded = runtime_format::bin::load_bin(&bytes).expect("binary loads");
+    assert!(!loaded.rig.bones.is_empty());
+    assert_eq!(loaded.clips.len(), 1);
+    let page = out.join("fixture_hero.atlas.png");
+    assert!(Image::from_png(&fs::read(page).unwrap()).is_ok());
+}
 
+#[test]
+fn export_both_writes_json_and_bin_with_the_same_rig() {
+    let (t, hero) = project("hero_project");
+    let out = t.path().join("out");
+    let r = cli(&[
+        "export",
+        s(&hero),
+        "--out",
+        s(&out),
+        "--format",
+        "both",
+        "--name",
+        "both",
+        "--clips",
+        "Idle/Walk",
+    ]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    let text = fs::read_to_string(out.join("both.json")).unwrap();
+    let (json_rig, json_clips) = runtime_format::load_json(&text).expect("JSON loads");
+    let bytes = fs::read(out.join("both.bin")).unwrap();
+    let bin = runtime_format::bin::load_bin(&bytes).expect("binary loads");
+    assert_eq!(bin.rig.bones.len(), json_rig.bones.len());
+    assert_eq!(bin.rig.pixels_per_unit, json_rig.pixels_per_unit);
+    assert_eq!(bin.clips.len(), json_clips.len());
+    assert!(out.join("both.atlas.png").is_file());
+}
+
+#[test]
+fn export_rejects_unknown_clip_and_broken_projects() {
+    let (t, hero) = project("hero_project");
+    let out = t.path().join("out");
     let r = cli(&["export", s(&hero), "--out", s(&out), "--clips", "nope"]);
     assert_eq!(r.code, 2);
     assert!(r.err.contains("no clip named"), "{}", r.err);

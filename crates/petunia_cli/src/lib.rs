@@ -5,7 +5,7 @@
 //! | Command | What it does |
 //! |---------|--------------|
 //! | `check` | load and validate a project, optionally apply the safe repairs (`--fix`) |
-//! | `export` | runtime export: atlas PNG page(s) plus runtime JSON (`--format bin` is a hook) |
+//! | `export` | runtime export: atlas PNG page(s) plus runtime JSON (`--format json|bin|both`) |
 //! | `sheet` | sprite sheet PNG and JSON atlas of one clip |
 //! | `gif` | animated GIF of one clip |
 //! | `flatten` | every drawn (raster) cel as a PNG |

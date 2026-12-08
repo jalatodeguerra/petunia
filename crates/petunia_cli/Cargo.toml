@@ -26,4 +26,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+petunia_core = { workspace = true, features = ["runtime-bin"] }
 gif = "0.14"

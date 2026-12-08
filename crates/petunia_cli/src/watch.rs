@@ -361,11 +361,6 @@ pub fn run(ctx: &mut Ctx, args: &WatchArgs) -> Result<u8> {
             args.project.display()
         )));
     }
-    if args.opts.format == crate::export::Format::Bin {
-        return Err(CliError::new(
-            "--format bin is not yet supported; use --format json",
-        ));
-    }
     project::check_out(&args.project, &args.out)?;
     std::fs::create_dir_all(&args.out)
         .map_err(|e| CliError::new(format!("cannot create {}: {e}", args.out.display())))?;

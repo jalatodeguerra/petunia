@@ -6,20 +6,33 @@
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use petunia_bake::{DirImages, RuntimeExportOptions, export_runtime};
+use petunia_bake::{DirImages, RuntimeExportOptions, RuntimeFormat, export_runtime};
 use petunia_core::doc::Document;
 use petunia_core::id::ClipId;
 use petunia_format::slugify;
 
 use crate::project::{self, resolve_clip, resolve_skeleton};
-use crate::{CliError, Ctx, Result};
+use crate::{Ctx, Result};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, ValueEnum)]
 pub enum Format {
-    /// Runtime JSON (`runtime_format` v1) plus atlas PNG page(s).
+    /// Runtime JSON (`<name>.json`) plus atlas PNG page(s).
+    #[default]
     Json,
-    /// Compact binary runtime format. Not available yet.
+    /// Compact binary runtime format (`<name>.bin`) plus atlas PNG page(s).
     Bin,
+    /// Both `<name>.json` and `<name>.bin`, plus atlas PNG page(s).
+    Both,
+}
+
+impl Format {
+    fn runtime(self) -> RuntimeFormat {
+        match self {
+            Format::Json => RuntimeFormat::Json,
+            Format::Bin => RuntimeFormat::Binary,
+            Format::Both => RuntimeFormat::Both,
+        }
+    }
 }
 
 /// Export options shared by `export` and `watch`.
@@ -31,7 +44,8 @@ pub struct ExportOpts {
     /// Clips to export (names or hex IDs, comma separated). Default: every clip of the skeleton.
     #[arg(long, value_delimiter = ',')]
     pub clips: Vec<String>,
-    #[arg(long, value_enum, default_value = "json")]
+    /// Runtime file encoding: `json` (`<name>.json`), `bin` (`<name>.bin`) or `both`.
+    #[arg(long, value_enum, default_value_t = Format::Json)]
     pub format: Format,
     /// Multiplies the skeleton's `pixels_per_unit` in the output. The atlas is not resampled.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=32))]
@@ -59,10 +73,6 @@ pub struct ExportArgs {
 }
 
 pub fn run(ctx: &mut Ctx, args: &ExportArgs) -> Result<u8> {
-    // Refuse early: no point loading a project for an unsupported format.
-    if args.opts.format == Format::Bin {
-        return export_bin().map(|_| 0);
-    }
     let loaded = project::open(&args.project)?;
     project::check_out(&args.project, &args.out)?;
     if let Some(code) = project::gate(ctx, &loaded, &args.project) {
@@ -78,18 +88,6 @@ pub fn run(ctx: &mut Ctx, args: &ExportArgs) -> Result<u8> {
         args.out.display()
     ));
     Ok(0)
-}
-
-/// Hook for the binary runtime format.
-///
-/// TODO(format-bin): once `petunia_format` / `petunia_core` (feature `runtime-bin`) can encode the
-/// compact binary format, build it from the same compiled rig and clips as the JSON path in
-/// [`export_doc`] and write `<name>.bin` next to the atlas pages. Wire it in the `Format::Bin`
-/// arm there, and remove the early return in [`run`].
-fn export_bin() -> Result<Vec<PathBuf>> {
-    Err(CliError::new(
-        "--format bin is not yet supported; use --format json",
-    ))
 }
 
 /// Resolve `--clips`; `None` means every clip.
@@ -132,19 +130,14 @@ pub fn export_doc(
     let mut ro = RuntimeExportOptions {
         name,
         include_bone_ids: opts.bone_ids,
+        format: opts.format.runtime(),
         ..RuntimeExportOptions::default()
     };
     if opts.pixel_perfect {
         ro.extrude = 0;
     }
     let images = DirImages::new(project_dir, &doc);
-    let export = match opts.format {
-        Format::Json => export_runtime(&doc, sk, ids.as_deref(), &images, &ro)?,
-        Format::Bin => {
-            export_bin()?;
-            unreachable!("export_bin always fails until the binary format exists")
-        }
-    };
+    let export = export_runtime(&doc, sk, ids.as_deref(), &images, &ro)?;
     let files = export.files();
     export.write_to_dir(out)?;
     Ok(files
