@@ -8,7 +8,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-petunia_import = { path = "../petunia_import" }
 petunia_core = { workspace = true, features = ["authoring"] }
 serde.workspace = true
 ron.workspace = true

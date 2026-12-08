@@ -139,7 +139,7 @@ pub fn import_parsed(
     let plan = plan(file, &clip_name, doc.settings.default_fps);
     let mut ops: Vec<Command> = Vec::new();
     let mut files = Vec::new();
-    let local_transform = opts.origin.local_transform(file.width, file.height);
+    let local_transform = crate::origin_transform(opts.origin, file.width, file.height);
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         hidden_layers: plan.hidden.clone(),

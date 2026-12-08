@@ -2356,7 +2356,6 @@ name = "petunia_format"
 version = "0.0.1"
 dependencies = [
  "petunia_core",
- "petunia_import",
  "ron",
  "serde",
 ]
@@ -2377,8 +2376,8 @@ version = "0.0.1"
 dependencies = [
  "flate2",
  "petunia_core",
+ "petunia_format",
  "png 0.18.1",
- "serde",
 ]
 
 [[package]]

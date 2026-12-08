@@ -222,7 +222,7 @@ pub fn reimport_parsed(
                         lp,
                         parent,
                         index,
-                        origin.local_transform(file.width, file.height),
+                        crate::origin_transform(origin, file.width, file.height),
                     );
                     let list = tree.entry(parent).or_default();
                     list.insert((index as usize).min(list.len()), LayerNode::Layer(slot));

@@ -7,7 +7,6 @@ use std::fs;
 use std::path::Path;
 
 use petunia_core::id::*;
-use petunia_import::ImportOrigin;
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
@@ -179,4 +178,29 @@ pub fn save_view_state(project_dir: &Path, state: &ViewState) -> Result<(), Form
     let text = to_canonical_string(state).map_err(FormatError::Serialize)?;
     let path = dir.join(VIEW_FILE);
     fs::write(&path, text).map_err(|e| FormatError::io(&path, e))
+}
+
+/// Which point of the imported canvas lands on the bone origin.
+///
+/// Aseprite canvas pixel `(x, y)` is bone-local `(x, -y)` (y up), so without a shift the
+/// character hangs below its node. The default puts the feet (bottom centre) on the origin.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportOrigin {
+    TopLeft,
+    Center,
+    #[default]
+    BottomCenter,
+}
+
+impl ImportOrigin {
+    /// The canvas pixel (from the top-left, y down) that becomes the origin. Integer, so
+    /// pixel art stays on the grid.
+    pub fn canvas_point(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            ImportOrigin::TopLeft => (0, 0),
+            ImportOrigin::Center => (width / 2, height / 2),
+            ImportOrigin::BottomCenter => (width / 2, height),
+        }
+    }
 }

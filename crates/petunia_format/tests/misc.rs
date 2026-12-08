@@ -424,12 +424,12 @@ fn migration_hook_framework() {
 fn import_origin_persists_and_old_view_files_default_to_feet() {
     let td = TempDir::new("origin");
     let mut v = ViewState::default();
-    assert_eq!(v.import_origin, petunia_import::ImportOrigin::BottomCenter);
-    v.import_origin = petunia_import::ImportOrigin::Center;
+    assert_eq!(v.import_origin, petunia_format::ImportOrigin::BottomCenter);
+    v.import_origin = petunia_format::ImportOrigin::Center;
     save_view_state(td.path(), &v).unwrap();
     let (back, w) = load_view_state(td.path());
     assert!(w.is_none());
-    assert_eq!(back.import_origin, petunia_import::ImportOrigin::Center);
+    assert_eq!(back.import_origin, petunia_format::ImportOrigin::Center);
     // A file written before the field existed.
     std::fs::write(
         td.path().join(".petunia/view.ron"),
@@ -440,6 +440,6 @@ fn import_origin_persists_and_old_view_files_default_to_feet() {
     assert!(w.is_none(), "{w:?}");
     assert_eq!(
         old.import_origin,
-        petunia_import::ImportOrigin::BottomCenter
+        petunia_format::ImportOrigin::BottomCenter
     );
 }
