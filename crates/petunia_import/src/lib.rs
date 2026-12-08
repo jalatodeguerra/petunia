@@ -1,9 +1,17 @@
-//! Aseprite and PNG import for Petunia, plus the diff logic behind live reload.
+//! Aseprite, Photoshop and PNG import for Petunia, plus the diff logic behind live reload.
 //!
 //! Nothing here touches the disk or mints global state. Every entry point takes the
 //! current [`Document`] (read only) and an [`IdGen`], and returns an [`ImportOutput`]:
 //! one `Command::Transaction` (a single undo step) and the image files the caller must
 //! write. File watching and debouncing live in the app.
+//!
+//! A Photoshop (`.psd`) file maps like a single-frame Aseprite file (one slot per pixel layer,
+//! groups as `LayerGroup`s, opacity as slot alpha, hidden layers imported and reported, one
+//! clip with one frame). Blend modes: normal, multiply, screen and linear dodge (add, ->
+//! `Additive`); others import as normal with a warning. The clipping flag is recorded in
+//! `Slot::clip_to_below` where core allows it (a non-clipping layer below in the same group);
+//! otherwise the flag stays off and a warning is added. Layer masks are ignored. Reimport
+//! matches layers by path and sets the clip flag on new layers only.
 //!
 //! Mapping of an Aseprite file:
 //! - each image layer becomes a slot with an `Attachment::Sequence` (default skin);
@@ -20,6 +28,7 @@ mod ase;
 mod import;
 mod plan;
 mod png_io;
+mod psd;
 mod reimport;
 
 use petunia_core::doc::{Command, Document};
@@ -30,9 +39,10 @@ pub use ase::{
     AseCel, AseError, AseFrame, AseLayer, AseTag, AsepriteFile, ColorMode, LayerKind, TagDirection,
     parse_aseprite,
 };
-pub use import::{import_aseprite, import_parsed, import_png};
+pub use import::{import_aseprite, import_parsed, import_png, import_psd, import_psd_parsed};
 pub use png_io::{Rgba, decode_png, encode_png};
-pub use reimport::{AssetReader, reimport, reimport_parsed};
+pub use psd::{PsdColorMode, PsdError, PsdFile, PsdLayer, PsdLayerKind, parse_psd};
+pub use reimport::{AssetReader, reimport, reimport_parsed, reimport_psd, reimport_psd_parsed};
 
 /// A file the caller must write (or overwrite) under the project folder.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -87,6 +97,9 @@ pub struct ImportReport {
     /// Layers and groups that were hidden in the file. Visibility is per-user view state,
     /// so the caller applies it to its own state.
     pub hidden_layers: Vec<Vec<String>>,
+    /// Layers the file clips to the layer below (PSD clipping masks), by layer path. Each one
+    /// that could not be clipped (no base below it) also has a warning and no clip flag.
+    pub clipped_layers: Vec<Vec<String>>,
     /// Things skipped or approximated (tilemap layers, unsupported blend modes, ...).
     pub warnings: Vec<String>,
     // Reimport only.
@@ -128,6 +141,7 @@ impl ImportOutput {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImportError {
     Aseprite(AseError),
+    Psd(PsdError),
     Png(String),
     SkeletonNotFound(SkeletonId),
     BoneNotFound(BoneId),
@@ -135,6 +149,12 @@ pub enum ImportError {
     AlreadyImported(String),
     /// Reimport of a file that was never imported.
     NotImported(String),
+}
+
+impl From<PsdError> for ImportError {
+    fn from(e: PsdError) -> Self {
+        ImportError::Psd(e)
+    }
 }
 
 impl From<AseError> for ImportError {
@@ -147,6 +167,7 @@ impl core::fmt::Display for ImportError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             ImportError::Aseprite(e) => write!(f, "{e}"),
+            ImportError::Psd(e) => write!(f, "{e}"),
             ImportError::Png(e) => write!(f, "png: {e}"),
             ImportError::SkeletonNotFound(s) => write!(f, "skeleton {s} not found"),
             ImportError::BoneNotFound(b) => write!(f, "bone {b} not found"),

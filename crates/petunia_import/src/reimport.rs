@@ -21,9 +21,12 @@ use petunia_core::id::*;
 use petunia_core::skeleton::*;
 
 use crate::ase::{AsepriteFile, parse_aseprite};
-use crate::import::{add_layer, find_asset, new_cel};
-use crate::plan::{CelGroup, PlanKind, plan};
+use crate::import::{
+    add_layer, clip_warning, find_asset, has_clip_base, insert_node, layer_tree, new_cel,
+};
+use crate::plan::{CelGroup, Plan, PlanKind, plan, plan_psd};
 use crate::png_io::{decode_png, encode_png};
+use crate::psd::{PsdFile, parse_psd};
 use crate::*;
 
 /// Reads existing project files so reimport can tell which cel pixels changed.
@@ -72,6 +75,46 @@ pub fn reimport(
     reimport_parsed(doc, &file, source_path, clip_name, origin, ids, reader)
 }
 
+/// Parse a Photoshop file and reimport it. Layers are matched by path like Aseprite layers.
+pub fn reimport_psd(
+    doc: &Document,
+    bytes: &[u8],
+    source_path: &str,
+    clip_name: Option<&str>,
+    origin: ImportOrigin,
+    ids: &mut IdGen,
+    reader: &dyn AssetReader,
+) -> Result<ImportOutput, ImportError> {
+    let file = parse_psd(bytes)?;
+    reimport_psd_parsed(doc, &file, source_path, clip_name, origin, ids, reader)
+}
+
+/// Reimport an already parsed Photoshop file.
+pub fn reimport_psd_parsed(
+    doc: &Document,
+    file: &PsdFile,
+    source_path: &str,
+    clip_name: Option<&str>,
+    origin: ImportOrigin,
+    ids: &mut IdGen,
+    reader: &dyn AssetReader,
+) -> Result<ImportOutput, ImportError> {
+    let clip_name = clip_name
+        .map(str::to_string)
+        .unwrap_or_else(|| file_stem(source_path));
+    let plan = plan_psd(file, &clip_name, doc.settings.default_fps);
+    reimport_plan(
+        doc,
+        &plan,
+        file.width,
+        file.height,
+        source_path,
+        origin,
+        ids,
+        reader,
+    )
+}
+
 /// Reimport an already parsed file. `source_path` is the project-relative path the file was
 /// first imported with.
 pub fn reimport_parsed(
@@ -79,6 +122,33 @@ pub fn reimport_parsed(
     file: &AsepriteFile,
     source_path: &str,
     clip_name: Option<&str>,
+    origin: ImportOrigin,
+    ids: &mut IdGen,
+    reader: &dyn AssetReader,
+) -> Result<ImportOutput, ImportError> {
+    let clip_name = clip_name
+        .map(str::to_string)
+        .unwrap_or_else(|| file_stem(source_path));
+    let plan = plan(file, &clip_name, doc.settings.default_fps);
+    reimport_plan(
+        doc,
+        &plan,
+        file.width,
+        file.height,
+        source_path,
+        origin,
+        ids,
+        reader,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reimport_plan(
+    doc: &Document,
+    plan: &Plan,
+    width: u32,
+    height: u32,
+    source_path: &str,
     origin: ImportOrigin,
     ids: &mut IdGen,
     reader: &dyn AssetReader,
@@ -110,15 +180,12 @@ pub fn reimport_parsed(
     let skin = sk.default_skin;
     let existing = imported_by(sk);
 
-    let clip_name = clip_name
-        .map(str::to_string)
-        .unwrap_or_else(|| file_stem(source_path));
-    let plan = plan(file, &clip_name, doc.settings.default_fps);
     let mut report = ImportReport {
         skeleton: Some(skeleton),
         source_asset: Some(src),
         warnings: plan.warnings.clone(),
         hidden_layers: plan.hidden.clone(),
+        clipped_layers: plan.clipped(),
         ..Default::default()
     };
     let mut ops: Vec<Command> = Vec::new();
@@ -127,11 +194,8 @@ pub fn reimport_parsed(
     let mut stale: Vec<(SlotId, AttachmentId, CelId, AssetId, String)> = Vec::new();
 
     // Layer tree as it will look while ops are applied, and group lookup by name path.
-    let mut tree: BTreeMap<Option<LayerGroupId>, Vec<LayerNode>> = BTreeMap::new();
-    tree.insert(None, sk.layers.clone());
-    for (g, grp) in &sk.layer_groups {
-        tree.insert(Some(*g), grp.children.clone());
-    }
+    let (mut tree, mut clipping) = layer_tree(sk);
+    let initially_clipping = clipping.clone();
     let mut group_by_path: BTreeMap<Vec<String>, LayerGroupId> = BTreeMap::new();
     fn walk(
         sk: &Skeleton,
@@ -210,6 +274,13 @@ pub fn reimport_parsed(
             PlanKind::Layer(lp) => match existing.get(&node.path) {
                 None => {
                     let index = insert_at(&tree, last_sibling.get(&node.parent).copied());
+                    // Only new layers get the flag; existing slots keep theirs.
+                    let siblings = tree.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+                    let clip =
+                        lp.clip_to_below && has_clip_base(siblings, index as usize, &clipping);
+                    if lp.clip_to_below && !clip {
+                        report.warnings.push(clip_warning(&node.path));
+                    }
                     let (slot, att, cel_ids) = add_layer(
                         &mut ops,
                         &mut files,
@@ -222,10 +293,13 @@ pub fn reimport_parsed(
                         lp,
                         parent,
                         index,
-                        crate::origin_transform(origin, file.width, file.height),
+                        crate::origin_transform(origin, width, height),
+                        clip,
                     );
-                    let list = tree.entry(parent).or_default();
-                    list.insert((index as usize).min(list.len()), LayerNode::Layer(slot));
+                    insert_node(&mut tree, parent, index, LayerNode::Layer(slot));
+                    if clip {
+                        clipping.insert(slot);
+                    }
                     last_sibling.insert(node.parent, LayerNode::Layer(slot));
                     report.slots.push((node.path.clone(), slot));
                     report.added_layers.push(node.path.clone());
@@ -234,6 +308,13 @@ pub fn reimport_parsed(
                 }
                 Some(&(slot, att)) => {
                     last_sibling.insert(node.parent, LayerNode::Layer(slot));
+                    if lp.clip_to_below != initially_clipping.contains(&slot) {
+                        report.warnings.push(format!(
+                            "{:?}: the file {} this layer to the layer below, but Petunia keeps its clipping as it is",
+                            node.path.join("/"),
+                            if lp.clip_to_below { "clips" } else { "no longer clips" }
+                        ));
+                    }
                     report.slots.push((node.path.clone(), slot));
                     let Some(Attachment::Sequence { cels, .. }) = sk.attachment(skin, slot, att)
                     else {
@@ -330,6 +411,37 @@ pub fn reimport_parsed(
             },
         }
     }
+
+    // New nodes may have been inserted between an existing clipping layer and its base, which
+    // core rejects. Unclip those slots first (in tree order, since an unclipped layer becomes
+    // a base for the clipping layers above it).
+    let mut unclip: Vec<Command> = Vec::new();
+    for list in tree.values() {
+        let mut has_base = false;
+        for n in list {
+            match n {
+                LayerNode::Layer(s) if clipping.contains(s) => {
+                    if !has_base {
+                        if initially_clipping.contains(s) {
+                            unclip.push(Command::SetSlotClip {
+                                skeleton,
+                                slot: *s,
+                                clip_to_below: false,
+                            });
+                            let name = sk.slots.get(s).map(|x| x.name.as_str()).unwrap_or("");
+                            report.warnings.push(format!(
+                                "{name:?} lost the layer it was clipped to; clipping removed"
+                            ));
+                        }
+                        has_base = true;
+                    }
+                }
+                LayerNode::Layer(_) => has_base = true,
+                LayerNode::Group(_) => has_base = false,
+            }
+        }
+    }
+    ops.splice(0..0, unclip);
 
     for path in existing.keys() {
         if !plan.nodes.iter().any(|n| &n.path == path) {

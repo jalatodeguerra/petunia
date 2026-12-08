@@ -1,6 +1,6 @@
 //! First import: Aseprite file -> one transaction, and PNG -> one slot.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use petunia_core::clip::{AnimationClip, TrackTarget};
 use petunia_core::doc::{Command, Document};
@@ -10,8 +10,9 @@ use petunia_core::math::Transform2D;
 use petunia_core::skeleton::*;
 
 use crate::ase::{AsepriteFile, parse_aseprite};
-use crate::plan::{CelGroup, LayerPlan, PlanKind, PlanNode, plan};
+use crate::plan::{CelGroup, LayerPlan, Plan, PlanKind, PlanNode, plan, plan_psd};
 use crate::png_io::{decode_png, encode_png};
+use crate::psd::{PsdFile, parse_psd};
 use crate::*;
 
 /// True if some attachment of `doc` was imported from `asset`.
@@ -37,7 +38,66 @@ pub(crate) fn find_asset(doc: &Document, path: &str) -> Option<AssetId> {
         .map(|(i, _)| *i)
 }
 
+/// Layer tree of `sk` (children of each parent, bottom to top) and its clipping slots.
+pub(crate) fn layer_tree(
+    sk: &Skeleton,
+) -> (
+    BTreeMap<Option<LayerGroupId>, Vec<LayerNode>>,
+    BTreeSet<SlotId>,
+) {
+    let mut tree = BTreeMap::new();
+    tree.insert(None, sk.layers.clone());
+    for (g, grp) in &sk.layer_groups {
+        tree.insert(Some(*g), grp.children.clone());
+    }
+    let clipping = sk
+        .slots
+        .iter()
+        .filter(|(_, s)| s.clip_to_below)
+        .map(|(id, _)| *id)
+        .collect();
+    (tree, clipping)
+}
+
+/// Insert `node` into the children of `parent` at `index` (clamped to the list length).
+pub(crate) fn insert_node(
+    tree: &mut BTreeMap<Option<LayerGroupId>, Vec<LayerNode>>,
+    parent: Option<LayerGroupId>,
+    index: u32,
+    node: LayerNode,
+) {
+    let list = tree.entry(parent).or_default();
+    list.insert((index as usize).min(list.len()), node);
+}
+
+/// True if a clipping layer placed at `index` among `siblings` has a base: the nearest node
+/// below it that is not a clipping layer must be a layer. A group, or the bottom of the list,
+/// leaves no base. This is the rule core checks in `Skeleton::invalid_clip_slots`.
+pub(crate) fn has_clip_base(
+    siblings: &[LayerNode],
+    index: usize,
+    clipping: &BTreeSet<SlotId>,
+) -> bool {
+    for n in siblings[..index.min(siblings.len())].iter().rev() {
+        match n {
+            LayerNode::Layer(s) if clipping.contains(s) => {}
+            LayerNode::Layer(_) => return true,
+            LayerNode::Group(_) => return false,
+        }
+    }
+    false
+}
+
+/// Warning for a PSD layer whose clipping flag could not be applied.
+pub(crate) fn clip_warning(path: &[String]) -> String {
+    format!(
+        "{:?} is clipped to the layer below, but no non-clipping layer below it in its group; clipping not set",
+        path.join("/")
+    )
+}
+
 /// Ops that add one new image layer: cel assets, slot, `Sequence` attachment, default attachment.
+/// `clip_to_below` is the decision made by the caller (see `has_clip_base`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add_layer(
     ops: &mut Vec<Command>,
@@ -52,6 +112,7 @@ pub(crate) fn add_layer(
     parent: Option<LayerGroupId>,
     index: u32,
     local_transform: Transform2D,
+    clip_to_below: bool,
 ) -> (SlotId, AttachmentId, Vec<CelId>) {
     let name = node.path.last().cloned().unwrap_or_default();
     let slot: SlotId = ids.mint();
@@ -76,6 +137,7 @@ pub(crate) fn add_layer(
     let mut s = Slot::new(name, bone);
     s.color = [1.0, 1.0, 1.0, lp.opacity];
     s.blend_mode = lp.blend;
+    s.clip_to_below = clip_to_below;
     ops.push(Command::AddSlot {
         skeleton,
         id: slot,
@@ -140,15 +202,53 @@ pub fn import_parsed(
         .clone()
         .unwrap_or_else(|| file_stem(&opts.source_path));
     let plan = plan(file, &clip_name, doc.settings.default_fps);
+    import_plan(doc, &plan, file.width, file.height, opts, ids)
+}
+
+/// Parse and import a Photoshop file. Same mapping as a single-frame Aseprite file; see
+/// the crate docs.
+pub fn import_psd(
+    doc: &Document,
+    bytes: &[u8],
+    opts: &ImportOptions,
+    ids: &mut IdGen,
+) -> Result<ImportOutput, ImportError> {
+    let file = parse_psd(bytes)?;
+    import_psd_parsed(doc, &file, opts, ids)
+}
+
+/// Import an already parsed Photoshop file.
+pub fn import_psd_parsed(
+    doc: &Document,
+    file: &PsdFile,
+    opts: &ImportOptions,
+    ids: &mut IdGen,
+) -> Result<ImportOutput, ImportError> {
+    let clip_name = opts
+        .clip_name
+        .clone()
+        .unwrap_or_else(|| file_stem(&opts.source_path));
+    let plan = plan_psd(file, &clip_name, doc.settings.default_fps);
+    import_plan(doc, &plan, file.width, file.height, opts, ids)
+}
+
+fn import_plan(
+    doc: &Document,
+    plan: &Plan,
+    width: u32,
+    height: u32,
+    opts: &ImportOptions,
+    ids: &mut IdGen,
+) -> Result<ImportOutput, ImportError> {
     let mut ops: Vec<Command> = Vec::new();
     let mut files = Vec::new();
-    let local_transform = crate::origin_transform(opts.origin, file.width, file.height);
+    let local_transform = crate::origin_transform(opts.origin, width, height);
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         hidden_layers: plan.hidden.clone(),
+        clipped_layers: plan.clipped(),
         ..Default::default()
     };
-
     // Source file asset.
     let source = match find_asset(doc, &opts.source_path) {
         Some(a) if asset_in_use(doc, a) => {
@@ -199,6 +299,12 @@ pub fn import_parsed(
     };
     report.skeleton = Some(skeleton);
 
+    // Layer tree as the ops below will leave it, for the clipping decisions.
+    let (mut tree, mut clipping) = match doc.skeletons.get(&skeleton) {
+        Some(sk) => layer_tree(sk),
+        None => (BTreeMap::new(), BTreeSet::new()),
+    };
+
     // Layers and groups.
     enum Made {
         Group(LayerGroupId),
@@ -235,10 +341,17 @@ pub fn import_parsed(
                         opacity: *opacity,
                     });
                 }
+                insert_node(&mut tree, parent, index, LayerNode::Group(g));
+                tree.insert(Some(g), Vec::new());
                 counts.insert(Some(g), 0);
                 made.push(Made::Group(g));
             }
             PlanKind::Layer(lp) => {
+                let siblings = tree.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+                let clip = lp.clip_to_below && has_clip_base(siblings, index as usize, &clipping);
+                if lp.clip_to_below && !clip {
+                    report.warnings.push(clip_warning(&node.path));
+                }
                 let (slot, att, cel_ids) = add_layer(
                     &mut ops,
                     &mut files,
@@ -252,7 +365,12 @@ pub fn import_parsed(
                     parent,
                     index,
                     local_transform,
+                    clip,
                 );
+                insert_node(&mut tree, parent, index, LayerNode::Layer(slot));
+                if clip {
+                    clipping.insert(slot);
+                }
                 report.slots.push((node.path.clone(), slot));
                 made.push(Made::Layer(slot, att, cel_ids));
             }

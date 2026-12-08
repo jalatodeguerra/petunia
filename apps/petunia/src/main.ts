@@ -193,6 +193,7 @@ function start(): void {
       void run(api.setOnion(!o?.on, o?.before ?? 2, o?.after ?? 2, o?.opacity ?? 0.35));
     },
     importAseprite: () => void runImport("aseprite", "current").catch(report),
+    importPsd: () => void runImport("psd", "current").catch(report),
     importPng: () => void runImport("png", "current").catch(report),
     importAsepriteAsNewProject: () => void guarded("importing into a new project", () => runImport("aseprite", "new")),
     liveReloadSources: () => view && sources.open(view),

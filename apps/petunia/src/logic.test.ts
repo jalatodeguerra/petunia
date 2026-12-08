@@ -11,7 +11,7 @@ const actions: Actions = {
   addBone: noop, selectAll: noop, deselectAll: noop, frameAll: noop, togglePixelMode: noop,
   openPalette: noop, setMode: noop, setProjectType: noop,
   togglePlay: noop, insertKey: noop, deleteKey: noop, newClip: noop, toggleAutoKey: noop, addIk: noop, bakeIk: noop, toggleFlip: noop, toggleOnion: noop,
-  importAseprite: noop, importPng: noop, importAsepriteAsNewProject: noop, setImportOrigin: noop, liveReloadSources: noop,
+  importAseprite: noop, importPsd: noop, importPng: noop, importAsepriteAsNewProject: noop, setImportOrigin: noop, liveReloadSources: noop,
   exportSheet: noop, exportGif: noop, exportRuntime: noop,
 };
 
