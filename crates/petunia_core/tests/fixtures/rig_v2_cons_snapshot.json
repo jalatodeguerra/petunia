@@ -1,0 +1,488 @@
+{
+  "format_version": [
+    2,
+    1
+  ],
+  "rig": {
+    "name": "test",
+    "pixels_per_unit": 1.0,
+    "bones": [
+      {
+        "name": "root",
+        "parent": null,
+        "rest": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 0.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "copier",
+        "parent": 0,
+        "rest": {
+          "x": 0.0,
+          "y": 20.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 4.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "copy_src",
+        "parent": 0,
+        "rest": {
+          "x": 3.0,
+          "y": 3.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 4.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "ik_target",
+        "parent": 0,
+        "rest": {
+          "x": 12.0,
+          "y": 8.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 1.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "t1",
+        "parent": 0,
+        "rest": {
+          "x": 0.0,
+          "y": -5.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 8.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "t2",
+        "parent": 4,
+        "rest": {
+          "x": 8.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 8.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "t3",
+        "parent": 5,
+        "rest": {
+          "x": 8.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 8.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "tail_target",
+        "parent": 0,
+        "rest": {
+          "x": 10.0,
+          "y": -12.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 1.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "up",
+        "parent": 0,
+        "rest": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 10.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "lo",
+        "parent": 8,
+        "rest": {
+          "x": 10.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 10.0,
+        "inherit": "normal"
+      }
+    ],
+    "slots": [
+      {
+        "name": "slot_up",
+        "bone": 8,
+        "default_attachment": 0,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "slot_t3",
+        "bone": 6,
+        "default_attachment": 1,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      }
+    ],
+    "attachments": [
+      {
+        "slot": 0,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 0,
+          "pivot": [
+            4.0,
+            4.0
+          ]
+        }
+      },
+      {
+        "slot": 1,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 1,
+          "pivot": [
+            4.0,
+            4.0
+          ]
+        }
+      }
+    ],
+    "draw_order": [
+      0,
+      1
+    ],
+    "constraints": [
+      {
+        "type": "two_bone_ik",
+        "name": "ik",
+        "parent": 8,
+        "child": 9,
+        "target": 3,
+        "mix": 1.0,
+        "softness": 0.0,
+        "bend_positive": true,
+        "compress": false,
+        "stretch": false
+      },
+      {
+        "type": "fabrik",
+        "name": "tail",
+        "chain": [
+          4,
+          5,
+          6
+        ],
+        "target": 7,
+        "iterations": 12,
+        "tolerance": 0.01,
+        "mix": 0.75,
+        "stretch": true
+      },
+      {
+        "type": "transform",
+        "name": "copy",
+        "bones": [
+          1
+        ],
+        "target": 2,
+        "mix": [
+          1.0,
+          0.5,
+          0.5,
+          0.25,
+          0.0,
+          1.0
+        ],
+        "offset": [
+          0.1,
+          1.0,
+          -1.0,
+          0.5,
+          0.0,
+          0.05
+        ],
+        "local": false
+      }
+    ],
+    "events": [],
+    "masks": [
+      {
+        "name": "arm",
+        "bones": [
+          8,
+          9
+        ]
+      },
+      {
+        "name": "tail",
+        "bones": [
+          4,
+          5,
+          6
+        ]
+      }
+    ]
+  },
+  "clips": [
+    {
+      "name": "wave",
+      "duration": 6000,
+      "looping": true,
+      "bone_tracks": [
+        {
+          "bone": 3,
+          "channel": "y",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 4.0,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "bone": 2,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 1.0,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "bone": 8,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 0.6,
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "attachment_tracks": [],
+      "color_tracks": [],
+      "cel_tracks": [],
+      "deform_tracks": [],
+      "ik_mix_tracks": [
+        {
+          "constraint": 0,
+          "keys": [
+            {
+              "time": 0,
+              "value": 1.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 0.5,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "constraint": 1,
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.25,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 1.0,
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "ik_softness_tracks": [],
+      "ik_flags_tracks": [],
+      "constraint_channel_tracks": [
+        {
+          "constraint": 2,
+          "channel": "rotate",
+          "keys": [
+            {
+              "time": 0,
+              "value": 1.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 0.0,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "constraint": 2,
+          "channel": "x",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 1.0,
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "draw_order": [],
+      "events": []
+    }
+  ],
+  "atlas": {
+    "pages": [
+      {
+        "image_path": "atlas0.png"
+      }
+    ],
+    "regions": [
+      {
+        "page": 0,
+        "rect": [
+          0,
+          0,
+          8,
+          8
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          8,
+          8
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          8,
+          0,
+          8,
+          8
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          8,
+          8
+        ]
+      }
+    ]
+  },
+  "bone_ids": null
+}

@@ -246,7 +246,10 @@ fn constraint_inverses_with_invalid_data() {
         .unwrap()
         .constraints
         .get_mut(&fx.ik1)
-        .unwrap();
+        .unwrap()
+    else {
+        unreachable!()
+    };
     *target_bone = b(4242);
     roundtrip(
         &mut doc,

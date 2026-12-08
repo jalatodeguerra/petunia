@@ -57,6 +57,51 @@ pub enum TrackTarget {
     Events,
     /// P2: per-vertex offsets of a mesh attachment (attachment-local art pixels).
     Deform(SlotId, AttachmentId),
+    /// P2: a keyable mix channel of any constraint kind that has one (`Constraint::has_channel`):
+    /// `Mix` for `Fabrik`, the six transform channels for `Transform`. `TwoBoneIk` keeps
+    /// `IkMix`/`IkSoftness`/`IkFlags`.
+    ConstraintMix(ConstraintId, ConstraintChannel),
+}
+
+/// A keyable mix channel of a constraint. Variants are append-only.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum ConstraintChannel {
+    /// The single mix of a `Fabrik` constraint.
+    Mix,
+    /// The per-channel mixes of a `Transform` constraint.
+    Rotate,
+    X,
+    Y,
+    ScaleX,
+    ScaleY,
+    ShearY,
+}
+
+impl ConstraintChannel {
+    /// Index into `TransformChannels::to_array`, or `None` for `Mix`.
+    pub fn transform_index(self) -> Option<usize> {
+        match self {
+            ConstraintChannel::Mix => None,
+            ConstraintChannel::Rotate => Some(0),
+            ConstraintChannel::X => Some(1),
+            ConstraintChannel::Y => Some(2),
+            ConstraintChannel::ScaleX => Some(3),
+            ConstraintChannel::ScaleY => Some(4),
+            ConstraintChannel::ShearY => Some(5),
+        }
+    }
+
+    pub fn from_transform_index(i: usize) -> Option<Self> {
+        Some(match i {
+            0 => ConstraintChannel::Rotate,
+            1 => ConstraintChannel::X,
+            2 => ConstraintChannel::Y,
+            3 => ConstraintChannel::ScaleX,
+            4 => ConstraintChannel::ScaleY,
+            5 => ConstraintChannel::ShearY,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,7 +121,9 @@ impl TrackTarget {
         use TrackTarget::*;
         match self {
             BoneX(_) | BoneY(_) | BoneRotation(_) | BoneScaleX(_) | BoneScaleY(_)
-            | BoneShearX(_) | BoneShearY(_) | IkMix(_) | IkSoftness(_) => ValueKind::Scalar,
+            | BoneShearX(_) | BoneShearY(_) | IkMix(_) | IkSoftness(_) | ConstraintMix(..) => {
+                ValueKind::Scalar
+            }
             SlotColor(_) => ValueKind::Color,
             SlotAttachment(_) => ValueKind::Attachment,
             Cel(..) => ValueKind::Cel,
@@ -108,9 +155,10 @@ impl TrackTarget {
 
     pub fn constraint(&self) -> Option<ConstraintId> {
         match self {
-            TrackTarget::IkMix(c) | TrackTarget::IkSoftness(c) | TrackTarget::IkFlags(c) => {
-                Some(*c)
-            }
+            TrackTarget::IkMix(c)
+            | TrackTarget::IkSoftness(c)
+            | TrackTarget::IkFlags(c)
+            | TrackTarget::ConstraintMix(c, _) => Some(*c),
             _ => None,
         }
     }

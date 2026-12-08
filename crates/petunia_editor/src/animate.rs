@@ -5,7 +5,7 @@
 //! With auto-key off, pose edits stay in [`AnimState::temp`] (not in the
 //! document) until "Insert keyframe", and are dropped when the playhead moves.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec2;
 use petunia_core::clip::{AnimationClip, KeyValue, Keyframe, Track, TrackTarget};
@@ -699,19 +699,30 @@ impl Editor {
         });
     }
 
+    fn is_two_bone_ik(&self, id: ConstraintId) -> bool {
+        self.skeleton()
+            .and_then(|s| s.constraints.get(&id))
+            .is_some_and(|c| matches!(c, Constraint::TwoBoneIk { .. }))
+    }
+
     pub fn set_ik_mix(&mut self, id: ConstraintId, mix: f32) {
-        if mix.is_finite() {
+        if mix.is_finite() && self.is_two_bone_ik(id) {
             self.edit_ik(id, |c| {
-                let Constraint::TwoBoneIk { mix: m, .. } = c;
-                *m = mix.clamp(0.0, 1.0);
+                if let Constraint::TwoBoneIk { mix: m, .. } = c {
+                    *m = mix.clamp(0.0, 1.0);
+                }
             });
         }
     }
 
     pub fn set_ik_bend(&mut self, id: ConstraintId, positive: bool) {
+        if !self.is_two_bone_ik(id) {
+            return;
+        }
         self.edit_ik(id, |c| {
-            let Constraint::TwoBoneIk { bend_positive, .. } = c;
-            *bend_positive = positive;
+            if let Constraint::TwoBoneIk { bend_positive, .. } = c {
+                *bend_positive = positive;
+            }
         });
     }
 
@@ -733,8 +744,25 @@ impl Editor {
                     parent_bone,
                     child_bone,
                     ..
-                } => [*parent_bone, *child_bone],
+                } => vec![*parent_bone, *child_bone],
+                Constraint::Fabrik { chain, .. } => chain.clone(),
+                Constraint::Transform { .. } => Vec::new(),
             })
+            .collect();
+        // Chain bones of a FABRIK constraint that can stretch (the flag, or a keyed flag track)
+        // also get their x scale baked.
+        let stretchy: BTreeSet<BoneId> = sk
+            .constraints
+            .iter()
+            .filter_map(|(id, c)| match c {
+                Constraint::Fabrik { chain, stretch, .. }
+                    if *stretch || clip.tracks.contains_key(&TrackTarget::IkFlags(*id)) =>
+                {
+                    Some(chain.iter().copied())
+                }
+                _ => None,
+            })
+            .flatten()
             .collect();
         if chains.is_empty() {
             self.message = "No IK constraints to bake".into();
@@ -762,15 +790,21 @@ impl Editor {
                 };
                 prev.insert(b, v);
                 let time = Ticks(f * ft);
-                let target = TrackTarget::BoneRotation(b);
-                let key = scalar_key_at(clip, &target, time)
-                    .map(|k| Keyframe { value: v, ..k })
-                    .unwrap_or_else(|| Keyframe::linear(time, v));
-                cmds.push(Command::SetKeyframe {
-                    clip: clip_id,
-                    target,
-                    key: KeyValue::Scalar(key),
-                });
+                let mut values = vec![(TrackTarget::BoneRotation(b), v)];
+                if stretchy.contains(&b) && rest.scale_x.abs() > f32::EPSILON {
+                    // Scale keys multiply the rest scale.
+                    values.push((TrackTarget::BoneScaleX(b), local.scale_x / rest.scale_x));
+                }
+                for (target, value) in values {
+                    let key = scalar_key_at(clip, &target, time)
+                        .map(|k| Keyframe { value, ..k })
+                        .unwrap_or_else(|| Keyframe::linear(time, value));
+                    cmds.push(Command::SetKeyframe {
+                        clip: clip_id,
+                        target,
+                        key: KeyValue::Scalar(key),
+                    });
+                }
             }
         }
         let n = cmds.len();
@@ -1231,7 +1265,10 @@ mod tests {
             target_bone,
             mix,
             ..
-        } = &sk.constraints[&id];
+        } = &sk.constraints[&id]
+        else {
+            panic!("expected a two-bone IK");
+        };
         assert_eq!(
             (*parent_bone, *child_bone, *target_bone),
             (thigh, shin, foot)
@@ -1338,6 +1375,56 @@ mod tests {
         for (w, g) in want.iter().zip(&got) {
             assert!((w.0 - g.0).length() < 1e-2, "{w:?} vs {g:?}");
             assert!((w.1 - g.1).length() < 1e-2, "{w:?} vs {g:?}");
+        }
+    }
+
+    fn add_stretch_fabrik(e: &mut Editor, stretch: bool) -> (BoneId, BoneId, ConstraintId) {
+        let (thigh, shin, head) = (bone(e, "thigh_l"), bone(e, "shin_l"), bone(e, "head"));
+        let id = ConstraintId::from_u64(9_000_001);
+        let skeleton = e.skeleton;
+        e.run_cmd(Command::AddConstraint {
+            skeleton,
+            id,
+            constraint: Constraint::Fabrik {
+                name: "f".into(),
+                chain: vec![thigh, shin],
+                target_bone: head,
+                iterations: 16,
+                tolerance: 0.01,
+                mix: 1.0,
+                stretch,
+            },
+        });
+        assert!(e.skeleton().unwrap().constraints.contains_key(&id));
+        (thigh, shin, id)
+    }
+
+    #[test]
+    fn ik_mix_and_bend_ignore_other_constraint_kinds() {
+        let mut e = editor();
+        let (_, _, id) = add_stretch_fabrik(&mut e, false);
+        let before = e.doc.clone();
+        let hist = e.history.can_undo();
+        e.set_ik_mix(id, 0.5);
+        e.set_ik_bend(id, false);
+        assert_eq!(e.doc, before);
+        assert_eq!(e.history.can_undo(), hist);
+        assert!(e.undo(), "the only undo step is the constraint add");
+        assert!(e.skeleton().unwrap().constraints.is_empty());
+    }
+
+    #[test]
+    fn bake_ik_also_bakes_fabrik_stretch_scale() {
+        let mut e = editor();
+        let (thigh, shin, _) = add_stretch_fabrik(&mut e, true);
+        e.set_mode(EditorMode::Animate);
+        e.new_clip();
+        let n = e.bake_ik();
+        let rots = keys(&e, &TrackTarget::BoneRotation(shin)).len();
+        assert!(rots > 0);
+        assert_eq!(n, 4 * rots, "rotation and scale keys of both chain bones");
+        for b in [thigh, shin] {
+            assert_eq!(keys(&e, &TrackTarget::BoneScaleX(b)).len(), rots);
         }
     }
 
