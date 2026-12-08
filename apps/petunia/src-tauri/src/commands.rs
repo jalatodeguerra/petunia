@@ -608,3 +608,22 @@ pub fn resolve_recovery(
     }
     finish(&app, &s)
 }
+
+/// `origin`: `"bottom_center"` (feet, the default), `"center"` or `"top_left"`. Which canvas
+/// point later imports put on the bone origin; saved per project in the view state.
+#[tauri::command]
+pub fn set_import_origin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    origin: String,
+) -> Result<ViewModel, String> {
+    let origin = match origin.as_str() {
+        "bottom_center" => petunia_import::ImportOrigin::BottomCenter,
+        "center" => petunia_import::ImportOrigin::Center,
+        "top_left" => petunia_import::ImportOrigin::TopLeft,
+        other => return Err(format!("unknown import origin {other:?}")),
+    };
+    let mut s = lock(&state);
+    s.editor.set_import_origin(origin);
+    Ok(finish(&app, &s))
+}

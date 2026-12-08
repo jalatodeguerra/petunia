@@ -11,7 +11,7 @@ const actions: Actions = {
   addBone: noop, selectAll: noop, deselectAll: noop, frameAll: noop, togglePixelMode: noop,
   openPalette: noop, setMode: noop, setProjectType: noop,
   togglePlay: noop, insertKey: noop, deleteKey: noop, newClip: noop, toggleAutoKey: noop, addIk: noop, bakeIk: noop, toggleFlip: noop, toggleOnion: noop,
-  importAseprite: noop, importPng: noop, importAsepriteAsNewProject: noop, liveReloadSources: noop,
+  importAseprite: noop, importPng: noop, importAsepriteAsNewProject: noop, setImportOrigin: noop, liveReloadSources: noop,
   exportSheet: noop, exportGif: noop, exportRuntime: noop,
 };
 
@@ -146,6 +146,8 @@ describe("command palette", () => {
     expect(isEnabled(find("Project type: 2D"), ctx)).toBe(false);
     expect(isEnabled(find("Project type: Mixed"), ctx)).toBe(true);
     expect(filterCommands(all, "pixel").some((c) => c.label === "Pixel mode")).toBe(true);
+    const origins = buildMenus(actions).File.filter((m) => m !== "sep" && m.label.startsWith("Import origin"));
+    expect(origins.map((m) => (m === "sep" ? "" : m.label))).toEqual(["Import origin: Feet", "Import origin: Centre", "Import origin: Top-left"]);
     expect(Object.keys(buildMenus(actions))).toEqual(["File", "Edit", "View", "Select", "Rig", "Animate", "Paint", "Export", "Help"]);
   });
 });

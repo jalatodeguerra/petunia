@@ -24,6 +24,8 @@ mod reimport;
 
 use petunia_core::doc::{Command, Document};
 use petunia_core::id::*;
+use petunia_core::math::Transform2D;
+use serde::{Deserialize, Serialize};
 
 pub use ase::{
     AseCel, AseError, AseFrame, AseLayer, AseTag, AsepriteFile, ColorMode, LayerKind, TagDirection,
@@ -53,6 +55,37 @@ pub enum ImportTarget {
     },
 }
 
+/// Which point of the imported canvas lands on the bone origin.
+///
+/// Aseprite canvas pixel `(x, y)` is bone-local `(x, -y)` (y up), so without a shift the
+/// character hangs below its node. The default puts the feet (bottom centre) on the origin.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportOrigin {
+    TopLeft,
+    Center,
+    #[default]
+    BottomCenter,
+}
+
+impl ImportOrigin {
+    /// The canvas pixel (from the top-left, y down) that becomes the origin. Integer, so
+    /// pixel art stays on the grid.
+    pub fn canvas_point(self, width: u32, height: u32) -> (u32, u32) {
+        match self {
+            ImportOrigin::TopLeft => (0, 0),
+            ImportOrigin::Center => (width / 2, height / 2),
+            ImportOrigin::BottomCenter => (width / 2, height),
+        }
+    }
+
+    /// `local_transform` for an attachment whose canvas is `width` x `height`.
+    pub fn local_transform(self, width: u32, height: u32) -> Transform2D {
+        let (px, py) = self.canvas_point(width, height);
+        Transform2D::from_xy(-(px as f32), py as f32)
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ImportOptions {
     /// Project-relative path of the source file (for example `assets/hero.aseprite`). It is
@@ -61,6 +94,8 @@ pub struct ImportOptions {
     pub target: ImportTarget,
     /// Name of the clip made when the file has no tags. Defaults to the file stem.
     pub clip_name: Option<String>,
+    /// Which canvas point becomes the bone origin.
+    pub origin: ImportOrigin,
 }
 
 /// What an import or reimport did, beyond the command itself.

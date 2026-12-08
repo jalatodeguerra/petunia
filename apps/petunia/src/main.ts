@@ -176,6 +176,7 @@ function start(): void {
     selectAll: () => void run(api.selectAll()),
     deselectAll: () => void run(api.deselectAll()),
     frameAll: () => void run(api.frameAll()),
+    setImportOrigin: (o) => void run(api.setImportOrigin(o)),
     togglePixelMode: () => void run(api.setPixelMode(!view?.pixelMode)),
     openPalette: () => palette.open(),
     setMode,

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use petunia_core::id::*;
+use petunia_import::ImportOrigin;
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
@@ -114,6 +115,9 @@ pub struct ViewState {
     pub selection: Selection,
     #[serde(default)]
     pub export: ExportSettings,
+    /// Which canvas point an Aseprite or PNG import puts on the bone origin.
+    #[serde(default)]
+    pub import_origin: ImportOrigin,
     /// Imported source files by project-relative path.
     #[serde(default)]
     pub sources: BTreeMap<String, SourceLink>,
@@ -134,6 +138,7 @@ impl Default for ViewState {
             expanded_timeline_bones: BTreeSet::new(),
             selection: Selection::default(),
             export: ExportSettings::default(),
+            import_origin: ImportOrigin::default(),
             sources: BTreeMap::new(),
         }
     }

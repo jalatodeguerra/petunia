@@ -2302,6 +2302,7 @@ version = "0.0.1"
 dependencies = [
  "petunia_editor",
  "petunia_format",
+ "petunia_import",
  "serde",
  "tauri",
  "tauri-build",
@@ -2355,6 +2356,7 @@ name = "petunia_format"
 version = "0.0.1"
 dependencies = [
  "petunia_core",
+ "petunia_import",
  "ron",
  "serde",
 ]
@@ -2376,6 +2378,7 @@ dependencies = [
  "flate2",
  "petunia_core",
  "png 0.18.1",
+ "serde",
 ]
 
 [[package]]

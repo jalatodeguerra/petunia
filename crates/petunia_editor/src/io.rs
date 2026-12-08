@@ -40,7 +40,8 @@ use petunia_format::{
     hash_project_files, load_view_state, read_journal, recover, save_project, save_view_state,
 };
 use petunia_import::{
-    ImportError, ImportOptions, ImportOutput, ImportTarget, import_aseprite, import_png, reimport,
+    ImportError, ImportOptions, ImportOrigin, ImportOutput, ImportTarget, import_aseprite,
+    import_png, reimport,
 };
 use serde::Serialize;
 
@@ -174,6 +175,7 @@ pub struct IoState {
     debounce: Debouncer<String>,
     clock: Instant,
     pub export: ExportSettings,
+    pub import_origin: ImportOrigin,
     journal: Option<Journal>,
     /// Do not write a journal this session (the user kept a refused one).
     journal_blocked: bool,
@@ -200,6 +202,7 @@ impl Default for IoState {
             debounce: Debouncer::new(DEBOUNCE_MS),
             clock: Instant::now(),
             export: ExportSettings::default(),
+            import_origin: ImportOrigin::default(),
             journal: None,
             journal_blocked: false,
             journal_error: None,
@@ -353,6 +356,15 @@ impl Editor {
 
     // ----- import -----
 
+    /// Choose which canvas point later imports put on the bone origin (kept per project in
+    /// the view state). Existing attachments are never moved.
+    pub fn set_import_origin(&mut self, origin: ImportOrigin) {
+        if self.io.import_origin != origin {
+            self.io.import_origin = origin;
+            self.persist_view_state();
+        }
+    }
+
     /// Import an Aseprite or PNG file into the current skeleton (a new skeleton when the project
     /// has none). One undo step. The result is also written to the status bar.
     pub fn import_file(&mut self, file: &Path, kind: ImportKind) -> Result<ImportSummary, String> {
@@ -393,6 +405,7 @@ impl Editor {
             source_path: rel.clone(),
             target,
             clip_name: None,
+            origin: self.io.import_origin,
         };
         let out = match kind {
             ImportKind::Aseprite => import_aseprite(&self.doc, &bytes, &opts, &mut self.ids),
@@ -561,7 +574,15 @@ impl Editor {
                 let out = {
                     let (images, dir) = (&self.images, self.path.as_deref());
                     let reader = |p: &str| images.read_path(dir, p);
-                    reimport(&self.doc, &bytes, rel, None, &mut self.ids, &reader)
+                    reimport(
+                        &self.doc,
+                        &bytes,
+                        rel,
+                        None,
+                        self.io.import_origin,
+                        &mut self.ids,
+                        &reader,
+                    )
                 }
                 .map_err(|e| format!("{name}: {e}"))?;
                 if out.is_noop() {
@@ -1030,6 +1051,7 @@ impl Editor {
         }
         self.view_state = vs.clone();
         self.io.export = vs.export.clone();
+        self.io.import_origin = vs.import_origin;
         self.discover_sources(&vs.sources);
         self.rewatch_all();
         // Files that changed while Petunia was closed come in right away.
@@ -1217,6 +1239,7 @@ impl Editor {
 
     fn fill_view_state(&self, vs: &mut ViewState) {
         vs.export = self.io.export.clone();
+        vs.import_origin = self.io.import_origin;
         vs.sources = self
             .io
             .sources
