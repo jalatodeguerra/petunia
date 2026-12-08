@@ -2317,6 +2317,7 @@ dependencies = [
  "glam 0.34.3",
  "petunia_core",
  "petunia_format",
+ "petunia_paint",
  "png 0.18.1",
  "serde",
  "serde_json",
@@ -2378,6 +2379,16 @@ dependencies = [
  "petunia_core",
  "petunia_format",
  "png 0.18.1",
+]
+
+[[package]]
+name = "petunia_paint"
+version = "0.0.1"
+dependencies = [
+ "glam 0.34.3",
+ "petunia_core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

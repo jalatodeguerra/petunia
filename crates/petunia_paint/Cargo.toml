@@ -1,0 +1,16 @@
+[package]
+name = "petunia_paint"
+description = "Brush engine, pixel tools, selections, colour and palette helpers for Petunia raster cels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+petunia_core = { workspace = true, features = ["authoring"] }
+glam.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
