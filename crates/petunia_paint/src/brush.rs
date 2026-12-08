@@ -132,7 +132,8 @@ pub struct Dab {
 impl Dab {
     /// Coverage in `[0, opacity]` at `p`, in the same coordinates as `pos`.
     pub fn coverage_at(&self, p: Vec2) -> f32 {
-        if self.radius <= 0.0 {
+        if !(p.is_finite() && self.pos.is_finite() && self.radius.is_finite()) || self.radius <= 0.0
+        {
             return 0.0;
         }
         let t = p.distance(self.pos) / self.radius;
@@ -191,8 +192,15 @@ impl BrushEngine {
         (self.params.spacing.max(0.01) * d.radius * 2.0).max(0.1)
     }
 
-    /// Feed the next input point; dabs are stamped on `target`.
-    pub fn add_point<T: BrushTarget>(&mut self, target: &mut T, p: StrokePoint) {
+    /// Feed the next input point; dabs are stamped on `target`. Points whose position or
+    /// pressure is not finite are ignored (the stroke carries on from the last good point).
+    pub fn add_point<T: BrushTarget>(&mut self, target: &mut T, mut p: StrokePoint) {
+        if !p.pos.is_finite() || !p.pressure.is_finite() {
+            return;
+        }
+        if p.tilt.is_some_and(|t| !t.is_finite()) {
+            p.tilt = None;
+        }
         let Some(last) = self.last else {
             target.stamp(&self.params.dab_at(&p));
             self.next_in = self.step_for(&p);

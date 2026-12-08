@@ -161,11 +161,22 @@ pub fn swap_palette_rgba(rgba: &mut [u8], from: &Palette, to: &Palette) {
 fn map_image(img: &RasterImage, f: impl Fn(&mut [u8])) -> RasterImage {
     let mut out = RasterImage::default();
     for (c, t) in &img.tiles {
+        if !t.is_valid() {
+            continue;
+        }
         let mut d = t.0.clone();
         f(&mut d);
-        let tile = TileData(d);
-        if tile.0.iter().any(|b| *b != 0) {
-            out.tiles.insert(*c, tile);
+        // Transparent pixels are stored as all zero; tiles with no visible pixel are dropped.
+        let mut visible = false;
+        for px in d.chunks_exact_mut(4) {
+            if px[3] == 0 {
+                px.fill(0);
+            } else {
+                visible = true;
+            }
+        }
+        if visible {
+            out.tiles.insert(*c, TileData(d));
         }
     }
     out

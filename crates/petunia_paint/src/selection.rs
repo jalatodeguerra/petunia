@@ -23,8 +23,8 @@ impl PixelRect {
         Self {
             x: min.x,
             y: min.y,
-            w: (max.x - min.x + 1) as u32,
-            h: (max.y - min.y + 1) as u32,
+            w: (max.x as i64 - min.x as i64 + 1) as u32,
+            h: (max.y as i64 - min.y as i64 + 1) as u32,
         }
     }
 
@@ -49,6 +49,9 @@ pub struct Selection {
 }
 
 impl Selection {
+    /// Longest side of a polygon box [`Self::lasso`] accepts.
+    pub const MAX_SIDE: u32 = 16384;
+
     pub fn empty() -> Self {
         Self::default()
     }
@@ -63,9 +66,12 @@ impl Selection {
 
     /// Pixels whose centre lies inside the polygon (even-odd rule). Points are in pixel
     /// coordinates, where pixel `(i, j)` covers `[i, i + 1) x [j, j + 1)`.
-    pub fn lasso(points: &[IVec2]) -> Self {
+    ///
+    /// Returns `None` if the polygon's bounding box is wider or taller than
+    /// [`Self::MAX_SIDE`] pixels (fewer than three points give an empty selection).
+    pub fn lasso(points: &[IVec2]) -> Option<Self> {
         if points.len() < 3 {
-            return Self::empty();
+            return Some(Self::empty());
         }
         let min = points
             .iter()
@@ -77,12 +83,10 @@ impl Selection {
             .copied()
             .reduce(IVec2::max)
             .expect("non-empty");
-        let bounds = PixelRect::new(
-            min.x,
-            min.y,
-            (max.x - min.x + 1) as u32,
-            (max.y - min.y + 1) as u32,
-        );
+        let bounds = PixelRect::from_corners(min, max);
+        if bounds.w > Self::MAX_SIDE || bounds.h > Self::MAX_SIDE {
+            return None;
+        }
         let mut bits = vec![false; bounds.w as usize * bounds.h as usize];
         for row in 0..bounds.h as i32 {
             let cy = (min.y + row) as f64 + 0.5;
@@ -107,7 +111,7 @@ impl Selection {
                 }
             }
         }
-        Self { bounds, bits }.trimmed()
+        Some(Self { bounds, bits }.trimmed())
     }
 
     /// Build from a predicate over a rectangle.

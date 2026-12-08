@@ -37,11 +37,19 @@ pub fn content_bounds(img: &RasterImage) -> Option<(IVec2, IVec2)> {
     (min.x <= max.x).then_some((min, max))
 }
 
-/// Flatten to the bounding box of the non-transparent pixels. `None` if the image is empty.
+/// Longest side of the box [`flatten`] will allocate.
+pub const MAX_FLATTEN_SIDE: i64 = 16384;
+
+/// Flatten to the bounding box of the non-transparent pixels. `None` if the image is empty or
+/// the box is longer than [`MAX_FLATTEN_SIDE`] on a side.
 pub fn flatten(img: &RasterImage) -> Option<FlatImage> {
     let (min, max) = content_bounds(img)?;
-    let width = (max.x - min.x + 1) as u32;
-    let height = (max.y - min.y + 1) as u32;
+    let w = max.x as i64 - min.x as i64 + 1;
+    let h = max.y as i64 - min.y as i64 + 1;
+    if w > MAX_FLATTEN_SIDE || h > MAX_FLATTEN_SIDE {
+        return None;
+    }
+    let (width, height) = (w as u32, h as u32);
     let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
     for y in min.y..=max.y {
         for x in min.x..=max.x {

@@ -188,7 +188,7 @@ fn rectangle_and_ellipse() {
     assert_eq!(opaque_pixels(&f).len(), 21);
     // Flat and even-sized ellipses do not panic and stay inside their box.
     for (w, h) in [(1, 1), (2, 2), (8, 3), (1, 6), (7, 2)] {
-        let pts = ellipse_filled(iv(0, 0), iv(w - 1, h - 1));
+        let pts = ellipse_filled(iv(0, 0), iv(w - 1, h - 1)).unwrap();
         assert!(!pts.is_empty());
         assert!(
             pts.iter()
@@ -344,13 +344,13 @@ fn selection_clips_all_tools() {
 
 #[test]
 fn lasso_selection() {
-    let tri = Selection::lasso(&[iv(0, 0), iv(8, 0), iv(0, 8)]);
+    let tri = Selection::lasso(&[iv(0, 0), iv(8, 0), iv(0, 8)]).unwrap();
     assert!(tri.contains(1, 1));
     assert!(!tri.contains(7, 7));
     assert!(!tri.contains(-1, 0));
-    let sq = Selection::lasso(&[iv(0, 0), iv(4, 0), iv(4, 4), iv(0, 4)]);
+    let sq = Selection::lasso(&[iv(0, 0), iv(4, 0), iv(4, 4), iv(0, 4)]).unwrap();
     assert_eq!(sq.pixels().count(), 16);
-    assert!(Selection::lasso(&[iv(0, 0), iv(1, 1)]).is_empty());
+    assert!(Selection::lasso(&[iv(0, 0), iv(1, 1)]).unwrap().is_empty());
     let u = Selection::rect(PixelRect::new(0, 0, 2, 2))
         .union(&Selection::rect(PixelRect::new(5, 5, 1, 1)));
     assert_eq!(u.pixels().count(), 5);
@@ -625,4 +625,126 @@ fn palette_quantize_and_swap() {
 
     let json = serde_json::to_string(&pal).unwrap();
     assert_eq!(serde_json::from_str::<Palette>(&json).unwrap(), pal);
+}
+
+#[derive(Default)]
+struct Rec(Vec<Dab>);
+impl BrushTarget for Rec {
+    fn stamp(&mut self, d: &Dab) {
+        self.0.push(*d);
+    }
+}
+
+#[test]
+fn non_finite_stroke_points_are_ignored() {
+    let mut e = BrushEngine::new(BrushParams::default());
+    let mut rec = Rec::default();
+    e.add_point(&mut rec, StrokePoint::new(Vec2::new(0.0, 0.0)));
+    let n = rec.0.len();
+    e.add_point(&mut rec, StrokePoint::new(Vec2::new(f32::NAN, 1.0)));
+    e.add_point(&mut rec, StrokePoint::new(Vec2::new(f32::INFINITY, 1.0)));
+    e.add_point(
+        &mut rec,
+        StrokePoint::with_pressure(Vec2::new(2.0, 0.0), f32::NAN),
+    );
+    assert_eq!(rec.0.len(), n);
+    // The stroke still works afterwards.
+    e.add_point(&mut rec, StrokePoint::new(Vec2::new(20.0, 0.0)));
+    assert!(rec.0.len() > n);
+    assert!(rec.0.iter().all(|d| d.pos.is_finite()));
+    // A first point that is not finite does not start the stroke.
+    let mut e = BrushEngine::new(BrushParams::default());
+    let mut rec = Rec::default();
+    e.add_point(&mut rec, StrokePoint::new(Vec2::NAN));
+    assert!(rec.0.is_empty());
+    e.add_point(&mut rec, StrokePoint::new(Vec2::ZERO));
+    assert_eq!(rec.0.len(), 1);
+    // Coverage is zero for non-finite queries and dabs.
+    let d = BrushParams::default().dab_at(&StrokePoint::new(Vec2::ZERO));
+    assert_eq!(d.coverage_at(Vec2::NAN), 0.0);
+    let bad = Dab {
+        pos: Vec2::NAN,
+        ..d
+    };
+    assert_eq!(bad.coverage_at(Vec2::ZERO), 0.0);
+}
+
+#[test]
+fn pixel_perfect_long_stroke_is_fast_and_correct() {
+    // A long staircase: every L corner is removed, in linear time.
+    let mut s = StrokeSession::new(new_image());
+    let base = RasterImage::default();
+    let mut pen = PencilStroke::new(Ink::Color(RED), 1, true);
+    {
+        let mut c = s.canvas(&base);
+        for i in 0..20_000 {
+            pen.add_point(&mut c, iv(i, i));
+        }
+    }
+    assert_eq!(pen.path().len(), 20_000);
+}
+
+#[test]
+fn flood_fill_with_huge_bounds_stays_local() {
+    let huge = PixelRect::new(-1_000_000_000, -1_000_000_000, 2_000_000_000, 2_000_000_000);
+    let (base, _) = draw(&RasterImage::default(), |c| {
+        rectangle(c, iv(0, 0), iv(6, 6), Ink::Color(RED), 1, false);
+    });
+    let mut opts = FillOptions::new(huge);
+    let (img, _) = draw(&base, |c| {
+        assert_eq!(flood_fill(c, iv(3, 3), BLUE, &opts), 25);
+    });
+    assert_eq!(px(&img, 3, 3), BLUE);
+    opts.mode = FillMode::Global;
+    let (_, _) = draw(&base, |c| {
+        let n = flood_fill(c, iv(3, 3), BLUE, &opts);
+        assert!(n > 0 && n <= (TILE_SIZE as usize * 2).pow(2));
+    });
+    // With a selection, the fill is limited to the selection even on an empty canvas.
+    let sel = Selection::rect(PixelRect::new(5, 5, 3, 3));
+    let empty = RasterImage::default();
+    let mut s = StrokeSession::new(new_image());
+    {
+        let mut m = s.canvas(&empty).with_mask(&sel);
+        assert_eq!(
+            flood_fill(&mut m, iv(6, 6), BLUE, &FillOptions::new(huge)),
+            9
+        );
+    }
+}
+
+#[test]
+fn alpha_zero_pixels_are_blank() {
+    // A tile holding only alpha-0 pixels with stray colour is removed by palette mapping.
+    let mut t = TileData::transparent();
+    t.0[0..4].copy_from_slice(&[9, 9, 9, 0]);
+    let mut img = RasterImage::default();
+    img.tiles.insert(TileCoord { x: 0, y: 0 }, t);
+    let pal = Palette::from_colors("p", &[RED]);
+    assert!(quantize_image(&img, &pal).tiles.is_empty());
+    // Session: erasing the last pixel leaves a tile that is removed, and stray colour is zeroed.
+    let (base, _) = draw(&RasterImage::default(), |c| c.put(1, 1, [1, 2, 3, 255]));
+    let (img, cmd) = draw(&base, |c| c.erase(1, 1));
+    assert!(img.tiles.is_empty());
+    assert!(cmd.is_some());
+    let mut s = StrokeSession::new(new_image());
+    let mut c = s.canvas(&base);
+    c.put_unmasked(1, 1, [5, 5, 5, 0]);
+    assert_eq!(c.get(1, 1), [0; 4]);
+}
+
+#[test]
+fn shape_guards_refuse_huge_boxes() {
+    let far = iv(i32::MAX / 2, i32::MAX / 2);
+    assert!(ellipse_outline(iv(-far.x, -far.y), far).is_none());
+    assert!(ellipse_filled(iv(0, 0), iv(20_000, 3)).is_none());
+    assert!(ellipse_outline(iv(0, 0), iv(100, 100)).is_some());
+    assert!(Selection::lasso(&[iv(0, 0), iv(100_000, 0), iv(0, 100_000)]).is_none());
+    let mut img = RasterImage::default();
+    for x in [0, 2000] {
+        let mut t = TileData::transparent();
+        t.0[3] = 255;
+        img.tiles.insert(TileCoord { x, y: 0 }, t);
+    }
+    assert!(flatten(&img).is_none());
 }

@@ -87,21 +87,40 @@ fn rotate_quarters(w: u32, h: u32, rgba: &[u8], turns: u32) -> (u32, u32, Vec<u8
     }
 }
 
+/// Largest side (in pixels) of an input that is rotated by a non-right angle. The algorithm
+/// enlarges the image 8x per side (64x the memory), so bigger inputs are refused.
+pub const MAX_ROTSPRITE_SIDE: u32 = 1024;
+
 /// Rotate an RGBA8 buffer with Rotsprite. Returns `(width, height, pixels)` of the rotated
 /// bounding box. Fully transparent pixels fill the corners.
-pub fn rotsprite_rgba(width: u32, height: u32, rgba: &[u8], degrees: f32) -> (u32, u32, Vec<u8>) {
+///
+/// Returns `None` if `degrees` is not finite, or if the angle is not a multiple of 90 degrees
+/// and the input is wider or taller than [`MAX_ROTSPRITE_SIDE`] (exact quarter turns are plain
+/// pixel moves and have no size limit).
+pub fn rotsprite_rgba(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    degrees: f32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if !degrees.is_finite() {
+        return None;
+    }
     assert_eq!(
         rgba.len(),
         width as usize * height as usize * 4,
         "buffer does not match its size"
     );
     if width == 0 || height == 0 {
-        return (width, height, Vec::new());
+        return Some((width, height, Vec::new()));
     }
     let deg = (degrees as f64).rem_euclid(360.0);
     let quarter = (deg / 90.0).round();
     if (deg - quarter * 90.0).abs() < 1e-4 {
-        return rotate_quarters(width, height, rgba, quarter as u32 % 4);
+        return Some(rotate_quarters(width, height, rgba, quarter as u32 % 4));
+    }
+    if width > MAX_ROTSPRITE_SIDE || height > MAX_ROTSPRITE_SIDE {
+        return None;
     }
 
     const K: usize = 8;
@@ -140,17 +159,17 @@ pub fn rotsprite_rgba(width: u32, height: u32, rgba: &[u8], degrees: f32) -> (u3
             out[(y * ow + x) * 4..][..4].copy_from_slice(&s);
         }
     }
-    (ow as u32, oh as u32, out)
+    Some((ow as u32, oh as u32, out))
 }
 
-/// [`rotsprite_rgba`] on an [`Image`].
-pub fn rotsprite(img: &Image, degrees: f32) -> Image {
-    let (width, height, data) = rotsprite_rgba(img.width, img.height, &img.data, degrees);
-    Image {
+/// [`rotsprite_rgba`] on an [`Image`]; `None` under the same conditions.
+pub fn rotsprite(img: &Image, degrees: f32) -> Option<Image> {
+    let (width, height, data) = rotsprite_rgba(img.width, img.height, &img.data, degrees)?;
+    Some(Image {
         width,
         height,
         data,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -189,17 +208,20 @@ mod tests {
     fn right_angles_are_exact_rotations() {
         let img = sample();
         let r90 = rot90_cw(&img);
-        assert_eq!(rotsprite(&img, 90.0), r90);
-        assert_eq!(rotsprite(&img, 180.0), rot90_cw(&r90));
-        assert_eq!(rotsprite(&img, 270.0), rot90_cw(&rot90_cw(&r90)));
-        assert_eq!(rotsprite(&img, -90.0), rotsprite(&img, 270.0));
-        assert_eq!(rotsprite(&img, 360.0), img);
-        assert_eq!(rotsprite(&img, 0.0), img);
-        assert_eq!(rotsprite(&img, 450.0), r90);
+        assert_eq!(rotsprite(&img, 90.0).unwrap(), r90);
+        assert_eq!(rotsprite(&img, 180.0).unwrap(), rot90_cw(&r90));
+        assert_eq!(rotsprite(&img, 270.0).unwrap(), rot90_cw(&rot90_cw(&r90)));
+        assert_eq!(
+            rotsprite(&img, -90.0).unwrap(),
+            rotsprite(&img, 270.0).unwrap()
+        );
+        assert_eq!(rotsprite(&img, 360.0).unwrap(), img);
+        assert_eq!(rotsprite(&img, 0.0).unwrap(), img);
+        assert_eq!(rotsprite(&img, 450.0).unwrap(), r90);
         // Four quarter turns come back.
         let mut t = img.clone();
         for _ in 0..4 {
-            t = rotsprite(&t, 90.0);
+            t = rotsprite(&t, 90.0).unwrap();
         }
         assert_eq!(t, img);
     }
@@ -231,7 +253,7 @@ mod tests {
             .map(|(x, y)| img.pixel(x, y))
             .collect();
         for deg in [15.0, 30.0, 45.0, 77.0, 133.0, -20.0, 200.0] {
-            let r = rotsprite(&img, deg);
+            let r = rotsprite(&img, deg).unwrap();
             assert!(r.width >= 3 && r.height >= 3);
             for p in r.data.chunks_exact(4) {
                 let c = [p[0], p[1], p[2], p[3]];
@@ -244,7 +266,7 @@ mod tests {
         }
         // 45 degrees of a 4x4 square: bounding box 6 wide (4 * sqrt 2 = 5.66).
         let sq = Image::solid(4, 4, [9, 9, 9, 255]);
-        let r = rotsprite(&sq, 45.0);
+        let r = rotsprite(&sq, 45.0).unwrap();
         assert_eq!((r.width, r.height), (6, 6));
         assert_eq!(r.pixel(3, 3), [9, 9, 9, 255]);
         assert_eq!(r.pixel(0, 0), [0, 0, 0, 0]);
@@ -261,12 +283,23 @@ mod tests {
 
     #[test]
     fn empty_and_single_pixel() {
-        assert_eq!(rotsprite(&Image::new(0, 0), 33.0).data.len(), 0);
+        assert_eq!(rotsprite(&Image::new(0, 0), 33.0).unwrap().data.len(), 0);
         let one = Image::solid(1, 1, [1, 2, 3, 255]);
-        let r = rotsprite(&one, 90.0);
+        let r = rotsprite(&one, 90.0).unwrap();
         assert_eq!(r, one);
         // Nothing to sample at the block centres is fine; it must just not panic.
-        let r = rotsprite(&one, 30.0);
+        let r = rotsprite(&one, 30.0).unwrap();
         assert_eq!(r.data.len(), (r.width * r.height * 4) as usize);
+    }
+
+    #[test]
+    fn oversized_or_non_finite_input_is_refused() {
+        let big = Image::new(MAX_ROTSPRITE_SIDE + 1, 1);
+        assert!(rotsprite(&big, 30.0).is_none());
+        // Exact quarter turns need no enlargement and stay available.
+        assert!(rotsprite(&big, 90.0).is_some());
+        let ok = Image::new(MAX_ROTSPRITE_SIDE, 1);
+        assert!(rotsprite(&ok, 30.0).is_some());
+        assert!(rotsprite(&Image::new(2, 2), f32::NAN).is_none());
     }
 }

@@ -15,7 +15,7 @@ use petunia_core::doc::{Command, RasterImage, TILE_SIZE, TileCoord, TileData};
 use petunia_core::id::ImageId;
 
 use crate::color::Rgba;
-use crate::selection::Selection;
+use crate::selection::{PixelRect, Selection};
 
 const TS: i32 = TILE_SIZE as i32;
 
@@ -61,7 +61,7 @@ pub fn over(dst: Rgba, src: Rgba, src_alpha_scale: f32) -> Rgba {
 }
 
 fn is_blank(t: &TileData) -> bool {
-    t.0.iter().all(|b| *b == 0)
+    t.0.chunks_exact(4).all(|p| p[3] == 0)
 }
 
 #[derive(Clone, Debug)]
@@ -126,7 +126,16 @@ impl StrokeSession {
         self.touched
             .iter()
             .filter_map(|(c, t)| {
-                let after = (!is_blank(&t.after)).then(|| t.after.clone());
+                let after = (!is_blank(&t.after)).then(|| {
+                    // Transparent pixels are stored as all zero.
+                    let mut a = t.after.clone();
+                    for px in a.0.chunks_exact_mut(4) {
+                        if px[3] == 0 {
+                            px.fill(0);
+                        }
+                    }
+                    a
+                });
                 (after != t.before).then_some((*c, after))
             })
             .collect()
@@ -174,6 +183,31 @@ impl<'a> Canvas<'a> {
 
     pub fn mask(&self) -> Option<&Selection> {
         self.mask
+    }
+
+    /// Extent (tile aligned, `x0, y0, x1, y1` with exclusive max) of every tile that exists in the
+    /// base image or the session. `None` if there are none.
+    pub fn content_extent(&self) -> Option<PixelRect> {
+        let mut it = self
+            .base
+            .tiles
+            .keys()
+            .chain(self.session.touched.keys())
+            .copied();
+        let first = it.next()?;
+        let (mut x0, mut y0, mut x1, mut y1) = (first.x, first.y, first.x, first.y);
+        for c in it {
+            x0 = x0.min(c.x);
+            y0 = y0.min(c.y);
+            x1 = x1.max(c.x);
+            y1 = y1.max(c.y);
+        }
+        Some(PixelRect::new(
+            x0.saturating_mul(TS),
+            y0.saturating_mul(TS),
+            ((x1 as i64 - x0 as i64 + 1) * TS as i64).min(u32::MAX as i64) as u32,
+            ((y1 as i64 - y0 as i64 + 1) * TS as i64).min(u32::MAX as i64) as u32,
+        ))
     }
 
     pub fn allows(&self, x: i32, y: i32) -> bool {

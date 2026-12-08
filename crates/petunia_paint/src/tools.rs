@@ -4,7 +4,7 @@
 //! Coordinates are integer cel pixels. Every write goes through the canvas, so a selection mask
 //! on the canvas clips all tools.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use glam::IVec2;
 
@@ -114,10 +114,20 @@ pub fn rect_filled(a: IVec2, b: IVec2) -> Vec<IVec2> {
     out
 }
 
+/// Largest side (in pixels) of the box an ellipse may be computed for.
+pub const MAX_SHAPE_SIDE: u32 = 16384;
+
+/// Largest number of pixels a filled ellipse may cover.
+pub const MAX_SHAPE_PIXELS: u64 = 1 << 24;
+
 /// Outline pixels of the ellipse inscribed in the box spanned by corner pixels `a` and `b`
-/// (inclusive), by the midpoint algorithm.
-pub fn ellipse_outline(a: IVec2, b: IVec2) -> Vec<IVec2> {
+/// (inclusive), by the midpoint algorithm. `None` if a side of the box is longer than
+/// [`MAX_SHAPE_SIDE`].
+pub fn ellipse_outline(a: IVec2, b: IVec2) -> Option<Vec<IVec2>> {
     let r = PixelRect::from_corners(a, b);
+    if r.w > MAX_SHAPE_SIDE || r.h > MAX_SHAPE_SIDE {
+        return None;
+    }
     let mut x0 = r.x as i64;
     let mut x1 = r.x as i64 + r.w as i64 - 1;
     let mut y0 = r.y as i64;
@@ -165,12 +175,17 @@ pub fn ellipse_outline(a: IVec2, b: IVec2) -> Vec<IVec2> {
         plot(x1 + 1, y1);
         y1 -= 1;
     }
-    out
+    Some(out)
 }
 
-/// Every pixel of the ellipse inscribed in the box spanned by `a` and `b` (inclusive).
-pub fn ellipse_filled(a: IVec2, b: IVec2) -> Vec<IVec2> {
-    let outline = ellipse_outline(a, b);
+/// Every pixel of the ellipse inscribed in the box spanned by `a` and `b` (inclusive). `None` if
+/// a side is longer than [`MAX_SHAPE_SIDE`] or the box holds more than [`MAX_SHAPE_PIXELS`].
+pub fn ellipse_filled(a: IVec2, b: IVec2) -> Option<Vec<IVec2>> {
+    let r = PixelRect::from_corners(a, b);
+    if r.w as u64 * r.h as u64 > MAX_SHAPE_PIXELS {
+        return None;
+    }
+    let outline = ellipse_outline(a, b)?;
     let mut spans: std::collections::BTreeMap<i32, (i32, i32)> = Default::default();
     for p in &outline {
         let e = spans.entry(p.y).or_insert((p.x, p.x));
@@ -183,7 +198,7 @@ pub fn ellipse_filled(a: IVec2, b: IVec2) -> Vec<IVec2> {
             out.push(IVec2::new(x, y));
         }
     }
-    out
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------------- shapes
@@ -203,12 +218,16 @@ pub fn rectangle(canvas: &mut Canvas<'_>, a: IVec2, b: IVec2, ink: Ink, size: u3
     draw_pixels(canvas, &pts, if filled { 1 } else { size }, ink);
 }
 
-/// Draw an ellipse inscribed in the box between corner pixels `a` and `b` (inclusive).
+/// Draw an ellipse inscribed in the box between corner pixels `a` and `b` (inclusive). Draws
+/// nothing if the box is larger than the limits of [`ellipse_outline`] / [`ellipse_filled`].
 pub fn ellipse(canvas: &mut Canvas<'_>, a: IVec2, b: IVec2, ink: Ink, size: u32, filled: bool) {
     let pts = if filled {
         ellipse_filled(a, b)
     } else {
         ellipse_outline(a, b)
+    };
+    let Some(pts) = pts else {
+        return;
     };
     draw_pixels(canvas, &pts, if filled { 1 } else { size }, ink);
 }
@@ -248,6 +267,8 @@ pub struct PencilStroke {
     pub pixel_perfect: bool,
     last_input: Option<IVec2>,
     kept: Vec<IVec2>,
+    /// How many times each pixel occurs in `kept`.
+    kept_count: HashMap<IVec2, u32>,
     painted: BTreeSet<(i32, i32)>,
 }
 
@@ -259,6 +280,7 @@ impl PencilStroke {
             pixel_perfect: pixel_perfect && size <= 1,
             last_input: None,
             kept: Vec::new(),
+            kept_count: HashMap::new(),
             painted: BTreeSet::new(),
         }
     }
@@ -286,12 +308,21 @@ impl PencilStroke {
         let n = self.kept.len();
         if self.pixel_perfect && n >= 2 && is_l_corner(self.kept[n - 2], self.kept[n - 1], q) {
             let b = self.kept.pop().expect("n >= 2");
-            if !self.kept.contains(&b) {
+            let left = match self.kept_count.get_mut(&b) {
+                Some(c) => {
+                    *c -= 1;
+                    *c
+                }
+                None => 0,
+            };
+            if left == 0 {
+                self.kept_count.remove(&b);
                 self.painted.remove(&(b.y, b.x));
                 canvas.restore(b.x, b.y);
             }
         }
         self.kept.push(q);
+        *self.kept_count.entry(q).or_insert(0) += 1;
         let mut set = BTreeSet::new();
         stamp_pixels(q, self.size, &mut set);
         for (y, x) in set {
@@ -357,14 +388,16 @@ fn close(a: Rgba, b: Rgba, tol: u8) -> bool {
 
 /// Flood fill from `start` with `color`. Pixels outside the canvas mask act as walls. Returns the
 /// number of pixels filled.
+///
+/// The fill area is `opts.bounds` clamped to the extent of the canvas content (the tiles that
+/// exist, tile aligned), the start pixel and the selection mask bounds, so memory and time scale
+/// with that area rather than with a huge `bounds`.
 pub fn flood_fill(canvas: &mut Canvas<'_>, start: IVec2, color: Rgba, opts: &FillOptions) -> usize {
-    let b = opts.bounds;
+    let b = clamp_fill_bounds(canvas, start, opts.bounds);
     if !b.contains(start.x, start.y) || !canvas.allows(start.x, start.y) {
         return 0;
     }
     let seed = canvas.get(start.x, start.y);
-    let w = b.w as usize;
-    let idx = |p: IVec2| (p.y - b.y) as usize * w + (p.x - b.x) as usize;
     let mut hit: Vec<IVec2> = Vec::new();
     match opts.mode {
         FillMode::Global => {
@@ -377,9 +410,9 @@ pub fn flood_fill(canvas: &mut Canvas<'_>, start: IVec2, color: Rgba, opts: &Fil
             }
         }
         FillMode::Contiguous => {
-            let mut seen = vec![false; w * b.h as usize];
+            let mut seen: HashSet<IVec2> = HashSet::new();
             let mut queue = VecDeque::new();
-            seen[idx(start)] = true;
+            seen.insert(start);
             queue.push_back(start);
             const N4: [IVec2; 4] = [
                 IVec2::new(1, 0),
@@ -402,10 +435,9 @@ pub fn flood_fill(canvas: &mut Canvas<'_>, start: IVec2, color: Rgba, opts: &Fil
                 };
                 for d in N4.iter().chain(diag) {
                     let q = p + *d;
-                    if !b.contains(q.x, q.y) || seen[idx(q)] {
+                    if !b.contains(q.x, q.y) || !seen.insert(q) {
                         continue;
                     }
-                    seen[idx(q)] = true;
                     if canvas.allows(q.x, q.y) && close(canvas.get(q.x, q.y), seed, opts.tolerance)
                     {
                         queue.push_back(q);
@@ -418,6 +450,37 @@ pub fn flood_fill(canvas: &mut Canvas<'_>, start: IVec2, color: Rgba, opts: &Fil
         canvas.put(p.x, p.y, color);
     }
     hit.len()
+}
+
+/// `bounds` intersected with the union of the canvas content extent, the start pixel and the
+/// mask bounds.
+fn clamp_fill_bounds(canvas: &Canvas<'_>, start: IVec2, bounds: PixelRect) -> PixelRect {
+    let mut lo = start.as_i64vec2();
+    let mut hi = lo + glam::I64Vec2::ONE;
+    let mut grow = |r: PixelRect| {
+        if r.is_empty() {
+            return;
+        }
+        lo = lo.min(glam::I64Vec2::new(r.x as i64, r.y as i64));
+        hi = hi.max(glam::I64Vec2::new(
+            r.x as i64 + r.w as i64,
+            r.y as i64 + r.h as i64,
+        ));
+    };
+    if let Some(r) = canvas.content_extent() {
+        grow(r);
+    }
+    if let Some(m) = canvas.mask() {
+        grow(m.bounds());
+    }
+    let x0 = lo.x.max(bounds.x as i64);
+    let y0 = lo.y.max(bounds.y as i64);
+    let x1 = hi.x.min(bounds.x as i64 + bounds.w as i64);
+    let y1 = hi.y.min(bounds.y as i64 + bounds.h as i64);
+    if x1 <= x0 || y1 <= y0 {
+        return PixelRect::default();
+    }
+    PixelRect::new(x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32)
 }
 
 // ---------------------------------------------------------------------------------- move / copy
