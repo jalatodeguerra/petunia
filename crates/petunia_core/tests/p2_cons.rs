@@ -1002,3 +1002,108 @@ fn compile_rejects_bad_constraints_and_masks() {
         Err(CompileError::MaskDanglingBone { .. })
     ));
 }
+
+// ---------------------------------------------------------------- review regressions
+
+#[test]
+fn transform_world_rotation_and_shear_offsets_mirror_with_the_skeleton() {
+    let target = Transform2D {
+        x: 7.0,
+        y: 3.0,
+        rotation: 0.7,
+        shear_y: 0.1,
+        ..Transform2D::IDENTITY
+    };
+    let bone = Transform2D::from_xy(-4.0, 6.0);
+    let (_, _, rig) = transform_rig(
+        target,
+        bone,
+        only(|m| {
+            m.rotation = 1.0;
+            m.shear_y = 1.0;
+        }),
+        only(|o| {
+            o.rotation = 0.5;
+            o.shear_y = 0.2;
+        }),
+        false,
+    );
+    let plain = run(&rig, &[], Vec2::ONE);
+    let mirrored = run(&rig, &[], Vec2::new(-1.0, 1.0));
+    let i = idx(&rig, "bn");
+    let (a, b) = (plain.local[i], mirrored.local[i]);
+    assert!((a.rotation - b.rotation).abs() < 1e-4, "{a:?} vs {b:?}");
+    assert!((a.shear_y - b.shear_y).abs() < 1e-4, "{a:?} vs {b:?}");
+    assert!((a.rotation - bone.rotation).abs() > 0.1, "constraint acted");
+}
+
+#[test]
+fn fabrik_reaches_the_target_under_non_conformal_parents() {
+    // Targets chosen reachable: the straight chain is 30 local units long, and for the sheared
+    // base the target must satisfy |P^-1 t| < 30.
+    let bases = [
+        Transform2D {
+            rotation: 0.3,
+            scale_x: 2.0,
+            ..Transform2D::IDENTITY
+        },
+        Transform2D {
+            shear_y: 0.6,
+            ..Transform2D::IDENTITY
+        },
+    ];
+    for (base, goal) in bases.into_iter().zip([(20.0, 25.0), (15.0, 10.0)]) {
+        let mut c = chain(goal, base);
+        add_fabrik(&mut c, 48, 1e-3, 1.0, false);
+        let (rig, pose) = eval_chain(&c, Vec2::ONE);
+        assert_vec(
+            tip(&rig, &pose, "c3"),
+            Vec2::new(goal.0, goal.1),
+            5e-3,
+            &format!("tip under {base:?}"),
+        );
+    }
+}
+
+#[test]
+fn transform_world_rotation_is_exact_under_a_sheared_parent() {
+    let mut b = Builder::new();
+    let base = b.bone(
+        "base",
+        b.root,
+        Transform2D {
+            scale_x: 2.0,
+            shear_y: 0.6,
+            ..Transform2D::IDENTITY
+        },
+        0.0,
+    );
+    let bn = b.bone("bn", base, t(1.0, 0.0), 10.0);
+    let tg = b.bone(
+        "tg",
+        b.root,
+        Transform2D {
+            rotation: 1.0,
+            ..t(30.0, 0.0)
+        },
+        10.0,
+    );
+    let id: ConstraintId = b.ids.mint();
+    b.sk.constraints.insert(
+        id,
+        Constraint::Transform {
+            name: "rot".into(),
+            bones: vec![bn],
+            target_bone: tg,
+            mix: only(|m| m.rotation = 1.0),
+            offset: TransformChannels::ZERO,
+            local: false,
+        },
+    );
+    b.sk.constraint_order.push(id);
+    let rig = compile_rig(&b.sk).unwrap();
+    let pose = run(&rig, &[], Vec2::ONE);
+    let want = x_dir(&rig, &pose, "tg").normalize();
+    let got = x_dir(&rig, &pose, "bn").normalize();
+    assert_vec(got, want, 1e-3, "world x axis direction");
+}

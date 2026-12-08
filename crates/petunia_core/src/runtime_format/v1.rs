@@ -677,6 +677,12 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
 }
 
 pub fn clip_to_v1(c: &CompiledClip) -> Clip {
+    clip_to_v1_mapped(c, Some)
+}
+
+/// Like [`clip_to_v1`], remapping constraint indices through `map`; tracks whose constraint maps
+/// to `None` are dropped.
+fn clip_to_v1_mapped(c: &CompiledClip, map: impl Fn(u16) -> Option<u16>) -> Clip {
     Clip {
         name: c.name.clone(),
         duration: c.duration.0,
@@ -718,29 +724,35 @@ pub fn clip_to_v1(c: &CompiledClip) -> Clip {
         ik_mix_tracks: c
             .ik_mix_tracks
             .iter()
-            .map(|t| ScalarTrack {
-                constraint: t.constraint,
-                keys: keys_to(&t.keys, |v| *v),
+            .filter_map(|t| {
+                Some(ScalarTrack {
+                    constraint: map(t.constraint)?,
+                    keys: keys_to(&t.keys, |v| *v),
+                })
             })
             .collect(),
         ik_softness_tracks: c
             .ik_softness_tracks
             .iter()
-            .map(|t| ScalarTrack {
-                constraint: t.constraint,
-                keys: keys_to(&t.keys, |v| *v),
+            .filter_map(|t| {
+                Some(ScalarTrack {
+                    constraint: map(t.constraint)?,
+                    keys: keys_to(&t.keys, |v| *v),
+                })
             })
             .collect(),
         ik_flags_tracks: c
             .ik_flags_tracks
             .iter()
-            .map(|t| FlagsTrack {
-                constraint: t.constraint,
-                keys: keys_to(&t.keys, |v| Flags {
-                    bend_positive: v.bend_positive,
-                    compress: v.compress,
-                    stretch: v.stretch,
-                }),
+            .filter_map(|t| {
+                Some(FlagsTrack {
+                    constraint: map(t.constraint)?,
+                    keys: keys_to(&t.keys, |v| Flags {
+                        bend_positive: v.bend_positive,
+                        compress: v.compress,
+                        stretch: v.stretch,
+                    }),
+                })
             })
             .collect(),
         draw_order: keys_to(&c.draw_order, |v| {
@@ -897,10 +909,24 @@ pub fn to_runtime_file(
     atlas: Atlas,
     with_bone_ids: bool,
 ) -> RuntimeFile {
+    // v1 keeps only two-bone IK; renumber the survivors and drop tracks of dropped constraints.
+    let mut remap: Vec<Option<u16>> = Vec::with_capacity(rig.constraints.len());
+    let mut next = 0u16;
+    for c in &rig.constraints {
+        if matches!(c, CompiledConstraint::TwoBoneIk { .. }) {
+            remap.push(Some(next));
+            next += 1;
+        } else {
+            remap.push(None);
+        }
+    }
     RuntimeFile {
         format_version: (MAJOR, MINOR),
         rig: rig_to_v1(rig),
-        clips: clips.iter().map(clip_to_v1).collect(),
+        clips: clips
+            .iter()
+            .map(|c| clip_to_v1_mapped(c, |i| remap.get(i as usize).copied().flatten()))
+            .collect(),
         atlas,
         bone_ids: if with_bone_ids {
             rig.ids.as_ref().map(|ids| {

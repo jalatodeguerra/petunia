@@ -9,7 +9,7 @@ use glam::{Mat2, Vec2};
 use crate::clip::{IkFlags, Interp, Keyframe, bezier_value, blend_factor};
 use crate::math::{
     EPS, Transform2D, WorldBonePose, atan2, compose_root, compose_world, inherited_linear,
-    linear_2d, translation_2d, wrap_angle,
+    linear_2d, sin_cos, translation_2d, wrap_angle,
 };
 use crate::runtime::{
     BoneChannel, CompiledAttachmentKind, CompiledBoneMask, CompiledClip, CompiledConstraint,
@@ -852,6 +852,32 @@ fn sign_of(m: Mat2) -> f32 {
     if m.determinant() < 0.0 { -1.0 } else { 1.0 }
 }
 
+/// The local rotation change that turns the world direction `cur` of bone `bi` into `want`.
+///
+/// A local rotation `d` changes the bone's world linear part by `P R(d) P^-1`, with `P` the
+/// matrix inherited from the parent, so the exact `d` is the angle between `P^-1 cur` and
+/// `P^-1 want`. This holds for any invertible `P` (non-uniform scale, shear, flips). For a
+/// near-singular `P` it falls back to the world angle times the sign of `det P`.
+fn local_rotation_delta(
+    rig: &CompiledRig,
+    pose: &PoseBuffer,
+    bi: usize,
+    ss: Vec2,
+    cur: Vec2,
+    want: Vec2,
+) -> f32 {
+    let p = parent_inherited(rig, pose, bi, ss);
+    let det = p.determinant();
+    if det.is_finite() && det.abs() >= EPS * EPS {
+        let inv = p.inverse();
+        let (c, w) = (inv * cur, inv * want);
+        if c.length() >= EPS * EPS && w.length() >= EPS * EPS {
+            return wrap_angle(atan2(w.y, w.x) - atan2(c.y, c.x));
+        }
+    }
+    wrap_angle(atan2(want.y, want.x) - atan2(cur.y, cur.x)) * sign_of(p)
+}
+
 /// Linear part the bone `i` inherits from its parent.
 fn parent_inherited(rig: &CompiledRig, pose: &PoseBuffer, i: usize, ss: Vec2) -> Mat2 {
     let b = &rig.bones[i];
@@ -1040,8 +1066,8 @@ fn place(anchor: Vec2, from: Vec2, len: f32) -> Vec2 {
 ///
 /// Write-back goes root to tip. For bone `i` the current direction (origin `i` to origin `i+1`,
 /// or to the tip end) is turned towards the solved joint `i+1` by adding the angle to the local
-/// rotation, flipped by the sign of the inherited parent matrix like `TwoBoneIk` so mirrored
-/// characters work, and the subtree is refreshed before the next bone. `mix` blends the whole
+/// rotation, measured in the parent-inherited frame (exact for
+/// mirrored, non-uniformly scaled and sheared parents), and the subtree is refreshed before the next bone. `mix` blends the whole
 /// result with the pre-constraint pose: each bone's rotation (and stretch scale) lands the
 /// fraction `mix` of the way from its pre-constraint value to its solved value.
 #[allow(clippy::too_many_arguments)]
@@ -1069,9 +1095,59 @@ fn solve_fabrik(
     let first = chain[0] as usize;
     for i in 0..n {
         let bi = chain[i] as usize;
-        pose.fab_pos[i] = origin_of(pose, bi);
         pose.fab_pre[i] = (pose.local[bi].rotation, pose.local[bi].scale_x);
         pose.fab_step[i] = (0.0, 1.0);
+    }
+    // Under a non-conformal parent (non-uniform scale or shear) turning a bone changes its world
+    // length, so the solved joints are only approximately reached; further passes re-measure
+    // the lengths and converge. With a conformal parent the first pass is already exact.
+    let passes = if stretch { 1 } else { MAX_FABRIK_PASSES };
+    for pass in 0..passes {
+        if !fabrik_pass(
+            rig,
+            pose,
+            ss,
+            chain,
+            target,
+            iterations,
+            tol,
+            stretch,
+            pass == 0,
+        ) {
+            break;
+        }
+    }
+    if mix < 1.0 {
+        for i in 0..n {
+            let bi = chain[i] as usize;
+            let (rot, sx) = pose.fab_pre[i];
+            let (dr, f) = pose.fab_step[i];
+            pose.local[bi].rotation = rot + dr * mix;
+            pose.local[bi].scale_x = sx * (1.0 + (f - 1.0) * mix);
+        }
+        fk_range(rig, pose, ss, first, rig.bones[first].subtree_end as usize);
+    }
+}
+
+const MAX_FABRIK_PASSES: u32 = 8;
+
+/// One measure, solve and write-back round of FABRIK. Returns false when there is nothing (more)
+/// to do. Accumulates the applied rotation and stretch into `fab_step`.
+#[allow(clippy::too_many_arguments)]
+fn fabrik_pass(
+    rig: &CompiledRig,
+    pose: &mut PoseBuffer,
+    ss: Vec2,
+    chain: &[u16],
+    target: usize,
+    iterations: u32,
+    tol: f32,
+    stretch: bool,
+    first_pass: bool,
+) -> bool {
+    let n = chain.len();
+    for i in 0..n {
+        pose.fab_pos[i] = origin_of(pose, chain[i] as usize);
     }
     pose.fab_pos[n] = tip_of(rig, pose, chain[n - 1] as usize);
     let mut reach = 0.0f32;
@@ -1084,11 +1160,11 @@ fn solve_fabrik(
     let root = pose.fab_pos[0];
     let dist = (t - root).length();
     if reach < EPS || !dist.is_finite() || !reach.is_finite() {
-        return;
+        return false;
     }
     // Close enough already: leave the pose alone.
     if (pose.fab_pos[n] - t).length() <= tol {
-        return;
+        return false;
     }
     let mut k = 1.0f32;
     if stretch && dist > reach {
@@ -1136,33 +1212,23 @@ fn solve_fabrik(
         let cur = seg_end(pose) - o;
         let want = pose.fab_pos[i + 1] - o;
         if cur.length() >= EPS && want.length() >= EPS {
-            let delta = wrap_angle(atan2(want.y, want.x) - atan2(cur.y, cur.x));
-            let sg = sign_of(parent_inherited(rig, pose, bi, ss));
-            pose.local[bi].rotation += delta * sg;
-            pose.fab_step[i].0 = delta * sg;
+            let delta = local_rotation_delta(rig, pose, bi, ss, cur, want);
+            pose.local[bi].rotation += delta;
+            pose.fab_step[i].0 += delta;
         }
         let end = rig.bones[bi].subtree_end as usize;
         fk_range(rig, pose, ss, bi, end);
-        if k != 1.0 {
+        if k != 1.0 && first_pass {
             let len_now = (seg_end(pose) - o).length();
             if len_now >= EPS {
                 let f = pose.fab_len[i] / len_now;
                 pose.local[bi].scale_x *= f;
-                pose.fab_step[i].1 = f;
+                pose.fab_step[i].1 *= f;
                 fk_range(rig, pose, ss, bi, end);
             }
         }
     }
-    if mix < 1.0 {
-        for i in 0..n {
-            let bi = chain[i] as usize;
-            let (rot, sx) = pose.fab_pre[i];
-            let (dr, f) = pose.fab_step[i];
-            pose.local[bi].rotation = rot + dr * mix;
-            pose.local[bi].scale_x = sx * (1.0 + (f - 1.0) * mix);
-        }
-        fk_range(rig, pose, ss, first, rig.bones[first].subtree_end as usize);
-    }
+    true
 }
 
 /// World shear of a matrix: the angle between its axes minus a right angle, positive when the y
@@ -1215,12 +1281,14 @@ fn solve_transform(
             let wb = pose.world[bi].affine;
             let (lt, lb) = (linear_2d(&wt), linear_2d(&wb));
             let sg = sign_of(parent_inherited(rig, pose, bi, ss));
+            let ts = sign_of(lt);
             // Everything is measured before anything is written.
             let rot =
                 (mr > 0.0 && lt.x_axis.length() >= EPS && lb.x_axis.length() >= EPS).then(|| {
-                    let t_rot = atan2(lt.x_axis.y, lt.x_axis.x) + or;
-                    let b_rot = atan2(lb.x_axis.y, lb.x_axis.x);
-                    wrap_angle(t_rot - b_rot) * mr * sg
+                    let t_rot = atan2(lt.x_axis.y, lt.x_axis.x) + or * ts;
+                    let (sr, cr) = sin_cos(t_rot);
+                    let want = Vec2::new(cr, sr);
+                    local_rotation_delta(rig, pose, bi, ss, lb.x_axis, want) * mr
                 });
             let pos = (mx > 0.0 || my > 0.0).then(|| {
                 let want = wt.transform_point3a(glam::Vec3A::new(ox, oy, 0.0));
@@ -1235,7 +1303,7 @@ fn solve_transform(
             let shear = (msh > 0.0
                 && lt.determinant().abs() >= EPS * EPS
                 && lb.determinant().abs() >= EPS * EPS)
-                .then(|| wrap_angle(world_shear(lt) + osh - world_shear(lb)) * msh * sg);
+                .then(|| wrap_angle(world_shear(lt) + osh * ts - world_shear(lb)) * msh * sg);
             if let Some(p) = pos {
                 if let Some(lp) = world_point_to_local(pose, rig, bi, ss, p) {
                     pose.local[bi].x = lp.x;

@@ -1177,6 +1177,18 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             .map(|i| i as u16)
             .ok_or_else(|| CompileError::UnknownTarget(format!("{id:?}")))
     };
+    // Constraint tracks must match the constraint kind: `IkMix` and `IkSoftness` drive only a
+    // two-bone IK, `IkFlags` a two-bone IK or the stretch flag of a FABRIK chain, and
+    // `ConstraintMix` the channels the constraint has.
+    let cons_kind = |id: &ConstraintId, ok: fn(&CompiledConstraint) -> bool| {
+        let i = cons(id)? as usize;
+        if rig.constraints.get(i).is_some_and(ok) {
+            Ok(i as u16)
+        } else {
+            Err(CompileError::UnknownTarget(format!("{id:?}")))
+        }
+    };
+    let is_ik = |c: &CompiledConstraint| matches!(c, CompiledConstraint::TwoBoneIk { .. });
     let mut out = CompiledClip {
         name: clip.name.clone(),
         duration: clip.duration,
@@ -1234,32 +1246,40 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             }
             (TrackTarget::IkMix(c), Track::Scalar(keys)) => {
                 out.ik_mix_tracks.push(ConstraintScalarTrack {
-                    constraint: cons(c)?,
+                    constraint: cons_kind(c, is_ik)?,
                     keys: norm_keys(keys),
                 })
             }
             (TrackTarget::IkSoftness(c), Track::Scalar(keys)) => {
                 out.ik_softness_tracks.push(ConstraintScalarTrack {
-                    constraint: cons(c)?,
+                    constraint: cons_kind(c, is_ik)?,
                     keys: norm_keys(keys),
                 })
             }
             (TrackTarget::ConstraintMix(c, ConstraintChannel::Mix), Track::Scalar(keys)) => {
                 out.ik_mix_tracks.push(ConstraintScalarTrack {
-                    constraint: cons(c)?,
+                    constraint: cons_kind(c, |c| matches!(c, CompiledConstraint::Fabrik { .. }))?,
                     keys: norm_keys(keys),
                 })
             }
             (TrackTarget::ConstraintMix(c, channel), Track::Scalar(keys)) => {
                 out.constraint_channel_tracks.push(ConstraintChannelTrack {
-                    constraint: cons(c)?,
+                    constraint: cons_kind(c, |c| {
+                        matches!(c, CompiledConstraint::Transform { .. })
+                    })?,
                     channel: *channel,
                     keys: norm_keys(keys),
                 })
             }
             (TrackTarget::IkFlags(c), Track::Flags(keys)) => {
                 out.ik_flags_tracks.push(ConstraintFlagsTrack {
-                    constraint: cons(c)?,
+                    constraint: cons_kind(c, |c| {
+                        matches!(
+                            c,
+                            CompiledConstraint::TwoBoneIk { .. }
+                                | CompiledConstraint::Fabrik { .. }
+                        )
+                    })?,
                     keys: norm_keys(keys),
                 })
             }

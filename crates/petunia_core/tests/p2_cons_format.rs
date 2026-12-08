@@ -231,6 +231,71 @@ fn v1_writer_drops_constraints_it_cannot_express() {
     );
 }
 
+#[test]
+fn v1_writer_remaps_and_drops_constraint_tracks() {
+    let mut b = Builder::new();
+    let t1 = b.bone("t1", b.root, t(0.0, 0.0), 8.0);
+    let t2 = b.bone("t2", t1, t(8.0, 0.0), 8.0);
+    let tg = b.bone("tg", b.root, t(5.0, 5.0), 1.0);
+    let up = b.bone("up", b.root, t(0.0, 10.0), 10.0);
+    let lo = b.bone("lo", up, t(10.0, 0.0), 10.0);
+    let ik_t = b.bone("ik_t", b.root, t(12.0, 18.0), 1.0);
+    // Fabrik first, so the two-bone IK moves from index 1 to index 0 in v1.
+    let fab: ConstraintId = b.ids.mint();
+    b.sk.constraints.insert(
+        fab,
+        Constraint::Fabrik {
+            name: "f".into(),
+            chain: vec![t1, t2],
+            target_bone: tg,
+            iterations: 8,
+            tolerance: 0.01,
+            mix: 1.0,
+            stretch: false,
+        },
+    );
+    b.sk.constraint_order.push(fab);
+    let ik = b.two_bone_ik(up, lo, ik_t, true);
+    let rig = compile_rig(&b.sk).unwrap();
+    let skel: SkeletonId = b.ids.mint();
+    let mut clip = AnimationClip::new("c", skel, Ticks(SEC), 60.0);
+    let ramp = |a: f32, z: f32| {
+        Track::Scalar(vec![
+            Keyframe::linear(Ticks(0), a),
+            Keyframe::linear(Ticks(SEC), z),
+        ])
+    };
+    clip.tracks.insert(
+        TrackTarget::ConstraintMix(fab, ConstraintChannel::Mix),
+        ramp(1.0, 0.5),
+    );
+    clip.tracks.insert(TrackTarget::IkMix(ik), ramp(1.0, 0.25));
+    let c = compile_clip(&rig, &clip).unwrap();
+    let atlas = v1::Atlas {
+        pages: vec![],
+        regions: vec![],
+    };
+    let f = v1::to_runtime_file(&rig, &[c], atlas, false);
+    assert_eq!(f.rig.constraints.len(), 1);
+    assert_eq!(
+        f.clips[0].ik_mix_tracks.len(),
+        1,
+        "fabrik mix track dropped"
+    );
+    assert_eq!(f.clips[0].ik_mix_tracks[0].constraint, 0, "index remapped");
+    // The written file loads.
+    v1::from_runtime_file(&f).unwrap();
+}
+
+#[test]
+fn v2_minor_is_one_and_loads_2_0_files() {
+    assert_eq!((v2::MAJOR, v2::MINOR), (2, 1));
+    let mut v: serde_json::Value = serde_json::from_str(&file_json()).unwrap();
+    assert_eq!(v["format_version"], serde_json::json!([2, 1]));
+    v["format_version"] = serde_json::json!([2, 0]);
+    v2::load_json(&v.to_string()).unwrap();
+}
+
 type Edit = Box<dyn Fn(&mut serde_json::Value)>;
 
 fn edit(f: impl Fn(&mut serde_json::Value)) -> Result<(), String> {

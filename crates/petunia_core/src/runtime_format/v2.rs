@@ -40,7 +40,7 @@ use crate::runtime as rt;
 use crate::runtime::*;
 
 pub const MAJOR: u16 = 2;
-pub const MINOR: u16 = 0;
+pub const MINOR: u16 = 1;
 
 /// Most influences a vertex may carry in a file (the compile-time cap's upper bound).
 const MAX_VERTEX_INFLUENCES: usize = rt::MAX_INFLUENCES as usize;

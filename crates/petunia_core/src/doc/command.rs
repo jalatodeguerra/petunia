@@ -1349,8 +1349,14 @@ impl Document {
                 bone,
                 collections,
             } => {
-                let b = self
-                    .sk_mut(skeleton)?
+                let sk = self.sk_mut(skeleton)?;
+                if let Some(n) = collections
+                    .iter()
+                    .find(|n| !sk.bone_collections.iter().any(|c| &c.name == *n))
+                {
+                    return not_found(format!("bone collection {n:?}"));
+                }
+                let b = sk
                     .bones
                     .get_mut(&bone)
                     .ok_or_else(|| CommandError::NotFound(format!("bone {bone}")))?;

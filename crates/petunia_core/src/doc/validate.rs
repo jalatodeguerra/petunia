@@ -630,6 +630,19 @@ pub(crate) fn target_exists(sk: &Skeleton, t: &TrackTarget) -> bool {
     if let TrackTarget::ConstraintMix(c, ch) = t {
         return sk.constraints.get(c).is_some_and(|c| c.has_channel(*ch));
     }
+    // Dedicated IK tracks only fit a two-bone IK; FABRIK keeps its stretch flag keyable.
+    match t {
+        TrackTarget::IkMix(c) | TrackTarget::IkSoftness(c) => {
+            return matches!(sk.constraints.get(c), Some(Constraint::TwoBoneIk { .. }));
+        }
+        TrackTarget::IkFlags(c) => {
+            return matches!(
+                sk.constraints.get(c),
+                Some(Constraint::TwoBoneIk { .. } | Constraint::Fabrik { .. })
+            );
+        }
+        _ => {}
+    }
     if let Some(c) = t.constraint() {
         return sk.constraints.contains_key(&c);
     }

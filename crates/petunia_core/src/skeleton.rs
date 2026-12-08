@@ -703,7 +703,9 @@ pub enum Constraint {
     /// P2: FABRIK chain IK in 2D. `chain` is ordered root to tip and must be a parent chain
     /// (each bone the parent of the next). The chain reaches for `target_bone`'s world origin
     /// with the tip bone's end (origin plus its length along its x axis); the solve runs on
-    /// world positions and is written back as local rotations, so bone lengths are kept.
+    /// world positions and is written back as local rotations, so world bone lengths are kept (exactly under
+    /// uniform parent scale; under non-uniform scale or shear a turn changes a bone's world
+    /// length, so the solver re-measures and repeats a few passes and may not converge exactly).
     /// `stretch` scales the chain's x scale so it can reach beyond its length. `mix` blends the
     /// solved rotations with the pre-constraint pose; keyable (`TrackTarget::ConstraintMix`
     /// with `ConstraintChannel::Mix`), and `stretch` is keyable with `IkFlags`.

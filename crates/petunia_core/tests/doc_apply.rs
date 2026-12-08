@@ -14,7 +14,22 @@ fn xf(x: f32) -> LocalTransform {
 }
 
 fn roundtrip(name: &str, cmd: Command) {
-    let (orig, _) = fixture();
+    let (mut orig, _) = fixture();
+    // Bone collections must exist before bones can join them.
+    if let Command::SetBoneCollections {
+        skeleton,
+        collections,
+        ..
+    } = &cmd
+    {
+        let sk = orig.skeletons.get_mut(skeleton).unwrap();
+        for n in collections {
+            sk.bone_collections.push(BoneCollection {
+                name: n.clone(),
+                visible: true,
+            });
+        }
+    }
     let mut doc = orig.clone();
     let before = ron_of(&doc);
     let applied = doc

@@ -7,6 +7,7 @@ use petunia_core::clip::*;
 use petunia_core::doc::*;
 use petunia_core::id::*;
 use petunia_core::math::Transform2D;
+use petunia_core::runtime::{compile_clip, compile_rig};
 use petunia_core::skeleton::*;
 
 fn roundtrip(doc: &mut Document, cmd: Command) {
@@ -538,6 +539,14 @@ fn bone_collection_commands_have_exact_inverses() {
         },
     );
     // Membership, then rename: members follow the name.
+    must(
+        &mut doc,
+        Command::AddBoneCollection {
+            skeleton: s,
+            index: 3,
+            collection: coll("other"),
+        },
+    );
     for bone in [fx.arm, fx.forearm] {
         must(
             &mut doc,
@@ -958,4 +967,111 @@ fn older_skeletons_without_the_new_fields_still_load() {
     // A collection without `visible` is visible.
     let c: BoneCollection = ron::from_str(r#"(name:"x")"#).unwrap();
     assert!(c.visible);
+}
+
+fn flags_key(t: i64) -> KeyValue {
+    KeyValue::Flags(Keyframe::stepped(
+        petunia_core::time::Ticks(t),
+        IkFlags {
+            bend_positive: true,
+            compress: false,
+            stretch: true,
+        },
+    ))
+}
+
+#[test]
+fn constraint_tracks_are_restricted_to_the_constraint_kind() {
+    let (mut doc, fx) = fixture();
+    add(&mut doc, &fx, fid(), fabrik(&fx));
+    add(&mut doc, &fx, tid(), transform(&fx));
+    for target in [
+        TrackTarget::IkMix(fid()),
+        TrackTarget::IkSoftness(fid()),
+        TrackTarget::IkMix(tid()),
+        TrackTarget::IkSoftness(tid()),
+        TrackTarget::IkFlags(tid()),
+        TrackTarget::ConstraintMix(fid(), ConstraintChannel::Rotate),
+        TrackTarget::ConstraintMix(tid(), ConstraintChannel::Mix),
+    ] {
+        let e = err(
+            &mut doc,
+            Command::SetKeyframe {
+                clip: fx.clip,
+                target: target.clone(),
+                key: if matches!(target, TrackTarget::IkFlags(_)) {
+                    flags_key(0)
+                } else {
+                    key(0, 1.0)
+                },
+            },
+        );
+        assert!(matches!(e, CommandError::NotFound(_)), "{target:?}: {e:?}");
+    }
+    // The valid combinations still work (FABRIK keeps its stretch flag keyable).
+    must(
+        &mut doc,
+        Command::SetKeyframe {
+            clip: fx.clip,
+            target: TrackTarget::IkFlags(fid()),
+            key: flags_key(0),
+        },
+    );
+    must(
+        &mut doc,
+        Command::SetKeyframe {
+            clip: fx.clip,
+            target: TrackTarget::ConstraintMix(tid(), ConstraintChannel::Rotate),
+            key: key(0, 0.5),
+        },
+    );
+}
+
+#[test]
+fn compile_clip_rejects_constraint_tracks_of_the_wrong_kind() {
+    let (mut doc, fx) = fixture();
+    add(&mut doc, &fx, fid(), fabrik(&fx));
+    add(&mut doc, &fx, tid(), transform(&fx));
+    let rig = compile_rig(&doc.skeletons[&fx.sk]).unwrap();
+    let base = doc.clips[&fx.clip].clone();
+    let ramp = || Track::Scalar(vec![Keyframe::linear(petunia_core::time::Ticks(0), 1.0)]);
+    for target in [
+        TrackTarget::IkMix(fid()),
+        TrackTarget::IkSoftness(fid()),
+        TrackTarget::IkMix(tid()),
+    ] {
+        let mut clip = base.clone();
+        clip.tracks.insert(target.clone(), ramp());
+        assert!(
+            matches!(
+                compile_clip(&rig, &clip),
+                Err(petunia_core::runtime::CompileError::UnknownTarget(_))
+            ),
+            "{target:?}"
+        );
+    }
+    let mut clip = base;
+    clip.tracks.insert(
+        TrackTarget::ConstraintMix(fid(), ConstraintChannel::Mix),
+        ramp(),
+    );
+    clip.tracks.insert(
+        TrackTarget::ConstraintMix(tid(), ConstraintChannel::X),
+        ramp(),
+    );
+    compile_clip(&rig, &clip).unwrap();
+}
+
+#[test]
+fn set_bone_collections_rejects_unlisted_names() {
+    let (mut doc, fx) = fixture();
+    let e = err(
+        &mut doc,
+        Command::SetBoneCollections {
+            skeleton: fx.sk,
+            bone: fx.arm,
+            collections: ["nowhere".to_string()].into(),
+        },
+    );
+    assert!(matches!(e, CommandError::NotFound(_)), "{e:?}");
 }
