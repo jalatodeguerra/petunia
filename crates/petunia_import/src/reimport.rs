@@ -195,6 +195,7 @@ fn reimport_plan(
 
     // Layer tree as it will look while ops are applied, and group lookup by name path.
     let (mut tree, mut clipping) = layer_tree(sk);
+    let initially_clipping = clipping.clone();
     let mut group_by_path: BTreeMap<Vec<String>, LayerGroupId> = BTreeMap::new();
     fn walk(
         sk: &Skeleton,
@@ -307,6 +308,13 @@ fn reimport_plan(
                 }
                 Some(&(slot, att)) => {
                     last_sibling.insert(node.parent, LayerNode::Layer(slot));
+                    if lp.clip_to_below != initially_clipping.contains(&slot) {
+                        report.warnings.push(format!(
+                            "{:?}: the file {} this layer to the layer below, but Petunia keeps its clipping as it is",
+                            node.path.join("/"),
+                            if lp.clip_to_below { "clips" } else { "no longer clips" }
+                        ));
+                    }
                     report.slots.push((node.path.clone(), slot));
                     let Some(Attachment::Sequence { cels, .. }) = sk.attachment(skin, slot, att)
                     else {
@@ -403,6 +411,37 @@ fn reimport_plan(
             },
         }
     }
+
+    // New nodes may have been inserted between an existing clipping layer and its base, which
+    // core rejects. Unclip those slots first (in tree order, since an unclipped layer becomes
+    // a base for the clipping layers above it).
+    let mut unclip: Vec<Command> = Vec::new();
+    for list in tree.values() {
+        let mut has_base = false;
+        for n in list {
+            match n {
+                LayerNode::Layer(s) if clipping.contains(s) => {
+                    if !has_base {
+                        if initially_clipping.contains(s) {
+                            unclip.push(Command::SetSlotClip {
+                                skeleton,
+                                slot: *s,
+                                clip_to_below: false,
+                            });
+                            let name = sk.slots.get(s).map(|x| x.name.as_str()).unwrap_or("");
+                            report.warnings.push(format!(
+                                "{name:?} lost the layer it was clipped to; clipping removed"
+                            ));
+                        }
+                        has_base = true;
+                    }
+                }
+                LayerNode::Layer(_) => has_base = true,
+                LayerNode::Group(_) => has_base = false,
+            }
+        }
+    }
+    ops.splice(0..0, unclip);
 
     for path in existing.keys() {
         if !plan.nodes.iter().any(|n| &n.path == path) {

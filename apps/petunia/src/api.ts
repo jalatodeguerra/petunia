@@ -279,7 +279,7 @@ export interface SourceView {
   missing: boolean;
   error: string | null;
 }
-export type ImportKind = "aseprite" | "png";
+export type ImportKind = "aseprite" | "psd" | "png";
 export type ImportTarget = "current" | "new";
 export interface ImportSummary {
   source: string;

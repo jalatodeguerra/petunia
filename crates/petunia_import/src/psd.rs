@@ -23,6 +23,21 @@ use flate2::read::ZlibDecoder;
 const MAX_DIM: u32 = 30_000;
 /// Largest pixel count of one layer.
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
+/// Largest total of decoded layer pixels (RGBA bytes) in one file.
+const MAX_TOTAL_BYTES: u64 = 1 << 30;
+/// Decoded layer pixels may also not exceed this many canvas areas (plus the slack), so a
+/// small canvas cannot carry a huge layer stack.
+const CANVAS_MULTIPLE: u64 = 16;
+const BUDGET_SLACK: u64 = 16 << 20;
+/// Deepest group nesting accepted.
+const MAX_GROUP_DEPTH: usize = 256;
+
+fn layer_size(rec: &Record) -> (u64, u64) {
+    (
+        (rec.right as i64 - rec.left as i64).max(0) as u64,
+        (rec.bottom as i64 - rec.top as i64).max(0) as u64,
+    )
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PsdColorMode {
@@ -263,61 +278,75 @@ fn parse_layers(section: &[u8], out: &mut PsdFile) -> Result<(), PsdError> {
     for _ in 0..n {
         recs.push(parse_record(&mut r, out.color_mode, &mut out.warnings)?);
     }
-    // Channel image data of every layer, in order.
-    let mut pixels: Vec<Option<Vec<u8>>> = Vec::with_capacity(n);
+    // Budget check before any pixel is decoded: a tiny file can declare many huge layers.
+    let mut total: u64 = 0;
     for rec in &recs {
-        let w = (rec.right as i64 - rec.left as i64).max(0) as u64;
-        let h = (rec.bottom as i64 - rec.top as i64).max(0) as u64;
-        let is_group = rec.section != 0;
+        let (w, h) = layer_size(rec);
+        if rec.section != 0 || w == 0 || h == 0 {
+            continue;
+        }
         if w > MAX_DIM as u64 || h > MAX_DIM as u64 || w * h > MAX_PIXELS {
             return bad(format!("layer {:?} is too large", rec.name));
         }
+        total += w * h * 4;
+    }
+    let canvas = out.width as u64 * out.height as u64 * 4;
+    let limit = MAX_TOTAL_BYTES.min(canvas.saturating_mul(CANVAS_MULTIPLE) + BUDGET_SLACK);
+    if total > limit {
+        return bad(format!(
+            "the layers declare {} MiB of pixels, more than the {} MiB allowed",
+            total >> 20,
+            limit >> 20
+        ));
+    }
+    // Channel image data of every layer, in order. Only the color and alpha channels are
+    // decoded, each once; user masks and unknown ids are skipped.
+    let mut pixels: Vec<Option<Vec<u8>>> = Vec::with_capacity(n);
+    for rec in &recs {
+        let (w, h) = layer_size(rec);
+        let is_group = rec.section != 0;
         let (w, h) = (w as usize, h as usize);
-        let mut planes: Vec<(i16, Vec<u8>)> = Vec::new();
+        let empty = is_group || w == 0 || h == 0;
+        let gray = out.color_mode == PsdColorMode::Grayscale;
+        let mut rgba = if empty {
+            Vec::new()
+        } else {
+            vec![255u8; w * h * 4]
+        };
+        let mut seen = [false; 4]; // ids -1, 0, 1, 2
         for ch in &rec.channels {
             let data = r.take(ch.len)?;
-            if is_group || w == 0 || h == 0 {
+            if empty {
                 continue;
             }
-            // User mask channels are not applied.
-            if ch.id < -1 {
+            let wanted = match ch.id {
+                -1 | 0 => true,
+                1 | 2 => !gray,
+                _ => false,
+            };
+            if !wanted || std::mem::replace(&mut seen[(ch.id + 1) as usize], true) {
                 continue;
             }
-            planes.push((ch.id, decode_channel(data, w, h)?));
+            let plane = decode_channel(data, w, h)?;
+            // Straight RGBA: R, G, B at 0..3, alpha at 3.
+            let at = if ch.id == -1 { 3 } else { ch.id as usize };
+            for (i, &v) in plane.iter().enumerate() {
+                rgba[i * 4 + at] = v;
+                if gray && ch.id == 0 {
+                    rgba[i * 4 + 1] = v;
+                    rgba[i * 4 + 2] = v;
+                }
+            }
         }
-        if is_group || w == 0 || h == 0 {
+        if empty {
             pixels.push(None);
             continue;
         }
-        let find = |id: i16| planes.iter().find(|(i, _)| *i == id).map(|(_, p)| p);
-        let alpha = find(-1);
-        let mut rgba = vec![255u8; w * h * 4];
-        match out.color_mode {
-            PsdColorMode::Rgb => {
-                let (Some(rp), Some(gp), Some(bp)) = (find(0), find(1), find(2)) else {
-                    return bad(format!("layer {:?} lacks RGB channels", rec.name));
-                };
-                for i in 0..w * h {
-                    rgba[i * 4] = rp[i];
-                    rgba[i * 4 + 1] = gp[i];
-                    rgba[i * 4 + 2] = bp[i];
-                }
-            }
-            PsdColorMode::Grayscale => {
-                let Some(gp) = find(0) else {
-                    return bad(format!("layer {:?} lacks a gray channel", rec.name));
-                };
-                for i in 0..w * h {
-                    rgba[i * 4] = gp[i];
-                    rgba[i * 4 + 1] = gp[i];
-                    rgba[i * 4 + 2] = gp[i];
-                }
-            }
+        if gray && !seen[1] {
+            return bad(format!("layer {:?} lacks a gray channel", rec.name));
         }
-        if let Some(a) = alpha {
-            for i in 0..w * h {
-                rgba[i * 4 + 3] = a[i];
-            }
+        if !gray && !(seen[1] && seen[2] && seen[3]) {
+            return bad(format!("layer {:?} lacks RGB channels", rec.name));
         }
         pixels.push(Some(rgba));
     }
@@ -334,7 +363,12 @@ fn parse_layers(section: &[u8], out: &mut PsdFile) -> Result<(), PsdError> {
     let mut stack: Vec<Vec<Item>> = vec![Vec::new()];
     for (i, rec) in recs.iter().enumerate() {
         match rec.section {
-            3 => stack.push(Vec::new()),
+            3 => {
+                if stack.len() > MAX_GROUP_DEPTH {
+                    return bad(format!("groups are nested deeper than {MAX_GROUP_DEPTH}"));
+                }
+                stack.push(Vec::new());
+            }
             1 | 2 => {
                 if stack.len() > 1 {
                     let children = stack.pop().unwrap();
@@ -549,7 +583,7 @@ fn decode_channel(data: &[u8], w: usize, h: usize) -> Result<Vec<u8>, PsdError> 
             unpack_rows(&body[table..], &counts, w)
         }
         2 | 3 => {
-            let mut z = Vec::with_capacity(w * h);
+            let mut z = Vec::with_capacity((w * h).min(body.len().saturating_mul(1032)));
             ZlibDecoder::new(body)
                 .take((w * h) as u64)
                 .read_to_end(&mut z)
@@ -572,7 +606,8 @@ fn decode_channel(data: &[u8], w: usize, h: usize) -> Result<Vec<u8>, PsdError> 
 
 /// PackBits-decode `counts.len()` rows of `w` bytes each.
 fn unpack_rows(mut data: &[u8], counts: &[usize], w: usize) -> Result<Vec<u8>, PsdError> {
-    let mut out = Vec::with_capacity(w * counts.len());
+    // A PackBits byte expands at most 128 times.
+    let mut out = Vec::with_capacity((w * counts.len()).min(data.len().saturating_mul(128)));
     for &c in counts {
         if data.len() < c {
             return bad("RLE data too short");
@@ -626,29 +661,40 @@ fn merged_image(
     if channels < need {
         return bad("too few channels");
     }
+    if channels > 56 {
+        return bad("too many channels");
+    }
+    // Decode the color channels and, if present, the first extra channel as alpha.
+    let used = channels.min(need + 1);
     let comp = r.u16()?;
-    let planes: Vec<Vec<u8>> = match comp {
-        0 => (0..channels)
-            .map(|_| r.take(w * h).map(|s| s.to_vec()))
-            .collect::<Result<_, _>>()?,
+    let mut planes: Vec<Vec<u8>> = Vec::with_capacity(used);
+    match comp {
+        0 => {
+            for c in 0..channels {
+                let s = r.take(w * h)?;
+                if c < used {
+                    planes.push(s.to_vec());
+                }
+            }
+        }
         1 => {
             let counts: Vec<usize> = (0..channels * h)
                 .map(|_| r.u16().map(|c| c as usize))
                 .collect::<Result<_, _>>()?;
-            let mut ps = Vec::new();
-            for c in counts.chunks(h) {
-                let total: usize = c.iter().sum();
+            for (c, rows) in counts.chunks(h).enumerate() {
+                let total: usize = rows.iter().sum();
                 let data = r.take(total)?;
-                ps.push(unpack_rows(data, c, w)?);
+                if c < used {
+                    planes.push(unpack_rows(data, rows, w)?);
+                }
             }
-            ps
         }
         c => {
             return Err(PsdError::Unsupported(format!(
                 "merged image compression {c}"
             )));
         }
-    };
+    }
     let mut rgba = vec![255u8; w * h * 4];
     for i in 0..w * h {
         match mode {
@@ -663,7 +709,7 @@ fn merged_image(
                 }
             }
         }
-        if channels > need {
+        if used > need {
             rgba[i * 4 + 3] = planes[need][i];
         }
     }

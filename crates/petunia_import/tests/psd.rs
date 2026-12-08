@@ -516,3 +516,182 @@ fn reimport_sets_the_clip_flag_on_new_layers_only() {
     // Reimporting the same file again changes nothing.
     assert!(p.reimport(&e2).is_noop());
 }
+
+/// Raw bytes of a PSD that declares `layers` layers of `side` x `side` pixels, each with four
+/// ZIP channels whose data is a few junk bytes.
+fn huge_layers_file(layers: usize, side: u32) -> Vec<u8> {
+    let mut o = Vec::new();
+    o.extend(b"8BPS");
+    o.extend(1u16.to_be_bytes());
+    o.extend([0u8; 6]);
+    o.extend(4u16.to_be_bytes());
+    o.extend(8u32.to_be_bytes());
+    o.extend(8u32.to_be_bytes());
+    o.extend(8u16.to_be_bytes());
+    o.extend(3u16.to_be_bytes());
+    o.extend(0u32.to_be_bytes());
+    o.extend(0u32.to_be_bytes());
+    let chan = [0u8, 2, 0x78, 0x9c]; // compression 2, then a zlib header
+    let mut recs = Vec::new();
+    let mut data = Vec::new();
+    for _ in 0..layers {
+        for v in [0u32, 0, side, side] {
+            recs.extend(v.to_be_bytes());
+        }
+        recs.extend(4u16.to_be_bytes());
+        for id in [-1i16, 0, 1, 2] {
+            recs.extend(id.to_be_bytes());
+            recs.extend((chan.len() as u32).to_be_bytes());
+            data.extend(chan);
+        }
+        recs.extend(b"8BIMnorm");
+        recs.extend([255, 0, 0, 0]);
+        let extra = [0u8; 12]; // no mask, no ranges, empty name (padded)
+        recs.extend((extra.len() as u32).to_be_bytes());
+        recs.extend(extra);
+    }
+    let mut info = Vec::new();
+    info.extend((layers as i16).to_be_bytes());
+    info.extend(recs);
+    info.extend(data);
+    if info.len() % 2 == 1 {
+        info.push(0);
+    }
+    let mut section = Vec::new();
+    section.extend((info.len() as u32).to_be_bytes());
+    section.extend(info);
+    section.extend(0u32.to_be_bytes());
+    o.extend((section.len() as u32).to_be_bytes());
+    o.extend(section);
+    o.extend(0u16.to_be_bytes());
+    o.extend(vec![0u8; 8 * 8 * 4]);
+    o
+}
+
+#[test]
+fn total_pixel_budget_is_checked_before_decoding() {
+    // 40 layers of 4096x4096 on an 8x8 canvas: 2.5 GiB declared by a ~2 KB file.
+    let bytes = huge_layers_file(40, 4096);
+    assert!(bytes.len() < 8 * 1024);
+    let err = parse_psd(&bytes).unwrap_err();
+    assert!(
+        matches!(err, PsdError::Malformed(ref s) if s.contains("allowed")),
+        "{err}"
+    );
+    // A single such layer is over the canvas-relative budget too, and is rejected before its
+    // (junk) channel data is looked at.
+    let err = parse_psd(&huge_layers_file(1, 4096)).unwrap_err();
+    assert!(
+        matches!(err, PsdError::Malformed(ref s) if s.contains("allowed")),
+        "{err}"
+    );
+}
+
+#[test]
+fn unknown_and_duplicate_channels_are_not_decoded() {
+    let mut e = PsdEnc::new(2, 2);
+    e.recs = vec![{
+        let mut l = pixel("m", 0, 0, 2, 2, RED);
+        l.mask_channel = true;
+        l
+    }];
+    let f = parse_psd(&e.encode()).unwrap();
+    assert!(
+        f.layers[0]
+            .rgba
+            .as_ref()
+            .unwrap()
+            .chunks(4)
+            .all(|p| p == RED)
+    );
+}
+
+#[test]
+fn deep_group_nesting_is_rejected_without_overflowing_the_stack() {
+    let h = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let mut e = PsdEnc::new(4, 4);
+            let n = 10_000;
+            for _ in 0..n {
+                e.recs.push(group_begin());
+            }
+            e.recs.push(pixel("leaf", 0, 0, 1, 1, RED));
+            for i in 0..n {
+                e.recs.push(group_end(&format!("g{i}")));
+            }
+            let bytes = e.encode();
+            match parse_psd(&bytes) {
+                Err(PsdError::Malformed(s)) => assert!(s.contains("nested"), "{s}"),
+                other => panic!(
+                    "expected a nesting error, got {:?}",
+                    other.map(|f| f.layers.len())
+                ),
+            }
+        })
+        .unwrap();
+    h.join().unwrap();
+}
+
+#[test]
+fn merged_image_rejects_absurd_channel_counts() {
+    let mut bytes = PsdEnc::new(3, 2).encode_flat([10, 20, 30]);
+    bytes[12..14].copy_from_slice(&57u16.to_be_bytes());
+    assert!(matches!(parse_psd(&bytes), Err(PsdError::Malformed(_))));
+}
+
+#[test]
+fn reimport_unclips_a_layer_whose_base_is_separated_by_a_new_group() {
+    let mut e = PsdEnc::new(8, 8);
+    let body = pixel("body", 0, 0, 3, 3, RED);
+    let mut arm = pixel("arm", 0, 0, 2, 2, BLUE);
+    arm.clip = true;
+    e.recs = vec![body, arm.clone()];
+    let mut p = setup(&e);
+    let arm_slot = p.slot("arm");
+    assert!(p.sk().slots[&arm_slot].clip_to_below);
+
+    let mut e2 = e.clone();
+    e2.recs = vec![
+        e.recs[0].clone(),
+        group_begin(),
+        pixel("leaf", 0, 0, 1, 1, GREEN),
+        group_end("sub"),
+        arm,
+    ];
+    let out = p.reimport(&e2);
+    assert!(
+        out.report
+            .warnings
+            .iter()
+            .any(|w| w.contains("arm") && w.contains("clipping removed")),
+        "{:?}",
+        out.report.warnings
+    );
+    p.commit(&out);
+    no_errors(&p.doc);
+    assert!(!p.sk().slots[&arm_slot].clip_to_below);
+    assert_eq!(p.sk().layer_groups.len(), 1);
+    // Idempotent afterwards, apart from the flag warning.
+    assert!(p.reimport(&e2).is_noop());
+}
+
+#[test]
+fn reimport_warns_when_a_clip_flag_differs() {
+    let mut e = PsdEnc::new(8, 8);
+    let mut arm = pixel("arm", 0, 0, 2, 2, BLUE);
+    arm.clip = true;
+    e.recs = vec![pixel("body", 0, 0, 3, 3, RED), arm];
+    let mut p = setup(&e);
+    let mut e2 = e.clone();
+    e2.recs[1].clip = false;
+    let out = p.reimport(&e2);
+    assert!(
+        out.report
+            .warnings
+            .iter()
+            .any(|w| w.contains("arm") && w.contains("no longer clips")),
+        "{:?}",
+        out.report.warnings
+    );
+}

@@ -441,6 +441,7 @@ pub async fn import_file(
         None => {
             let (label, exts): (&str, &[&str]) = match kind {
                 ImportKind::Aseprite => ("Aseprite", &["aseprite", "ase"]),
+                ImportKind::Psd => ("Photoshop", &["psd"]),
                 ImportKind::Png => ("PNG image", &["png"]),
             };
             app.dialog()

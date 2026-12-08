@@ -33,6 +33,7 @@ export interface Actions {
   toggleFlip(axis: "x" | "y"): void;
   toggleOnion(): void;
   importAseprite(): void;
+  importPsd(): void;
   importPng(): void;
   importAsepriteAsNewProject(): void;
   setImportOrigin(origin: ImportOrigin): void;
@@ -85,6 +86,7 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       real("File", "Save As...", a.saveAs, { key: "Ctrl+Shift+S" }),
       "sep",
       real("File", "Import Aseprite...", a.importAseprite, { enabled: idle }),
+      real("File", "Import Photoshop (.psd)", a.importPsd, { enabled: idle }),
       real("File", "Import PNG...", a.importPng, { enabled: idle }),
       real("File", "Import Aseprite as new project...", a.importAsepriteAsNewProject, { enabled: idle }),
       ...IMPORT_ORIGINS.map(([origin, label]) =>
