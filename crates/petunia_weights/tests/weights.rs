@@ -440,7 +440,7 @@ fn brush_add_subtract_and_one_command() {
     // Add B in the middle of A's area: only vertices under the dab change.
     let at = Vec2::new(6.0, 0.0);
     let t = paint(&r, WeightPaintMode::Add, 6.0, 0.5, &[], r.b, at);
-    let cmd = t.finish(&r.doc).expect("changes");
+    let cmd = t.finish(&r.doc).unwrap().expect("changes");
     let Command::SetWeights { changes, .. } = &cmd else {
         panic!("bind already covers B, expected a bare SetWeights")
     };
@@ -460,7 +460,7 @@ fn brush_add_subtract_and_one_command() {
 
     // Subtract B again with a hard, full-strength brush: B disappears under it.
     let t = paint(&r, WeightPaintMode::Subtract, 6.0, 1.0, &[], r.b, at);
-    let cmd = t.finish(&r.doc).unwrap();
+    let cmd = t.finish(&r.doc).unwrap().unwrap();
     apply_and_undo(&mut r, cmd.clone());
     assert_eq!(r.w(centre, r.b), 0.0);
     assert!((r.w(centre, r.a) - 1.0).abs() < 1e-5);
@@ -479,7 +479,7 @@ fn brush_on_an_unweighted_mesh_and_missing_bind() {
         r.a,
         Vec2::new(10.0, 0.0),
     );
-    let cmd = t.finish(&r.doc).unwrap();
+    let cmd = t.finish(&r.doc).unwrap().unwrap();
     let Command::Transaction { ops, .. } = &cmd else {
         panic!("expected transaction")
     };
@@ -513,7 +513,7 @@ fn brush_respects_locks() {
         r.a,
         Vec2::new(20.0, 0.0),
     );
-    assert!(t.finish(&r.doc).is_none());
+    assert!(t.finish(&r.doc).unwrap().is_none());
     // A is locked, so painting B can only use the 0.5 left over.
     let t = paint(
         &r,
@@ -525,7 +525,7 @@ fn brush_respects_locks() {
         Vec2::new(20.0, 0.0),
     );
     // B is the only free bone, already holding all the free mass: nothing to do.
-    assert!(t.finish(&r.doc).is_none());
+    assert!(t.finish(&r.doc).unwrap().is_none());
     // Painting B up with A unlocked moves mass away from A.
     let t = paint(
         &r,
@@ -581,7 +581,7 @@ fn brush_respects_locks() {
     assert_eq!(get(r2.root), 0.25, "locked bone moved");
     assert!((get(r2.b) - 0.75).abs() < 1e-5);
     assert_eq!(get(r2.a), 0.0);
-    let cmd = t.finish(&r2.doc).unwrap();
+    let cmd = t.finish(&r2.doc).unwrap().unwrap();
     apply_and_undo(&mut r2, cmd);
 }
 
@@ -605,7 +605,7 @@ fn brush_smooth_blends_a_hard_edge() {
         .unwrap();
     let edge = Vec2::new(19.0, 0.0);
     let t = paint(&r, WeightPaintMode::Smooth, 8.0, 1.0, &[], r.a, edge);
-    let cmd = t.finish(&r.doc).unwrap();
+    let cmd = t.finish(&r.doc).unwrap().unwrap();
     let Command::SetWeights { changes, .. } = &cmd else {
         panic!()
     };
@@ -620,4 +620,108 @@ fn brush_smooth_blends_a_hard_edge() {
     assert!(r.w(i9, r.b) > 0.0 && r.w(i9, r.a) < 1.0);
     assert!(r.w(i10, r.a) > 0.0 && r.w(i10, r.b) < 1.0);
     assert_canonical(&r);
+}
+
+fn one_dab(at: Vec2, opacity: f32) -> petunia_paint::Dab {
+    petunia_paint::Dab {
+        pos: at,
+        radius: 1.0,
+        opacity,
+        hardness: 1.0,
+        falloff: Falloff::Linear,
+        tilt: None,
+    }
+}
+
+#[test]
+fn nan_coverage_changes_nothing() {
+    use petunia_paint::BrushTarget;
+    let r = rig(true, None);
+    let mut t =
+        WeightBrushTarget::from_document(&r.doc, r.mesh, r.a, WeightPaintMode::Replace).unwrap();
+    let at = Vec2::new(10.0, 0.0);
+    t.stamp(&one_dab(at, f32::NAN));
+    t.stamp(&one_dab(Vec2::new(f32::NAN, 0.0), 1.0));
+    assert!(t.changed().is_empty());
+    assert!(t.finish(&r.doc).unwrap().is_none());
+}
+
+#[test]
+fn painting_an_unweighted_vertex_moves_mass_off_the_slot_bone() {
+    use petunia_paint::BrushTarget;
+    let r = rig(true, None);
+    assert!(r.weights().is_empty(), "rig starts unweighted");
+    let v = r.centre(5);
+    let at = Vec2::new(10.0, 0.0);
+    let mut t = WeightBrushTarget::from_document(&r.doc, r.mesh, r.a, WeightPaintMode::Add)
+        .unwrap()
+        .with_value(0.05);
+    t.stamp(&one_dab(at, 0.1));
+    let w = &t.weights()[v];
+    let get = |b: BoneId| w.0.iter().find(|(x, _)| *x == b).map_or(0.0, |(_, x)| *x);
+    assert!((get(r.a) - 0.005).abs() < 1e-4, "{w:?}");
+    assert!((get(r.root) - 0.995).abs() < 1e-4, "{w:?}");
+    assert!((w.0.iter().map(|(_, x)| x).sum::<f32>() - 1.0).abs() < 1e-5);
+
+    // Painting the slot bone itself onto an unweighted vertex is a no-op, not explicit weights.
+    let mut t =
+        WeightBrushTarget::from_document(&r.doc, r.mesh, r.root, WeightPaintMode::Add).unwrap();
+    t.stamp(&one_dab(at, 1.0));
+    assert!(t.changed().is_empty());
+
+    // A raw target with no implicit bone keeps the old behaviour (weight appears from nothing).
+    let mut raw =
+        WeightBrushTarget::new(vec![Vec2::ZERO], &[], &[], r.a, WeightPaintMode::Add, None);
+    raw.stamp(&one_dab(Vec2::ZERO, 1.0));
+    assert_eq!(raw.weights()[0].0, vec![(r.a, 1.0)]);
+}
+
+#[test]
+fn raw_target_errors_instead_of_silently_finishing() {
+    use petunia_paint::BrushTarget;
+    let r = rig(true, None);
+    let mut raw =
+        WeightBrushTarget::new(vec![Vec2::ZERO], &[], &[], r.a, WeightPaintMode::Add, None);
+    raw.stamp(&one_dab(Vec2::ZERO, 1.0));
+    assert_eq!(raw.finish(&r.doc).unwrap_err(), PlanError::NoMesh);
+    assert!(raw.finish_for(r.mesh).is_some());
+    assert!(raw.clone().with_positions(vec![Vec2::ZERO; 3]).is_err());
+    assert!(raw.with_positions(vec![Vec2::ONE]).is_ok());
+}
+
+#[test]
+fn exclude_bones_and_root_are_skipped() {
+    let mut r = rig(true, None);
+    // Give the root a length so it is a candidate by default.
+    let sk = r.doc.skeletons.get_mut(&r.mesh.skeleton).unwrap();
+    sk.bones.get_mut(&r.root).unwrap().length = 40.0;
+    let plan = plan_auto_weights(&r.doc, r.mesh, &AutoWeightOptions::default()).unwrap();
+    let used = weighted_bones(&plan.command.unwrap());
+    assert!(!used.contains(&r.root), "root skipped by default");
+    assert!(used.contains(&r.a) && used.contains(&r.b));
+
+    let opts = AutoWeightOptions {
+        exclude_bones: [r.b].into(),
+        ..Default::default()
+    };
+    let used = weighted_bones(
+        &plan_auto_weights(&r.doc, r.mesh, &opts)
+            .unwrap()
+            .command
+            .unwrap(),
+    );
+    assert!(used.contains(&r.a) && !used.contains(&r.b) && !used.contains(&r.root));
+
+    // Naming the root explicitly includes it.
+    let opts = AutoWeightOptions {
+        selected_bones: Some([r.root, r.a].into()),
+        ..Default::default()
+    };
+    let used = weighted_bones(
+        &plan_auto_weights(&r.doc, r.mesh, &opts)
+            .unwrap()
+            .command
+            .unwrap(),
+    );
+    assert!(used.contains(&r.root));
 }

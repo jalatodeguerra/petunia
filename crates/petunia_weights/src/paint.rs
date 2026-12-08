@@ -8,6 +8,7 @@ use petunia_core::id::BoneId;
 use petunia_core::skeleton::VertexWeights;
 use petunia_paint::{BrushTarget, Dab};
 
+use crate::heat::WeightError;
 use crate::mesh::{MeshData, MeshRef, PlanError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,16 +43,22 @@ pub struct WeightBrushTarget {
     /// Target weight for add / subtract / replace, `0..=1` (default 1).
     pub value: f32,
     pub locked: BTreeSet<BoneId>,
+    /// The bone an unweighted vertex follows (the slot bone): an empty weight list counts as
+    /// `(implicit_bone, 1.0)` while painting and smoothing.
+    implicit_bone: Option<BoneId>,
 }
 
 impl WeightBrushTarget {
     /// A target over raw data. `existing` is empty (unweighted) or one entry per vertex.
+    /// `implicit_bone` is the bone an unweighted vertex follows, if any; painting moves mass
+    /// away from it instead of creating weight.
     pub fn new(
         positions: Vec<Vec2>,
         indices: &[u32],
         existing: &[VertexWeights],
         bone: BoneId,
         mode: WeightPaintMode,
+        implicit_bone: Option<BoneId>,
     ) -> Self {
         let n = positions.len();
         let mut nb: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); n];
@@ -79,6 +86,7 @@ impl WeightBrushTarget {
             mode,
             value: 1.0,
             locked: BTreeSet::new(),
+            implicit_bone,
         }
     }
 
@@ -99,16 +107,25 @@ impl WeightBrushTarget {
             &data.weights,
             bone,
             mode,
+            Some(data.slot_bone),
         );
         t.mesh = Some(data);
         Ok(t)
     }
 
     /// Replace the vertex positions the brush hits (for example screen-space positions).
-    pub fn with_positions(mut self, positions: Vec<Vec2>) -> Self {
-        assert_eq!(positions.len(), self.positions.len(), "vertex count");
+    ///
+    /// Fails if the number of positions differs from the vertex count.
+    pub fn with_positions(mut self, positions: Vec<Vec2>) -> Result<Self, PlanError> {
+        if positions.len() != self.positions.len() {
+            return Err(PlanError::Weights(WeightError::BadMesh(format!(
+                "{} positions for {} vertices",
+                positions.len(),
+                self.positions.len()
+            ))));
+        }
         self.positions = positions;
-        self
+        Ok(self)
     }
 
     pub fn with_locked(mut self, locked: BTreeSet<BoneId>) -> Self {
@@ -140,14 +157,18 @@ impl WeightBrushTarget {
     /// End the stroke: one `SetWeights` with only the changed vertices, or `None` if nothing
     /// changed. When built from a document and the mesh's bind pose lacks the painted bone, the
     /// `SetWeights` follows a `SetMeshBind` in a `Transaction`.
-    pub fn finish(&self, doc: &Document) -> Option<Command> {
+    ///
+    /// Fails with [`PlanError::NoMesh`] for a target built with [`new`](Self::new), which has no
+    /// mesh attachment; use [`finish_for`](Self::finish_for) there.
+    pub fn finish(&self, doc: &Document) -> Result<Option<Command>, PlanError> {
+        let Some(mesh) = self.mesh.as_ref() else {
+            return Err(PlanError::NoMesh);
+        };
         let changes = self.changed();
         if changes.is_empty() {
-            return None;
+            return Ok(None);
         }
-        self.mesh
-            .as_ref()
-            .map(|m| m.weights_command(doc, "Paint weights", changes))
+        Ok(Some(mesh.weights_command(doc, "Paint weights", changes)))
     }
 
     /// Like [`finish`](Self::finish) but without a document: always a bare `SetWeights` for
@@ -166,6 +187,27 @@ impl WeightBrushTarget {
         })
     }
 
+    /// Weights of vertex `v` as painting sees them: an unweighted vertex follows the implicit
+    /// bone with weight 1. The flag says the weights were implicit.
+    fn effective(&self, v: usize) -> (VertexWeights, bool) {
+        let w = &self.weights[v];
+        match self.implicit_bone {
+            Some(b) if w.0.is_empty() => (VertexWeights(vec![(b, 1.0)]), true),
+            _ => (w.clone(), false),
+        }
+    }
+
+    /// Don't turn an unweighted vertex into explicit weights that say the same thing.
+    fn keep_implicit(&self, implicit: bool, new: VertexWeights) -> Option<VertexWeights> {
+        if implicit {
+            let ib = self.implicit_bone?;
+            if new.0.len() == 1 && new.0[0].0 == ib {
+                return None;
+            }
+        }
+        Some(new)
+    }
+
     fn locked_sum(&self, w: &VertexWeights) -> f32 {
         w.0.iter()
             .filter(|(b, _)| self.locked.contains(b))
@@ -177,7 +219,8 @@ impl WeightBrushTarget {
         if self.locked.contains(&self.bone) {
             return None;
         }
-        let cur = &self.weights[v];
+        let (cur, implicit) = self.effective(v);
+        let cur = &cur;
         let free_mass = 1.0 - self.locked_sum(cur);
         if free_mass <= 1e-6 {
             return None;
@@ -226,11 +269,12 @@ impl WeightBrushTarget {
             out.push((self.bone, new_b));
         }
         out.sort_by_key(|(b, _)| *b);
-        Some(VertexWeights(out).normalized())
+        self.keep_implicit(implicit, VertexWeights(out).normalized())
     }
 
     fn smooth_vertex(&self, v: usize, cov: f32) -> Option<VertexWeights> {
-        let cur = &self.weights[v];
+        let (cur, implicit) = self.effective(v);
+        let cur = &cur;
         let free_mass = 1.0 - self.locked_sum(cur);
         if free_mass <= 1e-6 {
             return None;
@@ -238,7 +282,7 @@ impl WeightBrushTarget {
         let mut sum: BTreeMap<BoneId, f32> = BTreeMap::new();
         let mut count = 0.0f32;
         for u in std::iter::once(v as u32).chain(self.neighbors[v].iter().copied()) {
-            let w = &self.weights[u as usize];
+            let (w, _) = self.effective(u as usize);
             if w.0.is_empty() {
                 continue;
             }
@@ -275,7 +319,7 @@ impl WeightBrushTarget {
                 .filter(|(_, x)| *x > PRUNE),
         );
         out.sort_by_key(|(b, _)| *b);
-        Some(VertexWeights(out).normalized())
+        self.keep_implicit(implicit, VertexWeights(out).normalized())
     }
 }
 
@@ -287,7 +331,9 @@ impl BrushTarget for WeightBrushTarget {
         let mut updates: Vec<(usize, VertexWeights)> = Vec::new();
         for v in 0..self.positions.len() {
             let cov = dab.coverage_at(self.positions[v]);
-            if cov <= 0.0 {
+            // Written so that NaN coverage is skipped too.
+            #[allow(clippy::neg_cmp_op_on_partial_ord)]
+            if !(cov > 0.0) {
                 continue;
             }
             let new = match self.mode {

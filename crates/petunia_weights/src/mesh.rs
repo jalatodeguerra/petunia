@@ -24,6 +24,8 @@ pub struct MeshRef {
 pub enum PlanError {
     NotFound(String),
     NotAMesh,
+    /// The operation needs a mesh attachment, but the target was built from raw data.
+    NoMesh,
     Weights(WeightError),
 }
 
@@ -32,6 +34,7 @@ impl core::fmt::Display for PlanError {
         match self {
             PlanError::NotFound(s) => write!(f, "not found: {s}"),
             PlanError::NotAMesh => write!(f, "attachment is not a mesh"),
+            PlanError::NoMesh => write!(f, "target has no mesh attachment"),
             PlanError::Weights(e) => write!(f, "{e}"),
         }
     }

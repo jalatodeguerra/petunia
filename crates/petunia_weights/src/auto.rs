@@ -23,7 +23,9 @@ pub struct AutoWeightPlan {
 }
 
 /// Compute automatic weights for the mesh and build the command. Candidate bones are the
-/// skeleton's bones; zero-length bones are skipped unless named in `opts.selected_bones`.
+/// skeleton's bones; zero-length bones are skipped unless named in `opts.selected_bones`, bones in
+/// `opts.exclude_bones` are always skipped, and the skeleton's root bone is skipped unless it is
+/// named in `opts.selected_bones` or is the only candidate.
 pub fn plan_auto_weights(
     doc: &Document,
     mesh: MeshRef,
@@ -31,18 +33,16 @@ pub fn plan_auto_weights(
 ) -> Result<AutoWeightPlan, PlanError> {
     let data = MeshData::read(doc, mesh)?;
     let sk = &doc.skeletons[&mesh.skeleton];
-    let candidates: Vec<BoneId> = sk
+    let selected = |id: &BoneId| opts.selected_bones.as_ref().is_some_and(|s| s.contains(id));
+    let mut candidates: Vec<BoneId> = sk
         .bones
         .iter()
-        .filter(|(id, b)| {
-            b.length > 0.0
-                || opts
-                    .selected_bones
-                    .as_ref()
-                    .is_some_and(|s| s.contains(*id))
-        })
+        .filter(|(id, b)| !opts.exclude_bones.contains(*id) && (b.length > 0.0 || selected(id)))
         .map(|(id, _)| *id)
         .collect();
+    if candidates.len() > 1 {
+        candidates.retain(|id| *id != sk.root_bone || selected(id));
+    }
     // Locked bones that already carry weight stay in the picture as fixed mass.
     let segments = data.bone_segments(doc, candidates);
     let res = solve_auto_weights(

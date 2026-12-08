@@ -49,6 +49,10 @@ pub struct AutoWeightOptions {
     pub locked_bones: BTreeSet<BoneId>,
     /// Weights below this (after normalizing) are dropped.
     pub min_weight: f32,
+    /// Bones that never receive weight from [`plan_auto_weights`](crate::plan_auto_weights),
+    /// even if named in `selected_bones`. (Unlike `locked_bones`, their existing weights are
+    /// not treated as fixed mass.)
+    pub exclude_bones: BTreeSet<BoneId>,
 }
 
 impl Default for AutoWeightOptions {
@@ -58,6 +62,7 @@ impl Default for AutoWeightOptions {
             selected_bones: None,
             locked_bones: BTreeSet::new(),
             min_weight: 0.01,
+            exclude_bones: BTreeSet::new(),
         }
     }
 }
@@ -400,7 +405,7 @@ pub fn solve_auto_weights(
     // One solve per bone that is anyone's nearest bone.
     let mut raw: Vec<Vec<f32>> = vec![vec![0.0; free.len()]; n];
     let max_iter = (4 * n).clamp(500, 20_000);
-    let mut diverged = false;
+    let (mut failed, mut solved) = (0usize, 0usize);
     for (bi, _) in free.iter().enumerate() {
         let rhs: Vec<f64> = (0..n)
             .map(|v| match nearest[v] {
@@ -413,14 +418,18 @@ pub fn solve_auto_weights(
         }
         let (x, rep) = conjugate_gradient(&a, &rhs, 1e-9, max_iter);
         if !rep.converged || x.iter().any(|v| !v.is_finite()) {
-            diverged = true;
-            break;
+            // Leave this bone out; the others keep their solutions. Vertices left with no heat
+            // fall back individually.
+            failed += 1;
+            continue;
         }
+        solved += 1;
         for v in 0..n {
             raw[v][bi] = x[v].max(0.0) as f32;
         }
     }
-    if diverged {
+    if failed > 0 && solved == 0 {
+        // No bone converged: nothing usable, everything falls back.
         unsolvable.iter_mut().for_each(|u| *u = true);
     }
 
