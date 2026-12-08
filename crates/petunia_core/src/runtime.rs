@@ -692,187 +692,187 @@ pub fn compile_rig_with(
                      att: &Attachment|
      -> Result<(CompiledAttachment, Vec<CelId>), CompileError> {
         let slot_bone_dense = index[&sk.slots[&slot].bone];
-            let lowered = match att {
-                Attachment::Sprite {
-                    asset,
-                    region,
-                    pivot,
-                    local_transform,
-                    ..
-                } => (
-                    CompiledAttachmentKind::Sprite {
-                        region: region_for(CelSource::Asset {
+        let lowered = match att {
+            Attachment::Sprite {
+                asset,
+                region,
+                pivot,
+                local_transform,
+                ..
+            } => (
+                CompiledAttachmentKind::Sprite {
+                    region: region_for(CelSource::Asset {
+                        asset: *asset,
+                        region: *region,
+                        frame: None,
+                    }),
+                    pivot: *pivot,
+                },
+                *local_transform,
+                Vec::new(),
+            ),
+            Attachment::Sequence {
+                cels,
+                local_transform,
+                ..
+            } => {
+                let mut out = Vec::with_capacity(cels.len());
+                let mut ids = Vec::with_capacity(cels.len());
+                for (cid, cel) in cels {
+                    // Linked cels (same source) share one region; the frame hint is not part of identity.
+                    let src = match &cel.source {
+                        CelSource::Asset { asset, region, .. } => CelSource::Asset {
                             asset: *asset,
                             region: *region,
                             frame: None,
-                        }),
-                        pivot: *pivot,
-                    },
-                    *local_transform,
-                    Vec::new(),
-                ),
-                Attachment::Sequence {
-                    cels,
-                    local_transform,
-                    ..
-                } => {
-                    let mut out = Vec::with_capacity(cels.len());
-                    let mut ids = Vec::with_capacity(cels.len());
-                    for (cid, cel) in cels {
-                        // Linked cels (same source) share one region; the frame hint is not part of identity.
-                        let src = match &cel.source {
-                            CelSource::Asset { asset, region, .. } => CelSource::Asset {
-                                asset: *asset,
-                                region: *region,
-                                frame: None,
-                            },
-                            other => other.clone(),
-                        };
-                        out.push(CompiledCel {
-                            region: region_for(src),
-                            offset: cel.offset,
-                        });
-                        ids.push(*cid);
-                    }
-                    (
-                        CompiledAttachmentKind::Sequence { cels: out },
-                        *local_transform,
-                        ids,
-                    )
-                }
-                Attachment::Mesh {
-                    asset,
-                    region,
-                    vertices,
-                    uvs,
-                    indices,
-                    hull,
-                    weights,
-                    bind,
-                    local_transform,
-                    ..
-                } => {
-                    if let Some(reason) = crate::doc::validate::attachment_problem(att) {
-                        return Err(CompileError::InvalidMesh {
-                            slot,
-                            attachment: aid,
-                            reason,
-                        });
-                    }
-                    let mut mesh = CompiledMesh {
-                        region: region_for(CelSource::Asset {
-                            asset: *asset,
-                            region: *region,
-                            frame: None,
-                        }),
-                        vertices: vertices.clone(),
-                        uvs: uvs.clone(),
-                        indices: indices.clone(),
-                        hull: *hull,
-                        bind_bones: Vec::new(),
-                        bind_mats: Vec::new(),
-                        weight_start: Vec::new(),
-                        weights: Vec::new(),
+                        },
+                        other => other.clone(),
                     };
-                    if !weights.is_empty() {
-                        // Bind entries are added on first use, in vertex order.
-                        // Keyed by (dense bone, rigid): the rigid identity entry of the slot bone (for
-                        // vertices without influences) is distinct from a real bind entry of that
-                        // same bone, whose matrix is `inverse_bind * slot_bone_world`.
-                        let mut bind_slot: BTreeMap<(u16, bool), u16> = BTreeMap::new();
-                        mesh.weight_start.push(0);
-                        for (vi, w) in weights.iter().enumerate() {
-                            let mut kept: Vec<(BoneId, f32)> = w.normalized().0;
-                            for (b, _) in &kept {
-                                if !sk.bones.contains_key(b) {
-                                    return Err(CompileError::MeshDanglingBone {
-                                        slot,
-                                        attachment: aid,
-                                        bone: *b,
-                                    });
-                                }
-                            }
-                            if kept.len() > max_inf {
-                                // Largest first; ties by bone id (kept is sorted by id, sort is stable).
-                                kept.sort_by(|a, b| b.1.total_cmp(&a.1));
-                                let dropped: f32 = kept[max_inf..].iter().map(|(_, w)| *w).sum();
-                                kept.truncate(max_inf);
-                                if dropped > INFLUENCE_LOSS_WARN {
-                                    warnings.push(CompileWarning::InfluencesTruncated {
-                                        slot,
-                                        attachment: aid,
-                                        vertex: vi as u32,
-                                        lost: dropped,
-                                    });
-                                }
-                                let sum: f32 = kept.iter().map(|(_, w)| *w).sum();
-                                for e in &mut kept {
-                                    e.1 /= sum;
-                                }
-                                kept.sort_by_key(|(b, _)| *b);
-                            }
-                            if kept.is_empty() {
-                                // Unbound vertex: follows the slot bone with an identity bind.
-                                let e =
-                                    *bind_slot.entry((slot_bone_dense, true)).or_insert_with(|| {
-                                        mesh.bind_bones.push(slot_bone_dense);
-                                        mesh.bind_mats.push(Affine2::IDENTITY);
-                                        (mesh.bind_bones.len() - 1) as u16
-                                    });
-                                mesh.weights.push(MeshWeight {
-                                    bind: e,
-                                    weight: 1.0,
+                    out.push(CompiledCel {
+                        region: region_for(src),
+                        offset: cel.offset,
+                    });
+                    ids.push(*cid);
+                }
+                (
+                    CompiledAttachmentKind::Sequence { cels: out },
+                    *local_transform,
+                    ids,
+                )
+            }
+            Attachment::Mesh {
+                asset,
+                region,
+                vertices,
+                uvs,
+                indices,
+                hull,
+                weights,
+                bind,
+                local_transform,
+                ..
+            } => {
+                if let Some(reason) = crate::doc::validate::attachment_problem(att) {
+                    return Err(CompileError::InvalidMesh {
+                        slot,
+                        attachment: aid,
+                        reason,
+                    });
+                }
+                let mut mesh = CompiledMesh {
+                    region: region_for(CelSource::Asset {
+                        asset: *asset,
+                        region: *region,
+                        frame: None,
+                    }),
+                    vertices: vertices.clone(),
+                    uvs: uvs.clone(),
+                    indices: indices.clone(),
+                    hull: *hull,
+                    bind_bones: Vec::new(),
+                    bind_mats: Vec::new(),
+                    weight_start: Vec::new(),
+                    weights: Vec::new(),
+                };
+                if !weights.is_empty() {
+                    // Bind entries are added on first use, in vertex order.
+                    // Keyed by (dense bone, rigid): the rigid identity entry of the slot bone (for
+                    // vertices without influences) is distinct from a real bind entry of that
+                    // same bone, whose matrix is `inverse_bind * slot_bone_world`.
+                    let mut bind_slot: BTreeMap<(u16, bool), u16> = BTreeMap::new();
+                    mesh.weight_start.push(0);
+                    for (vi, w) in weights.iter().enumerate() {
+                        let mut kept: Vec<(BoneId, f32)> = w.normalized().0;
+                        for (b, _) in &kept {
+                            if !sk.bones.contains_key(b) {
+                                return Err(CompileError::MeshDanglingBone {
+                                    slot,
+                                    attachment: aid,
+                                    bone: *b,
                                 });
                             }
-                            for (b, wt) in kept {
-                                let Some(inv) = bind
-                                    .as_ref()
-                                    .and_then(|bd| bd.inverse_binds.get(&b).map(|m| (bd, m)))
-                                else {
-                                    return Err(CompileError::MeshMissingBind {
-                                        slot,
-                                        attachment: aid,
-                                        bone: b,
-                                    });
-                                };
-                                let dense = index[&b];
-                                let e = *bind_slot.entry((dense, false)).or_insert_with(|| {
-                                    mesh.bind_bones.push(dense);
-                                    mesh.bind_mats.push(*inv.1 * inv.0.slot_bone_world);
+                        }
+                        if kept.len() > max_inf {
+                            // Largest first; ties by bone id (kept is sorted by id, sort is stable).
+                            kept.sort_by(|a, b| b.1.total_cmp(&a.1));
+                            let dropped: f32 = kept[max_inf..].iter().map(|(_, w)| *w).sum();
+                            kept.truncate(max_inf);
+                            if dropped > INFLUENCE_LOSS_WARN {
+                                warnings.push(CompileWarning::InfluencesTruncated {
+                                    slot,
+                                    attachment: aid,
+                                    vertex: vi as u32,
+                                    lost: dropped,
+                                });
+                            }
+                            let sum: f32 = kept.iter().map(|(_, w)| *w).sum();
+                            for e in &mut kept {
+                                e.1 /= sum;
+                            }
+                            kept.sort_by_key(|(b, _)| *b);
+                        }
+                        if kept.is_empty() {
+                            // Unbound vertex: follows the slot bone with an identity bind.
+                            let e =
+                                *bind_slot.entry((slot_bone_dense, true)).or_insert_with(|| {
+                                    mesh.bind_bones.push(slot_bone_dense);
+                                    mesh.bind_mats.push(Affine2::IDENTITY);
                                     (mesh.bind_bones.len() - 1) as u16
                                 });
-                                mesh.weights.push(MeshWeight {
-                                    bind: e,
-                                    weight: wt,
-                                });
-                            }
-                            mesh.weight_start.push(mesh.weights.len() as u32);
+                            mesh.weights.push(MeshWeight {
+                                bind: e,
+                                weight: 1.0,
+                            });
                         }
+                        for (b, wt) in kept {
+                            let Some(inv) = bind
+                                .as_ref()
+                                .and_then(|bd| bd.inverse_binds.get(&b).map(|m| (bd, m)))
+                            else {
+                                return Err(CompileError::MeshMissingBind {
+                                    slot,
+                                    attachment: aid,
+                                    bone: b,
+                                });
+                            };
+                            let dense = index[&b];
+                            let e = *bind_slot.entry((dense, false)).or_insert_with(|| {
+                                mesh.bind_bones.push(dense);
+                                mesh.bind_mats.push(*inv.1 * inv.0.slot_bone_world);
+                                (mesh.bind_bones.len() - 1) as u16
+                            });
+                            mesh.weights.push(MeshWeight {
+                                bind: e,
+                                weight: wt,
+                            });
+                        }
+                        mesh.weight_start.push(mesh.weights.len() as u32);
                     }
-                    (
-                        CompiledAttachmentKind::Mesh(Box::new(mesh)),
-                        *local_transform,
-                        Vec::new(),
-                    )
                 }
-                Attachment::Hitbox { name, points, .. } => {
-                    if let Some(reason) = crate::doc::validate::attachment_problem(att) {
-                        return Err(CompileError::InvalidMesh {
-                            slot,
-                            attachment: aid,
-                            reason,
-                        });
-                    }
-                    (
-                        CompiledAttachmentKind::Hitbox {
-                            name: name.clone(),
-                            points: points.clone(),
-                        },
-                        Transform2D::IDENTITY,
-                        Vec::new(),
-                    )
+                (
+                    CompiledAttachmentKind::Mesh(Box::new(mesh)),
+                    *local_transform,
+                    Vec::new(),
+                )
+            }
+            Attachment::Hitbox { name, points, .. } => {
+                if let Some(reason) = crate::doc::validate::attachment_problem(att) {
+                    return Err(CompileError::InvalidMesh {
+                        slot,
+                        attachment: aid,
+                        reason,
+                    });
                 }
-            };
+                (
+                    CompiledAttachmentKind::Hitbox {
+                        name: name.clone(),
+                        points: points.clone(),
+                    },
+                    Transform2D::IDENTITY,
+                    Vec::new(),
+                )
+            }
+        };
         let (kind, tf, cels) = lowered;
         finite(tf.is_finite(), || "attachment transform".into())?;
         Ok((

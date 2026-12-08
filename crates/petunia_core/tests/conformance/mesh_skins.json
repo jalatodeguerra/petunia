@@ -1,0 +1,1210 @@
+{
+  "format_version": [
+    2,
+    2
+  ],
+  "rig": {
+    "name": "test",
+    "pixels_per_unit": 1.0,
+    "bones": [
+      {
+        "name": "root",
+        "parent": null,
+        "rest": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 0.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "spine",
+        "parent": 0,
+        "rest": {
+          "x": 0.0,
+          "y": 10.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 12.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "arm",
+        "parent": 1,
+        "rest": {
+          "x": 6.0,
+          "y": 10.0,
+          "rotation": 0.2,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 10.0,
+        "inherit": "normal"
+      },
+      {
+        "name": "hand",
+        "parent": 2,
+        "rest": {
+          "x": 10.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "length": 6.0,
+        "inherit": "normal"
+      }
+    ],
+    "slots": [
+      {
+        "name": "body",
+        "bone": 0,
+        "default_attachment": 1,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "arm",
+        "bone": 2,
+        "default_attachment": 2,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "head",
+        "bone": 1,
+        "default_attachment": 3,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      },
+      {
+        "name": "hat",
+        "bone": 1,
+        "default_attachment": 4,
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "blend": "normal",
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
+      }
+    ],
+    "attachments": [
+      {
+        "slot": 0,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "hitbox",
+          "name": "torso",
+          "points": [
+            [
+              -6.0,
+              0.0
+            ],
+            [
+              6.0,
+              0.0
+            ],
+            [
+              5.0,
+              14.0
+            ],
+            [
+              -5.0,
+              14.0
+            ]
+          ]
+        }
+      },
+      {
+        "slot": 0,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "mesh",
+          "region": 0,
+          "vertices": [
+            [
+              -8.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              8.0,
+              0.0
+            ],
+            [
+              -8.0,
+              12.0
+            ],
+            [
+              0.0,
+              12.0
+            ],
+            [
+              8.0,
+              12.0
+            ]
+          ],
+          "uvs": [
+            [
+              0.0,
+              1.0
+            ],
+            [
+              0.5,
+              1.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              0.5,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ]
+          ],
+          "indices": [
+            0,
+            1,
+            4,
+            0,
+            4,
+            3,
+            1,
+            2,
+            5,
+            1,
+            5,
+            4
+          ],
+          "hull": 6,
+          "bind_bones": [
+            0,
+            1
+          ],
+          "bind_mats": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              -10.0
+            ]
+          ],
+          "weights": [
+            [
+              [
+                0,
+                1.0
+              ]
+            ],
+            [
+              [
+                0,
+                1.0
+              ]
+            ],
+            [
+              [
+                0,
+                1.0
+              ]
+            ],
+            [
+              [
+                0,
+                0.5
+              ],
+              [
+                1,
+                0.5
+              ]
+            ],
+            [
+              [
+                0,
+                0.25
+              ],
+              [
+                1,
+                0.75
+              ]
+            ],
+            [
+              [
+                1,
+                1.0
+              ]
+            ]
+          ]
+        }
+      },
+      {
+        "slot": 1,
+        "transform": {
+          "x": 1.0,
+          "y": 0.5,
+          "rotation": 0.1,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "mesh",
+          "region": 1,
+          "vertices": [
+            [
+              0.0,
+              -2.0
+            ],
+            [
+              12.0,
+              -2.0
+            ],
+            [
+              12.0,
+              2.0
+            ],
+            [
+              0.0,
+              2.0
+            ]
+          ],
+          "uvs": [
+            [
+              0.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0
+            ]
+          ],
+          "indices": [
+            0,
+            1,
+            2,
+            0,
+            2,
+            3
+          ],
+          "hull": 4,
+          "bind_bones": [
+            2,
+            3
+          ],
+          "bind_mats": [
+            [
+              1.0,
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0,
+              0.0,
+              1.0,
+              -10.0,
+              -0.0000019073486
+            ]
+          ],
+          "weights": [
+            [
+              [
+                0,
+                1.0
+              ]
+            ],
+            [
+              [
+                1,
+                0.7
+              ],
+              [
+                0,
+                0.3
+              ]
+            ],
+            [
+              [
+                1,
+                0.7
+              ],
+              [
+                0,
+                0.3
+              ]
+            ],
+            [
+              [
+                0,
+                1.0
+              ]
+            ]
+          ]
+        }
+      },
+      {
+        "slot": 2,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sprite",
+          "region": 2,
+          "pivot": [
+            8.0,
+            16.0
+          ]
+        }
+      },
+      {
+        "slot": 3,
+        "transform": {
+          "x": 0.0,
+          "y": 0.0,
+          "rotation": 0.0,
+          "scale_x": 1.0,
+          "scale_y": 1.0,
+          "shear_x": 0.0,
+          "shear_y": 0.0
+        },
+        "kind": {
+          "type": "sequence",
+          "cels": []
+        }
+      }
+    ],
+    "draw_order": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "constraints": [],
+    "events": [],
+    "skins": [
+      {
+        "name": "red",
+        "attachments": [
+          {
+            "attachment": 1,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "rotation": 0.0,
+              "scale_x": 1.0,
+              "scale_y": 1.0,
+              "shear_x": 0.0,
+              "shear_y": 0.0
+            },
+            "kind": {
+              "type": "mesh",
+              "region": 3,
+              "vertices": [
+                [
+                  -8.0,
+                  0.0
+                ],
+                [
+                  8.0,
+                  0.0
+                ],
+                [
+                  10.0,
+                  10.0
+                ],
+                [
+                  0.0,
+                  16.0
+                ],
+                [
+                  -10.0,
+                  10.0
+                ]
+              ],
+              "uvs": [
+                [
+                  0.1,
+                  1.0
+                ],
+                [
+                  0.9,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.375
+                ],
+                [
+                  0.5,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.375
+                ]
+              ],
+              "indices": [
+                0,
+                1,
+                2,
+                0,
+                2,
+                4,
+                2,
+                3,
+                4
+              ],
+              "hull": 5,
+              "bind_bones": [
+                0,
+                1
+              ],
+              "bind_mats": [
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  -10.0
+                ]
+              ],
+              "weights": [
+                [
+                  [
+                    0,
+                    1.0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    1.0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    0.4
+                  ],
+                  [
+                    1,
+                    0.6
+                  ]
+                ],
+                [
+                  [
+                    1,
+                    1.0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    0.4
+                  ],
+                  [
+                    1,
+                    0.6
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "attachment": 3,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "rotation": 0.0,
+              "scale_x": 1.0,
+              "scale_y": 1.0,
+              "shear_x": 0.0,
+              "shear_y": 0.0
+            },
+            "kind": {
+              "type": "sprite",
+              "region": 4,
+              "pivot": [
+                8.0,
+                16.0
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "tall",
+        "attachments": [
+          {
+            "attachment": 2,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "rotation": 0.0,
+              "scale_x": 1.0,
+              "scale_y": 1.0,
+              "shear_x": 0.0,
+              "shear_y": 0.0
+            },
+            "kind": {
+              "type": "mesh",
+              "region": 5,
+              "vertices": [
+                [
+                  0.0,
+                  -3.0
+                ],
+                [
+                  18.0,
+                  -3.0
+                ],
+                [
+                  18.0,
+                  3.0
+                ],
+                [
+                  0.0,
+                  3.0
+                ]
+              ],
+              "uvs": [
+                [
+                  0.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  1.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ]
+              ],
+              "indices": [
+                0,
+                1,
+                2,
+                0,
+                2,
+                3
+              ],
+              "hull": 4,
+              "bind_bones": [
+                2,
+                3
+              ],
+              "bind_mats": [
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  0.0
+                ],
+                [
+                  1.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  -10.0,
+                  -0.0000019073486
+                ]
+              ],
+              "weights": [
+                [
+                  [
+                    0,
+                    1.0
+                  ]
+                ],
+                [
+                  [
+                    1,
+                    1.0
+                  ]
+                ],
+                [
+                  [
+                    1,
+                    1.0
+                  ]
+                ],
+                [
+                  [
+                    0,
+                    1.0
+                  ]
+                ]
+              ]
+            }
+          },
+          {
+            "attachment": 4,
+            "transform": {
+              "x": 0.0,
+              "y": 0.0,
+              "rotation": 0.0,
+              "scale_x": 1.0,
+              "scale_y": 1.0,
+              "shear_x": 0.0,
+              "shear_y": 0.0
+            },
+            "kind": {
+              "type": "sprite",
+              "region": 6,
+              "pivot": [
+                8.0,
+                0.0
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "clips": [
+    {
+      "name": "sway",
+      "duration": 6000,
+      "looping": true,
+      "bone_tracks": [
+        {
+          "bone": 0,
+          "channel": "x",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 4.0,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "bone": 3,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 0.8,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "bone": 2,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": -0.2,
+              "curve": "linear"
+            },
+            {
+              "time": 3000,
+              "value": 0.5,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": -0.2,
+              "curve": "linear"
+            }
+          ]
+        },
+        {
+          "bone": 1,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": 0.0,
+              "curve": "linear"
+            },
+            {
+              "time": 3000,
+              "value": 0.35,
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": 0.0,
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "attachment_tracks": [],
+      "color_tracks": [
+        {
+          "slot": 2,
+          "keys": [
+            {
+              "time": 0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ],
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": [
+                1.0,
+                0.5,
+                0.25,
+                0.5
+              ],
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "cel_tracks": [],
+      "deform_tracks": [
+        {
+          "slot": 0,
+          "attachment": 1,
+          "keys": [
+            {
+              "time": 0,
+              "value": [
+                [
+                  -0.0,
+                  0.0
+                ],
+                [
+                  -0.0,
+                  0.0
+                ],
+                [
+                  -0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ]
+              ],
+              "curve": "linear"
+            },
+            {
+              "time": 3000,
+              "value": [
+                [
+                  -3.75,
+                  0.75
+                ],
+                [
+                  -2.25,
+                  0.75
+                ],
+                [
+                  -0.75,
+                  0.75
+                ],
+                [
+                  0.75,
+                  0.75
+                ],
+                [
+                  2.25,
+                  0.75
+                ],
+                [
+                  3.75,
+                  0.75
+                ]
+              ],
+              "curve": "linear"
+            },
+            {
+              "time": 6000,
+              "value": [
+                [
+                  -0.0,
+                  0.0
+                ],
+                [
+                  -0.0,
+                  0.0
+                ],
+                [
+                  -0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ]
+              ],
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "ik_mix_tracks": [],
+      "ik_softness_tracks": [],
+      "ik_flags_tracks": [],
+      "draw_order": [],
+      "events": []
+    },
+    {
+      "name": "pose",
+      "duration": 3000,
+      "looping": true,
+      "bone_tracks": [
+        {
+          "bone": 1,
+          "channel": "rotation",
+          "keys": [
+            {
+              "time": 0,
+              "value": -0.3,
+              "curve": "linear"
+            },
+            {
+              "time": 3000,
+              "value": 0.3,
+              "curve": "linear"
+            }
+          ]
+        }
+      ],
+      "attachment_tracks": [
+        {
+          "slot": 3,
+          "keys": [
+            {
+              "time": 0,
+              "value": 4,
+              "curve": "stepped"
+            },
+            {
+              "time": 1500,
+              "value": null,
+              "curve": "stepped"
+            }
+          ]
+        }
+      ],
+      "color_tracks": [],
+      "cel_tracks": [],
+      "deform_tracks": [],
+      "ik_mix_tracks": [],
+      "ik_softness_tracks": [],
+      "ik_flags_tracks": [],
+      "draw_order": [],
+      "events": []
+    }
+  ],
+  "atlas": {
+    "pages": [
+      {
+        "image_path": "conformance.atlas.png"
+      }
+    ],
+    "regions": [
+      {
+        "page": 0,
+        "rect": [
+          0,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          16,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          32,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          48,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          64,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          80,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      },
+      {
+        "page": 0,
+        "rect": [
+          96,
+          0,
+          16,
+          16
+        ],
+        "rotated": false,
+        "trim_offset": [
+          0,
+          0
+        ],
+        "original_size": [
+          16,
+          16
+        ]
+      }
+    ]
+  },
+  "bone_ids": [
+    "63cbe1e459320dd7",
+    "e6984080bab12a02",
+    "953aeb70673e29cb",
+    "73d33b666a1e21da"
+  ],
+  "ids": {
+    "bones": [
+      "63cbe1e459320dd7",
+      "e6984080bab12a02",
+      "953aeb70673e29cb",
+      "73d33b666a1e21da"
+    ],
+    "slots": [
+      "3fdabe86cbbeaa11",
+      "69c3a27688795369",
+      "eb0354df4a45b34e",
+      "8c5c906b1aeb85f8"
+    ],
+    "attachments": [
+      "225ec07a99506761",
+      "77cbc4a133c2d0f6",
+      "1a82e79b05b5faeb",
+      "df0f9924a3016430",
+      "e12e5d006cd3d6af"
+    ],
+    "skins": [
+      "538c6a0cda7326c7",
+      "acb06798004bbc2f"
+    ],
+    "clips": [
+      "e70cd6df5d49ce30",
+      "f5d81f333a1fb9e9"
+    ]
+  }
+}

@@ -3,10 +3,10 @@
 //! [`v2`] is the current writer; [`bin`] (feature `runtime-bin`) is its compact binary encoding.
 //! [`v1`] files still load: [`load_json`] reads either, picking the
 //! version from `format_version`.
-pub mod v1;
-pub mod v2;
 #[cfg(feature = "runtime-bin")]
 pub mod bin;
+pub mod v1;
+pub mod v2;
 
 use crate::runtime::{CompiledClip, CompiledRig};
 pub use v1::FormatError;

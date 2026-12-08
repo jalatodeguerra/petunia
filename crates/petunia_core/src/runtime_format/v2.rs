@@ -101,7 +101,11 @@ pub fn id_to_hex(id: u64) -> String {
 
 /// Parse a 16-hex-digit non-zero ID.
 pub fn id_from_hex(s: &str) -> Option<u64> {
-    if s.len() != 16 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if s.len() != 16
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
     u64::from_str_radix(s, 16).ok().filter(|v| *v != 0)
@@ -118,7 +122,9 @@ impl IdTable {
             .take(u16::MAX as usize + 1)
             .map(|(i, id)| (id.as_str(), i as u16))
             .collect();
-        old.iter().map(|id| by_id.get(id.as_str()).copied()).collect()
+        old.iter()
+            .map(|id| by_id.get(id.as_str()).copied())
+            .collect()
     }
 
     fn check(&self, rig: &CompiledRig, clips: usize) -> Result<(), FormatError> {
@@ -160,8 +166,16 @@ pub fn id_table(rig: &CompiledRig, clip_ids: &[u64]) -> Option<IdTable> {
     Some(IdTable {
         bones: hex(&ids.bones.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
         slots: hex(&ids.slots.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
-        attachments: hex(&ids.attachments.iter().map(|(_, a)| a.0.get()).collect::<Vec<_>>()),
-        constraints: hex(&ids.constraints.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
+        attachments: hex(&ids
+            .attachments
+            .iter()
+            .map(|(_, a)| a.0.get())
+            .collect::<Vec<_>>()),
+        constraints: hex(&ids
+            .constraints
+            .iter()
+            .map(|b| b.0.get())
+            .collect::<Vec<_>>()),
         skins: hex(&ids.skins.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
         masks: hex(&ids.masks.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
         events: hex(&ids.events.iter().map(|b| b.0.get()).collect::<Vec<_>>()),
@@ -563,42 +577,40 @@ fn v2(v: Vec2) -> [f32; 2] {
 
 fn kind_to_v2(kind: &CompiledAttachmentKind) -> AttachmentKind {
     match kind {
-            CompiledAttachmentKind::Sprite { region, pivot } => AttachmentKind::Sprite {
-                region: *region,
-                pivot: pivot.to_array(),
+        CompiledAttachmentKind::Sprite { region, pivot } => AttachmentKind::Sprite {
+            region: *region,
+            pivot: pivot.to_array(),
+        },
+        CompiledAttachmentKind::Sequence { cels } => AttachmentKind::Sequence {
+            cels: cels
+                .iter()
+                .map(|c| v1::Cel {
+                    region: c.region,
+                    offset: c.offset.to_array(),
+                })
+                .collect(),
+        },
+        CompiledAttachmentKind::Mesh(m) => AttachmentKind::Mesh {
+            region: m.region,
+            vertices: m.vertices.iter().copied().map(v2).collect(),
+            uvs: m.uvs.iter().copied().map(v2).collect(),
+            indices: m.indices.clone(),
+            hull: m.hull,
+            bind_bones: m.bind_bones.clone(),
+            bind_mats: m.bind_mats.iter().map(|b| b.to_cols_array()).collect(),
+            weights: if m.is_weighted() {
+                (0..m.vertices.len())
+                    .map(|i| m.influences(i).iter().map(|w| (w.bind, w.weight)).collect())
+                    .collect()
+            } else {
+                Vec::new()
             },
-            CompiledAttachmentKind::Sequence { cels } => AttachmentKind::Sequence {
-                cels: cels
-                    .iter()
-                    .map(|c| v1::Cel {
-                        region: c.region,
-                        offset: c.offset.to_array(),
-                    })
-                    .collect(),
-            },
-            CompiledAttachmentKind::Mesh(m) => AttachmentKind::Mesh {
-                region: m.region,
-                vertices: m.vertices.iter().copied().map(v2).collect(),
-                uvs: m.uvs.iter().copied().map(v2).collect(),
-                indices: m.indices.clone(),
-                hull: m.hull,
-                bind_bones: m.bind_bones.clone(),
-                bind_mats: m.bind_mats.iter().map(|b| b.to_cols_array()).collect(),
-                weights: if m.is_weighted() {
-                    (0..m.vertices.len())
-                        .map(|i| {
-                            m.influences(i).iter().map(|w| (w.bind, w.weight)).collect()
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-            },
-            CompiledAttachmentKind::Hitbox { name, points } => AttachmentKind::Hitbox {
-                name: name.clone(),
-                points: points.iter().copied().map(v2).collect(),
-            },
-        }
+        },
+        CompiledAttachmentKind::Hitbox { name, points } => AttachmentKind::Hitbox {
+            name: name.clone(),
+            points: points.iter().copied().map(v2).collect(),
+        },
+    }
 }
 
 pub fn rig_to_v2(rig: &CompiledRig) -> Rig {
@@ -810,7 +822,7 @@ fn kind_from_v2(kind: &AttachmentKind, nb: usize) -> Result<CompiledAttachmentKi
                 points: points.iter().map(|p| Vec2::from_array(*p)).collect(),
             }
         }
-        })
+    })
 }
 
 pub fn rig_from_v2(r: &Rig) -> Result<CompiledRig, FormatError> {
@@ -1105,7 +1117,14 @@ pub fn to_runtime_file_with_clip_ids(
     with_ids: bool,
 ) -> RuntimeFile {
     let ids = if with_ids {
-        id_table(rig, if clip_ids.len() == clips.len() { clip_ids } else { &[] })
+        id_table(
+            rig,
+            if clip_ids.len() == clips.len() {
+                clip_ids
+            } else {
+                &[]
+            },
+        )
     } else {
         None
     };
@@ -1134,11 +1153,12 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
         .map(|c| clip_from_v2(c, &rig))
         .collect::<Result<Vec<_>, _>>()?;
     let nr = f.atlas.regions.len();
-    let payloads = rig
-        .attachments
-        .iter()
-        .map(|a| &a.kind)
-        .chain(rig.skins.iter().flat_map(|s| &s.attachments).map(|e| &e.payload.kind));
+    let payloads = rig.attachments.iter().map(|a| &a.kind).chain(
+        rig.skins
+            .iter()
+            .flat_map(|s| &s.attachments)
+            .map(|e| &e.payload.kind),
+    );
     for kind in payloads {
         let regions: Vec<u32> = match kind {
             CompiledAttachmentKind::Sprite { region, .. } => vec![*region],

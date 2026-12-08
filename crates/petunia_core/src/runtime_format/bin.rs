@@ -54,8 +54,8 @@ use super::v1::{self, Curve, FormatError, bad};
 use super::v2::{
     self, Atlas, AtlasPage, AtlasRegion, Attachment, AttachmentKind, AttachmentTrack, Blend, Bone,
     BoneTrack, CelTrack, Channel, ChannelTrack, Clip, ColorTrack, Constraint, DeformTrack, Event,
-    EventDef, FlagsTrack, IdTable, Inherit, Key, MaskDef, RuntimeFile, ScalarTrack, SkinAttachmentDef,
-    SkinDef, Slot, Xform,
+    EventDef, FlagsTrack, IdTable, Inherit, Key, MaskDef, RuntimeFile, ScalarTrack,
+    SkinAttachmentDef, SkinDef, Slot, Xform,
 };
 use crate::runtime::{CompiledClip, CompiledRig};
 
@@ -141,7 +141,9 @@ impl Enc {
     }
 
     fn xform(&mut self, t: &Xform) {
-        let fields = [t.x, t.y, t.rotation, t.scale_x, t.scale_y, t.shear_x, t.shear_y];
+        let fields = [
+            t.x, t.y, t.rotation, t.scale_x, t.scale_y, t.shear_x, t.shear_y,
+        ];
         let defaults = [0.0f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0];
         let mut mask = 0u8;
         for (i, (f, d)) in fields.iter().zip(&defaults).enumerate() {
@@ -480,7 +482,8 @@ pub fn encode_file(f: &RuntimeFile) -> Vec<u8> {
             ] {
                 let ids = hex_ids(list);
                 e.len(ids.len());
-                ids.iter().for_each(|i| e.b.extend_from_slice(&i.to_le_bytes()));
+                ids.iter()
+                    .for_each(|i| e.b.extend_from_slice(&i.to_le_bytes()));
             }
         })
     });
@@ -488,7 +491,8 @@ pub fn encode_file(f: &RuntimeFile) -> Vec<u8> {
         e.section(|e| {
             let ids = hex_ids(l);
             e.len(ids.len());
-            ids.iter().for_each(|i| e.b.extend_from_slice(&i.to_le_bytes()));
+            ids.iter()
+                .for_each(|i| e.b.extend_from_slice(&i.to_le_bytes()));
         })
     });
     let mut flags = 0u32;
@@ -526,12 +530,7 @@ pub fn encode_file(f: &RuntimeFile) -> Vec<u8> {
 }
 
 /// Encode a compiled rig and clips (the binary counterpart of [`v2::to_runtime_file`]).
-pub fn encode(
-    rig: &CompiledRig,
-    clips: &[CompiledClip],
-    atlas: Atlas,
-    with_ids: bool,
-) -> Vec<u8> {
+pub fn encode(rig: &CompiledRig, clips: &[CompiledClip], atlas: Atlas, with_ids: bool) -> Vec<u8> {
     encode_file(&v2::to_runtime_file(rig, clips, atlas, with_ids))
 }
 
@@ -709,9 +708,10 @@ impl<'a> Rd<'a> {
     /// A element count, checked against the bytes left: each element takes at least `min_bytes`.
     fn count(&mut self, min_bytes: usize) -> Result<usize, FormatError> {
         let n = self.uv()?;
-        let fits = usize::try_from(n)
-            .ok()
-            .filter(|n| n.checked_mul(min_bytes.max(1)).is_some_and(|b| b <= self.b.len()));
+        let fits = usize::try_from(n).ok().filter(|n| {
+            n.checked_mul(min_bytes.max(1))
+                .is_some_and(|b| b <= self.b.len())
+        });
         match fits {
             Some(n) => Ok(n),
             None => bad("binary: element count exceeds the remaining data"),
@@ -786,8 +786,16 @@ impl<'a> Rd<'a> {
             return bad("binary: invalid key flags");
         }
         let value = value(self)?;
-        let in_handle = if meta & 4 != 0 { Some(self.f2()?) } else { None };
-        let out_handle = if meta & 8 != 0 { Some(self.f2()?) } else { None };
+        let in_handle = if meta & 4 != 0 {
+            Some(self.f2()?)
+        } else {
+            None
+        };
+        let out_handle = if meta & 8 != 0 {
+            Some(self.f2()?)
+        } else {
+            None
+        };
         Ok(Key {
             time,
             value,
@@ -839,9 +847,7 @@ impl<'a> Rd<'a> {
                     }
                     Ok(m)
                 })?;
-                let weights = self.list(1, |r| {
-                    r.list(5, |r| Ok((r.u16()?, r.f32()?)))
-                })?;
+                let weights = self.list(1, |r| r.list(5, |r| Ok((r.u16()?, r.f32()?))))?;
                 AttachmentKind::Mesh {
                     region,
                     vertices,
@@ -1145,7 +1151,8 @@ pub fn decode_file(bytes: &[u8]) -> Result<RuntimeFile, FormatError> {
         return bad("binary: bad magic (not a Petunia runtime binary)");
     }
     let u16_at = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
-    let u32_at = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+    let u32_at =
+        |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
     let (major, minor) = (u16_at(4), u16_at(6));
     if major != MAJOR {
         return Err(FormatError::UnsupportedMajor {
@@ -1226,7 +1233,8 @@ pub fn decode_file(bytes: &[u8]) -> Result<RuntimeFile, FormatError> {
         }
         r.done()?;
     }
-    if ids.is_some() != (flags & FLAG_IDS != 0) || bone_ids.is_some() != (flags & FLAG_BONE_IDS != 0)
+    if ids.is_some() != (flags & FLAG_IDS != 0)
+        || bone_ids.is_some() != (flags & FLAG_BONE_IDS != 0)
     {
         return bad("binary: header flags do not match the sections");
     }

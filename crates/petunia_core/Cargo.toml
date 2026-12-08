@@ -15,6 +15,8 @@ authoring = ["dep:getrandom"]
 runtime-json = ["dep:serde_json"]
 # runtime_format::bin: compact binary encoding and decoding of the v2 runtime file (P2)
 runtime-bin = []
+# Golden pose outputs and comparison helpers shared by every runtime (see tests/conformance/README.md)
+conformance = ["runtime-json"]
 # sin/cos/atan2 from libm for cross-machine determinism
 libm = ["dep:libm"]
 
