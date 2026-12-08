@@ -41,16 +41,27 @@ GDScript API:
 
 | Member | |
 | --- | --- |
-| `json_path`, `animation`, `autoplay`, `speed`, `looping`, `flip_h`, `flip_v`, `pixel_snap` | exported properties (`looping` overrides the clip's own flag) |
-| `play(name) -> bool`, `stop()`, `seek(seconds)`, `is_playing()`, `get_time()` | playback |
+| `json_path`, `animation`, `skin`, `autoplay`, `speed`, `looping`, `flip_h`, `flip_v`, `pixel_snap`, `auto_reload` | exported properties (`looping` overrides the clip's own flag) |
+| `play(name) -> bool`, `stop()`, `seek(seconds)`, `is_playing()`, `get_time()` | playback on track 0 |
+| `play_track(track, name, weight = 1.0, mask = "", additive = false) -> bool`, `clear_track(track)`, `set_track_weight(track, weight)`, `get_mask_names()` | mix tracks `0..8`; a `mask` (a bone mask name from the file) restricts a track to those bones, their slots and constraints |
+| `set_skin(name)`, `set_skins(names) -> bool`, `get_skin_names()`, `get_active_skins()` | skins; `set_skins` layers several over the default skin, later ones winning |
+| `get_hitbox_names()`, `get_hitbox_polygon(name) -> PackedVector2Array` | hitbox polygons in node space with Godot axes (Y down); not tied to the slot's visible attachment |
 | `get_animation_names()`, `get_animation_duration()`, `get_bone_names()` | queries |
 | `get_bone_transform(name) -> Transform2D` | bone world transform in node space, for attaching nodes |
-| `reload()` | re-read the JSON and atlas after re-exporting |
+| `reload() -> bool` | re-read the file and atlas after re-exporting, keeping the playing state (tracks, playheads, masks, skins, flip), matched by stable IDs; a broken file is rejected and the running state kept |
 | signal `animation_event(name, int_value, float_value, string_value)` | event keys |
-| signal `animation_finished(name)` | a non-looping animation ended |
+| signal `animation_finished(name)`, `track_finished(track, name)` | a non-looping animation ended (track 0, other tracks) |
+| signal `reloaded(by_id)` | `reload()` succeeded |
 
-Exported games must include the JSON: add `*.json` to the export preset's "Filters to export
-non-resource files". Texture filtering defaults to nearest for the node.
+`json_path` takes the JSON export or the binary one (`hero.bin`: same data, a fraction of the
+size). Exported games must include them: add `*.json, *.bin` to the export preset's "Filters to
+export non-resource files". Texture filtering defaults to nearest for the node. With
+`auto_reload` the node checks the file's modification time twice a second and calls `reload()`.
+
+Meshes (skinned and deformed on the CPU by `petunia_core`) draw as triangle arrays with the
+atlas texture; clip groups draw the base on a canvas item with `CLIP_AND_DRAW` group mode and the
+clipping layers on child items, so layers are masked to the base's alpha. The demo rig has no
+meshes or clipping: see `crates/petunia_core/tests/conformance/` for rigs that do.
 
 ## Regenerate the demo assets
 
@@ -62,7 +73,7 @@ cargo run -p petunia_godot --example gen_demo
 
 ## Limits
 
-- Slot blend modes other than normal are not applied (one canvas item, one material).
+- Slot blend modes other than normal are not applied (the items share the node's material).
 - The runtime does not render to its own low-resolution buffer; use the project settings
   above (or a `SubViewport`) for pixel-perfect output.
-- Meshes, deformation and constraints beyond what `petunia_core` evaluates are not drawn.
+- A clip group costs one offscreen buffer (Godot's canvas group); keep groups few and small.
