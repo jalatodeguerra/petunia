@@ -2392,6 +2392,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "petunia_weights"
+version = "0.0.1"
+dependencies = [
+ "glam 0.34.3",
+ "petunia_core",
+ "petunia_paint",
+]
+
+[[package]]
 name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

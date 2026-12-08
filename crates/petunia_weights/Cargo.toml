@@ -1,0 +1,13 @@
+[package]
+name = "petunia_weights"
+description = "Automatic bone weights (heat diffusion) and weight painting for Petunia 2D meshes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+petunia_core = { workspace = true, features = ["authoring"] }
+petunia_paint = { path = "../petunia_paint" }
+glam.workspace = true
