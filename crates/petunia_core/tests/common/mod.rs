@@ -107,7 +107,9 @@ impl Builder {
         let uvs = (0..n)
             .map(|i| Vec2::new(i as f32 / n as f32, (i % 2) as f32))
             .collect();
-        let indices = (1..n.saturating_sub(1)).flat_map(|i| [0, i, i + 1]).collect();
+        let indices = (1..n.saturating_sub(1))
+            .flat_map(|i| [0, i, i + 1])
+            .collect();
         let skin = self.sk.default_skin;
         self.sk.skins.get_mut(&skin).unwrap().attachments.insert(
             (slot, att),

@@ -10,7 +10,7 @@ use petunia_core::clip::*;
 use petunia_core::eval::*;
 use petunia_core::id::*;
 use petunia_core::runtime::*;
-use petunia_core::skeleton::{MeshBind, VertexWeights};
+use petunia_core::skeleton::VertexWeights;
 use petunia_core::time::Ticks;
 
 mod common;
@@ -122,7 +122,14 @@ fn evaluate_performs_no_heap_allocation() {
             Keyframe::linear(Ticks(600), [0.0; 4]),
         ]),
     );
-    let off = |x: f32| vec![Vec2::new(x, 0.0), Vec2::new(0.0, x), Vec2::ZERO, Vec2::splat(x)];
+    let off = |x: f32| {
+        vec![
+            Vec2::new(x, 0.0),
+            Vec2::new(0.0, x),
+            Vec2::ZERO,
+            Vec2::splat(x),
+        ]
+    };
     clip.tracks.insert(
         TrackTarget::Deform(s3, a3),
         Track::Deform(vec![

@@ -274,12 +274,12 @@ fn sample_scalar(keys: &[Keyframe<f32>], t: f64) -> Option<f32> {
     })
 }
 
+/// Sampled deform: the base key and, when blending, the next key with its factor.
+type DeformSpan<'a> = (&'a [Vec2], Option<(&'a [Vec2], f32)>);
+
 /// The two keys around `t` and the blend factor between them (`b` is `None` outside the keys or
 /// on a stepped segment, where `a` alone applies).
-fn sample_deform(
-    keys: &[Keyframe<Vec<Vec2>>],
-    t: f64,
-) -> Option<(&[Vec2], Option<(&[Vec2], f32)>)> {
+fn sample_deform(keys: &[Keyframe<Vec<Vec2>>], t: f64) -> Option<DeformSpan<'_>> {
     let i = seg_index(keys, t);
     if keys.is_empty() {
         return None;

@@ -20,10 +20,7 @@ fn v(x: f32, y: f32) -> Vec2 {
 }
 
 fn close(a: Vec2, b: Vec2, what: &str) {
-    assert!(
-        (a - b).abs().max_element() < 1e-4,
-        "{what}: {a:?} vs {b:?}"
-    );
+    assert!((a - b).abs().max_element() < 1e-4, "{what}: {a:?} vs {b:?}");
 }
 
 fn vw(v: &[(BoneId, f32)]) -> VertexWeights {
@@ -131,7 +128,11 @@ fn posed_at_rest_gives_the_setup_vertices() {
     }
     // The same through an animation clip that holds the rest pose, and after a loop of time.
     let (rig, c, _) = rig_clip(&b, vec![hold(TrackTarget::BoneX(arm), 0.0)]);
-    close(skin(&rig, &posed(&rig, &c, 0.4), "w")[2], verts[2], "held rest");
+    close(
+        skin(&rig, &posed(&rig, &c, 0.4), "w")[2],
+        verts[2],
+        "held rest",
+    );
 }
 
 #[test]
@@ -162,7 +163,12 @@ fn weighted_and_unweighted_agree_at_rest_with_a_local_transform() {
         let skin_id = b.sk.default_skin;
         if let Some(Attachment::Mesh {
             local_transform, ..
-        }) = b.sk.skins.get_mut(&skin_id).unwrap().attachments.get_mut(&(s, a))
+        }) =
+            b.sk.skins
+                .get_mut(&skin_id)
+                .unwrap()
+                .attachments
+                .get_mut(&(s, a))
         {
             *local_transform = local;
         }
@@ -175,7 +181,11 @@ fn weighted_and_unweighted_agree_at_rest_with_a_local_transform() {
     }
     // expected: arm_world(10,0) * local * vertex
     let l = local.linear();
-    close(p[0], l * v(1.0, 0.0) + v(2.0, -1.0) + v(10.0, 0.0), "formula");
+    close(
+        p[0],
+        l * v(1.0, 0.0) + v(2.0, -1.0) + v(10.0, 0.0),
+        "formula",
+    );
 }
 
 #[test]
@@ -213,7 +223,11 @@ fn two_bone_vertex_is_the_average_of_both_bones() {
         Some(bind),
     );
     let (rig, c, _) = rig_clip(&b, vec![hold(TrackTarget::BoneY(arm), 8.0)]);
-    close(skin(&rig, &posed(&rig, &c, 0.0), "m")[0], v(10.0, 6.0), "weights");
+    close(
+        skin(&rig, &posed(&rig, &c, 0.0), "m")[0],
+        v(10.0, 6.0),
+        "weights",
+    );
 }
 
 #[test]
@@ -268,7 +282,13 @@ fn deform_rig(weighted: bool) -> (Builder, BoneId, SlotId, AttachmentId) {
     } else {
         (vec![], None)
     };
-    let (s, a) = b.mesh_slot("m", if weighted { b.root } else { arm }, tri(), weights, bind);
+    let (s, a) = b.mesh_slot(
+        "m",
+        if weighted { b.root } else { arm },
+        tri(),
+        weights,
+        bind,
+    );
     (b, arm, s, a)
 }
 
@@ -347,7 +367,11 @@ fn deform_sampling_linear_bezier_stepped_and_blending() {
     assert_eq!(at(&rig, &c, 25.0).0[0], v(0.5, 0.0));
     assert_eq!(at(&rig, &c, 100.0).0[2], v(2.0, 0.0));
     assert_eq!(at(&rig, &c, 0.0).0[1], v(0.0, 0.0));
-    assert_eq!(at(&rig, &c, 550.0).0[0], v(2.0, 0.0), "held after the last key");
+    assert_eq!(
+        at(&rig, &c, 550.0).0[0],
+        v(2.0, 0.0),
+        "held after the last key"
+    );
     // stepped
     let (rig, c, _) = mk(vec![
         key(0, 0.0, Interp::Stepped),
@@ -361,7 +385,10 @@ fn deform_sampling_linear_bezier_stepped_and_blending() {
     let early = at(&rig, &c, 10.0).0[0].x;
     assert!(early < 0.2 * 2.0 * 0.5, "ease-in: {early}");
     // key before the first: holds the first value
-    let (rig, c, _) = mk(vec![key(50, 3.0, Interp::Linear), key(100, 4.0, Interp::Linear)]);
+    let (rig, c, _) = mk(vec![
+        key(50, 3.0, Interp::Linear),
+        key(100, 4.0, Interp::Linear),
+    ]);
     assert_eq!(at(&rig, &c, 10.0).0[0], v(3.0, 0.0));
 
     // blending: override weight 0.5 from zero; additive adds weight * value; two clips mix.
@@ -379,7 +406,10 @@ fn deform_sampling_linear_bezier_stepped_and_blending() {
     assert_eq!(sample(0.5, SampleMode::Override)[0], v(2.0, 0.0));
     assert_eq!(sample(0.5, SampleMode::Additive)[0], v(2.0, 0.0));
     assert_eq!(sample(1.0, SampleMode::Override)[0], v(4.0, 0.0));
-    assert!(sample(0.0, SampleMode::Override).is_empty(), "weight 0 applies nothing");
+    assert!(
+        sample(0.0, SampleMode::Override).is_empty(),
+        "weight 0 applies nothing"
+    );
     let mut p = PoseBuffer::new(&rig);
     let mut st = InstanceState::new(2);
     let mut a1 = ClipSample::new(&c, 0.0);
@@ -541,7 +571,10 @@ fn influences_are_capped_at_four_by_default_and_reported() {
         .map(|w| (m.bind_bones[w.bind as usize], w.weight))
         .collect();
     assert_eq!(kept.len(), 4);
-    let idx: Vec<u16> = bones.iter().map(|b2| rig.bone_index(&b.sk.bones[b2].name).unwrap()).collect();
+    let idx: Vec<u16> = bones
+        .iter()
+        .map(|b2| rig.bone_index(&b.sk.bones[b2].name).unwrap())
+        .collect();
     for (i, expect) in [0.30, 0.25, 0.20, 0.15].iter().enumerate() {
         let got = kept.iter().find(|(bi, _)| *bi == idx[i]).unwrap().1;
         assert!((got - expect / 0.9).abs() < 1e-5, "bone {i}: {got}");
@@ -566,7 +599,13 @@ fn influence_cap_is_configurable_up_to_eight() {
     let eq = VertexWeights(bones.iter().map(|b| (*b, 1.0)).collect());
     mesh_for(&mut b, &bones, vec![eq.clone(), eq.clone(), eq]);
     for (cap, want) in [(1u8, 1usize), (2, 2), (4, 4), (8, 8), (200, 8), (0, 1)] {
-        let (rig, w) = compile_rig_with(&b.sk, &CompileOptions { max_influences: cap }).unwrap();
+        let (rig, w) = compile_rig_with(
+            &b.sk,
+            &CompileOptions {
+                max_influences: cap,
+            },
+        )
+        .unwrap();
         let m = compiled_mesh(&rig);
         assert!(
             (0..3).all(|i| m.influences(i).len() == want),
@@ -581,7 +620,11 @@ fn influence_cap_is_configurable_up_to_eight() {
     let mut kept: Vec<&str> = m
         .influences(0)
         .iter()
-        .map(|w| rig.bones[m.bind_bones[w.bind as usize] as usize].name.as_str())
+        .map(|w| {
+            rig.bones[m.bind_bones[w.bind as usize] as usize]
+                .name
+                .as_str()
+        })
         .collect();
     kept.sort();
     let mut by_id: Vec<(BoneId, &str)> = bones
@@ -610,7 +653,13 @@ fn capped_mesh_skins_close_to_the_uncapped_mesh() {
     mesh_for(&mut b, &bones, vec![w.clone(), w.clone(), w]);
     let tracks = vec![hold(TrackTarget::BoneRotation(bones[1]), 0.5)];
     let pose = |cap| {
-        let (rig, _) = compile_rig_with(&b.sk, &CompileOptions { max_influences: cap }).unwrap();
+        let (rig, _) = compile_rig_with(
+            &b.sk,
+            &CompileOptions {
+                max_influences: cap,
+            },
+        )
+        .unwrap();
         let sk = SkeletonId::from_u64(1);
         let mut clip = AnimationClip::new("p", sk, Ticks(60), 24.0);
         for (t, tr) in &tracks {
@@ -632,11 +681,21 @@ fn compile_rejects_bad_mesh_data() {
     let (s, a) = mesh_for(
         &mut b,
         &bones,
-        vec![vw(&[(bones[0], 1.0)]), vw(&[(bones[1], 1.0)]), vw(&[(bones[0], 1.0)])],
+        vec![
+            vw(&[(bones[0], 1.0)]),
+            vw(&[(bones[1], 1.0)]),
+            vw(&[(bones[0], 1.0)]),
+        ],
     );
     let skin_id = b.sk.default_skin;
     let edit = |b: &mut Builder, f: &dyn Fn(&mut Attachment)| {
-        f(b.sk.skins.get_mut(&skin_id).unwrap().attachments.get_mut(&(s, a)).unwrap())
+        f(b.sk
+            .skins
+            .get_mut(&skin_id)
+            .unwrap()
+            .attachments
+            .get_mut(&(s, a))
+            .unwrap())
     };
     // weight on a bone the skeleton does not have
     let ghost = BoneId::from_u64(31337);
@@ -671,7 +730,11 @@ fn empty_influence_vertices_follow_the_slot_bone() {
         "m",
         arm,
         tri(),
-        vec![vw(&[(b.root, 1.0)]), VertexWeights::default(), vw(&[(b.root, 1.0)])],
+        vec![
+            vw(&[(b.root, 1.0)]),
+            VertexWeights::default(),
+            vw(&[(b.root, 1.0)]),
+        ],
         Some(bind),
     );
     let (rig, c, _) = rig_clip(&b, vec![hold(TrackTarget::BoneY(arm), 5.0)]);
@@ -698,7 +761,10 @@ fn unweighted_mesh_compiles_without_bind_data() {
     assert!(!m.is_weighted());
     assert!(m.bind_bones.is_empty() && m.bind_mats.is_empty() && m.weights.is_empty());
     assert_eq!(m.influences(0), &[]);
-    assert_eq!((m.vertices.len(), m.uvs.len(), m.indices.len(), m.hull), (3, 3, 3, 3));
+    assert_eq!(
+        (m.vertices.len(), m.uvs.len(), m.indices.len(), m.hull),
+        (3, 3, 3, 3)
+    );
     // the id table lines up with the compiled attachment
     let ids = rig.ids.as_ref().unwrap();
     assert_eq!(ids.attachments.len(), rig.attachments.len());
@@ -754,7 +820,10 @@ fn hitboxes_compile_follow_the_bone_and_are_never_drawn() {
             Track::Attachment(vec![Keyframe::stepped(Ticks(0), None)]),
         )],
     );
-    assert_eq!(posed(&rig, &c2, 0.0).attachments[rig.slot_index("hit").unwrap() as usize], None);
+    assert_eq!(
+        posed(&rig, &c2, 0.0).attachments[rig.slot_index("hit").unwrap() as usize],
+        None
+    );
 }
 
 #[test]
@@ -832,7 +901,11 @@ fn compiled_events_and_snapshot() {
         "m",
         arm,
         tri(),
-        vec![vw(&[(b.root, 1.0)]), vw(&[(arm, 1.0)]), vw(&[(arm, 0.5), (b.root, 0.5)])],
+        vec![
+            vw(&[(b.root, 1.0)]),
+            vw(&[(arm, 1.0)]),
+            vw(&[(arm, 0.5), (b.root, 0.5)]),
+        ],
         Some(bind),
     );
     b.sk.events.insert(
@@ -844,7 +917,8 @@ fn compiled_events_and_snapshot() {
             string: "s".into(),
         },
     );
-    b.sk.events.insert(EventId::from_u64(1), EventDef::new("footstep"));
+    b.sk.events
+        .insert(EventId::from_u64(1), EventDef::new("footstep"));
     let rig = compile_rig(&b.sk).unwrap();
     // EventId order
     let names: Vec<&str> = rig.events.iter().map(|e| e.name.as_str()).collect();
@@ -867,7 +941,13 @@ fn skinning_is_deterministic() {
     let Rigs { mut b, arm } = base();
     let bind = b.sk.bind_at_rest(b.root, [b.root, arm]);
     let w = vw(&[(b.root, 0.37), (arm, 0.63)]);
-    b.mesh_slot("m", b.root, tri(), vec![w.clone(), w.clone(), w], Some(bind));
+    b.mesh_slot(
+        "m",
+        b.root,
+        tri(),
+        vec![w.clone(), w.clone(), w],
+        Some(bind),
+    );
     let (rig, c, _) = rig_clip(
         &b,
         vec![

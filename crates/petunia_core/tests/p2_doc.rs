@@ -249,10 +249,11 @@ fn malformed_meshes_are_rejected() {
         Err(CommandError::NotFound(_))
     ));
     // the document never changed
-    assert!(doc.skeletons[&fx.sk].skins[&fx.skin]
-        .attachments
-        .get(&(fx.spare, att()))
-        .is_none());
+    assert!(
+        !doc.skeletons[&fx.sk].skins[&fx.skin]
+            .attachments
+            .contains_key(&(fx.spare, att()))
+    );
     // and the good one still goes in, with weights normalized by the command
     let mut good = bad_free(&ok);
     if let Attachment::Mesh { weights, bind, .. } = &mut good {
@@ -348,7 +349,10 @@ fn set_mesh_bind_validation() {
         doc.apply(cmd(Some(only_root))),
         Err(CommandError::Invalid(_))
     ));
-    assert!(matches!(doc.apply(cmd(None)), Err(CommandError::Invalid(_))));
+    assert!(matches!(
+        doc.apply(cmd(None)),
+        Err(CommandError::Invalid(_))
+    ));
 }
 
 // ---------------------------------------------------------------- SetWeights
@@ -591,7 +595,12 @@ fn consecutive_clipping_layers_share_one_base_and_edits_that_break_it_are_reject
         );
     }
     let layers: Vec<LayerNode> = doc.skeletons[&sk].layers.clone();
-    let pos = |s: SlotId| layers.iter().position(|n| *n == LayerNode::Layer(s)).unwrap();
+    let pos = |s: SlotId| {
+        layers
+            .iter()
+            .position(|n| *n == LayerNode::Layer(s))
+            .unwrap()
+    };
     assert!(pos(fx.body) < pos(extra1) && pos(extra1) < pos(extra2));
     must(&mut doc, clip_cmd(&fx, extra1, true));
     must(&mut doc, clip_cmd(&fx, extra2, true));
@@ -822,7 +831,11 @@ fn event_keys_keep_working_without_definitions() {
             id,
         },
     );
-    assert!(doc.clips[&fx.clip].tracks.contains_key(&TrackTarget::Events));
+    assert!(
+        doc.clips[&fx.clip]
+            .tracks
+            .contains_key(&TrackTarget::Events)
+    );
     assert!(check_document(&doc).is_empty());
 }
 
@@ -1094,13 +1107,15 @@ fn mesh_weight_on_a_missing_bone_is_dropped_and_renormalized() {
         }
     }
     for c in doc.clips.values_mut() {
-        c.tracks.retain(|t, _| t.bone() != Some(fx.arm) && t.constraint().is_none());
+        c.tracks
+            .retain(|t, _| t.bone() != Some(fx.arm) && t.constraint().is_none());
     }
     let ps = problems(&doc);
     let mesh_ps: Vec<_> = ps.iter().filter(|p| p.message.contains("mesh")).collect();
     assert!(
-        mesh_ps.iter().any(|p| p.severity == Severity::Error
-            && p.message.contains("missing bones")),
+        mesh_ps
+            .iter()
+            .any(|p| p.severity == Severity::Error && p.message.contains("missing bones")),
         "{ps:?}"
     );
     assert!(mesh_ps.iter().all(|p| p.repair.is_some()));
@@ -1137,10 +1152,7 @@ fn weights_that_do_not_sum_to_one_are_renormalized() {
 #[test]
 fn weighted_bone_without_a_bind_pose_gets_one_from_the_rest_pose() {
     let (mut doc, fx) = with_mesh();
-    if let Attachment::Mesh {
-        weights, bind, ..
-    } = mesh_mut(&mut doc, &fx)
-    {
+    if let Attachment::Mesh { weights, bind, .. } = mesh_mut(&mut doc, &fx) {
         *weights = vec![vw(&[(fx.arm, 1.0)]); 4];
         *bind = None;
     }
@@ -1184,9 +1196,11 @@ fn broken_mesh_shape_is_reported_without_a_repair() {
     if let Attachment::Mesh { indices, .. } = mesh_mut(&mut doc, &fx) {
         indices[2] = 40;
     }
-    assert!(problems(&doc)
-        .iter()
-        .any(|p| p.message.contains("index out of range")));
+    assert!(
+        problems(&doc)
+            .iter()
+            .any(|p| p.message.contains("index out of range"))
+    );
 }
 
 #[test]

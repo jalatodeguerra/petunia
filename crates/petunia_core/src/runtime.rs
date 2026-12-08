@@ -1020,7 +1020,9 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
                     CompileError::NonFinite(format!("{target:?}"))
                 }
                 Track::Color(k) if keys_sorted(k) => CompileError::NonFinite(format!("{target:?}")),
-                Track::Deform(k) if keys_sorted(k) => CompileError::NonFinite(format!("{target:?}")),
+                Track::Deform(k) if keys_sorted(k) => {
+                    CompileError::NonFinite(format!("{target:?}"))
+                }
                 _ => CompileError::UnsortedKeys(format!("{target:?}")),
             });
         }
