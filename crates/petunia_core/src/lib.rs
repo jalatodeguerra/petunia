@@ -9,7 +9,7 @@ pub mod eval;
 pub mod id;
 pub mod math;
 pub mod runtime;
-#[cfg(feature = "runtime-json")]
+#[cfg(any(feature = "runtime-json", feature = "runtime-bin"))]
 pub mod runtime_format;
 pub mod skeleton;
 pub mod time;

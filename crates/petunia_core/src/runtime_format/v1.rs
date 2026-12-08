@@ -670,6 +670,8 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
         slot_lookup: BTreeMap::new(),
         events: Vec::new(),
         masks: Vec::new(),
+        skins: Vec::new(),
+        default_skin: "default".into(),
         ids: None,
     };
     rig.rebuild_lookups();
@@ -983,6 +985,7 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
     Ok((rig, clips))
 }
 
+#[cfg(feature = "runtime-json")]
 /// Parse JSON text. Checks the major version before interpreting the rest, so
 /// a future format reports `UnsupportedMajor` rather than a field error.
 pub fn parse_json(text: &str) -> Result<RuntimeFile, FormatError> {
@@ -1000,10 +1003,12 @@ pub fn parse_json(text: &str) -> Result<RuntimeFile, FormatError> {
     serde_json::from_str(text).map_err(|e| FormatError::Json(e.to_string()))
 }
 
+#[cfg(feature = "runtime-json")]
 pub fn to_json(f: &RuntimeFile) -> String {
     serde_json::to_string_pretty(f).expect("runtime file serializes")
 }
 
+#[cfg(feature = "runtime-json")]
 /// Parse and validate in one step.
 pub fn load_json(text: &str) -> Result<(CompiledRig, Vec<CompiledClip>), FormatError> {
     from_runtime_file(&parse_json(text)?)
