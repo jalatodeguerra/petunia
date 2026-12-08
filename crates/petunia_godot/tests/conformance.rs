@@ -65,6 +65,23 @@ fn run(p: &mut Player, sc: &Scenario) -> Vec<Frame> {
             }
         }
         f.mesh_vertices.sort_by_key(|m| m.slot);
+        for prim in plan.prims() {
+            if let DrawPrim::Quad(q) = prim {
+                let [x, y, w, h] = q.dst;
+                let pt = |px: f32, py: f32| from_godot_2d_point(q.xf.apply([px, py]));
+                f.sprites.push(SpriteOut {
+                    slot: q.slot,
+                    attachment: q.attachment,
+                    cel: match &p.rig.attachments[q.attachment as usize].kind {
+                        CompiledAttachmentKind::Sequence { .. } => p.pose.cels[q.slot as usize],
+                        _ => -1,
+                    },
+                    region: q.region,
+                    corners: [pt(x, y), pt(x + w, y), pt(x + w, y + h), pt(x, y + h)],
+                });
+            }
+        }
+        f.sprites.sort_by_key(|s| s.slot);
         for (i, a) in p.rig.attachments.iter().enumerate() {
             if let CompiledAttachmentKind::Hitbox { name, .. } = &a.kind {
                 f.hitboxes.push(HitboxOut {
@@ -214,6 +231,20 @@ fn the_goldens_have_something_to_check() {
         }
     }
     assert!(meshes > 0 && events > 0 && groups > 0 && hitboxes > 0);
+    let g = parse_golden(&read("mesh_skins.golden.json")).unwrap();
+    let sprites = g
+        .scenarios
+        .iter()
+        .flat_map(|s| &s.frames)
+        .flat_map(|f| &f.sprites);
+    assert!(
+        sprites.clone().any(|s| s.cel >= 0),
+        "cel quads are compared"
+    );
+    assert!(
+        sprites.clone().any(|s| s.cel < 0),
+        "sprite quads are compared"
+    );
 }
 
 #[test]

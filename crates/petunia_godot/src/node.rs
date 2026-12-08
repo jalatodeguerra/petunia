@@ -23,15 +23,19 @@
 //! `json_path` accepts the JSON export or the binary one (`.bin`). Add `*.json, *.bin` to the
 //! export filter "Filters to export non-resource files" so exported games include them.
 
-use godot::classes::canvas_item::TextureFilter;
-use godot::classes::rendering_server::CanvasGroupMode;
+use godot::classes::canvas_item::{TextureFilter, TextureRepeat};
+use godot::classes::rendering_server::{
+    CanvasGroupMode, CanvasItemTextureFilter, CanvasItemTextureRepeat,
+};
 use godot::classes::resource_loader::CacheMode;
-use godot::classes::{FileAccess, INode2D, Node2D, RenderingServer, ResourceLoader, Texture2D};
+use godot::classes::{
+    CanvasItem, FileAccess, INode2D, Node2D, RenderingServer, ResourceLoader, Texture2D,
+};
 use godot::prelude::*;
 
 use crate::atlas::sibling_path;
 use crate::convert::Xf2;
-use crate::draw::{DrawPlan, DrawPrim, DrawUnit, bone_transform, build_draw_plan};
+use crate::draw::{DrawPlan, DrawPrim, DrawUnit, bone_transform, build_draw_plan, unit_draw_index};
 use crate::player::{Player, StepOutcome};
 
 fn xf_to_godot(x: &Xf2) -> Transform2D {
@@ -52,6 +56,48 @@ struct Items {
     units: Vec<Rid>,
     /// Clip layers, children of their group's unit item.
     layers: Vec<Rid>,
+    /// The texture filter and repeat every pooled item currently has.
+    style: Option<(CanvasItemTextureFilter, CanvasItemTextureRepeat)>,
+}
+
+/// The node's texture filter and repeat with `PARENT_NODE` resolved up the tree, in the
+/// `RenderingServer` enums. The bare items do not inherit them from the node, so pixel art would
+/// otherwise be drawn with the viewport default (usually linear). Nearest when no ancestor sets
+/// a filter, like the node's own default.
+fn resolved_style(node: &Gd<Node2D>) -> (CanvasItemTextureFilter, CanvasItemTextureRepeat) {
+    let mut filter = None;
+    let mut repeat = None;
+    let mut cur: Option<Gd<CanvasItem>> = Some(node.clone().upcast());
+    while let Some(c) = cur {
+        if filter.is_none() && c.get_texture_filter() != TextureFilter::PARENT_NODE {
+            filter = Some(c.get_texture_filter());
+        }
+        if repeat.is_none() && c.get_texture_repeat() != TextureRepeat::PARENT_NODE {
+            repeat = Some(c.get_texture_repeat());
+        }
+        if filter.is_some() && repeat.is_some() {
+            break;
+        }
+        cur = c.get_parent().and_then(|p| p.try_cast::<CanvasItem>().ok());
+    }
+    let f = match filter.unwrap_or(TextureFilter::NEAREST) {
+        TextureFilter::LINEAR => CanvasItemTextureFilter::LINEAR,
+        TextureFilter::NEAREST_WITH_MIPMAPS => CanvasItemTextureFilter::NEAREST_WITH_MIPMAPS,
+        TextureFilter::LINEAR_WITH_MIPMAPS => CanvasItemTextureFilter::LINEAR_WITH_MIPMAPS,
+        TextureFilter::NEAREST_WITH_MIPMAPS_ANISOTROPIC => {
+            CanvasItemTextureFilter::NEAREST_WITH_MIPMAPS_ANISOTROPIC
+        }
+        TextureFilter::LINEAR_WITH_MIPMAPS_ANISOTROPIC => {
+            CanvasItemTextureFilter::LINEAR_WITH_MIPMAPS_ANISOTROPIC
+        }
+        _ => CanvasItemTextureFilter::NEAREST,
+    };
+    let r = match repeat.unwrap_or(TextureRepeat::DISABLED) {
+        TextureRepeat::ENABLED => CanvasItemTextureRepeat::ENABLED,
+        TextureRepeat::MIRROR => CanvasItemTextureRepeat::MIRROR,
+        _ => CanvasItemTextureRepeat::DISABLED,
+    };
+    (f, r)
 }
 
 #[derive(GodotClass)]
@@ -104,6 +150,9 @@ pub struct PetuniaSkeleton2D {
     items: Items,
     skins: Vec<String>,
     file_time: u64,
+    /// Modification time of a file that failed to reload, so a broken export logs once, not on
+    /// every poll.
+    failed_time: u64,
     poll: f64,
     base: Base<Node2D>,
 }
@@ -195,7 +244,6 @@ impl PetuniaSkeleton2D {
     /// logs a warning and keeps the current skin; `set_skins` reports it as a result instead.
     #[func]
     fn set_skin(&mut self, name: GString) {
-        self.skin = name.clone();
         let n = name.to_string();
         if n.is_empty() {
             self.apply_skins(Vec::new());
@@ -209,7 +257,6 @@ impl PetuniaSkeleton2D {
     #[func]
     fn set_skins(&mut self, names: PackedStringArray) -> bool {
         let list: Vec<String> = names.as_slice().iter().map(|n| n.to_string()).collect();
-        self.skin = GString::from(list.join(",").as_str());
         self.apply_skins(list)
     }
 
@@ -397,12 +444,19 @@ impl PetuniaSkeleton2D {
 
     /// The polygon of hitbox `name` in the current pose, in this node's local space with Godot
     /// axes (Y down), ready for `Geometry2D` or a `CollisionPolygon2D`. Empty if there is no
-    /// such hitbox. Add `global_transform` to get world coordinates.
+    /// such hitbox. Add `global_transform` to get world coordinates. Several slots may have a
+    /// hitbox of the same name: `slot` (a slot name; empty = any) picks the one on that slot,
+    /// otherwise the first is returned.
     #[func]
-    fn get_hitbox_polygon(&self, name: GString) -> PackedVector2Array {
+    fn get_hitbox_polygon(
+        &self,
+        name: GString,
+        #[opt(default = "")] slot: GString,
+    ) -> PackedVector2Array {
+        let slot = slot.to_string();
         self.player
             .as_ref()
-            .and_then(|p| p.hitbox(&name.to_string()))
+            .and_then(|p| p.hitbox_in(&slot, &name.to_string()))
             .map(|pts| pts.iter().map(|p| Vector2::new(p[0], p[1])).collect())
             .unwrap_or_default()
     }
@@ -467,19 +521,23 @@ fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
 }
 
 impl PetuniaSkeleton2D {
+    /// Show `names` layered over the default skin. With a file loaded an unknown name changes
+    /// nothing (neither the shown skins nor the `skin` property) and returns false. Without one
+    /// the names are remembered and checked on load (see `load`).
     fn apply_skins(&mut self, names: Vec<String>) -> bool {
-        self.skins = names.clone();
-        let Some(p) = self.player.as_mut() else {
-            // Remembered and applied after the next load.
-            return true;
-        };
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let ok = p.set_skins(&refs);
-        if !ok {
-            godot_warn!("PetuniaSkeleton2D: unknown skin in {names:?}");
+        if let Some(p) = self.player.as_mut() {
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            if !p.set_skins(&refs) {
+                godot_warn!(
+                    "PetuniaSkeleton2D: unknown skin in {names:?}; keeping the current skins"
+                );
+                return false;
+            }
+            self.base_mut().queue_redraw();
         }
-        self.base_mut().queue_redraw();
-        ok
+        self.skin = GString::from(names.join(",").as_str());
+        self.skins = names;
+        true
     }
 
     fn apply_flip(&mut self) {
@@ -533,8 +591,8 @@ impl PetuniaSkeleton2D {
             return;
         }
         let t = FileAccess::get_modified_time(&self.json_path);
-        if t != 0 && t != self.file_time {
-            self.reload();
+        if t != 0 && t != self.file_time && t != self.failed_time && !self.reload() {
+            self.failed_time = t;
         }
     }
 
@@ -553,8 +611,20 @@ impl PetuniaSkeleton2D {
                 self.file_time = FileAccess::get_modified_time(&self.json_path);
                 self.set_looping(self.looping);
                 self.set_speed(self.speed);
-                let names = self.skins_from_property();
-                self.apply_skins(names);
+                // Names set before the file was there: keep the ones it has, warn once.
+                let known = self
+                    .player
+                    .as_ref()
+                    .map(Player::skin_names)
+                    .unwrap_or_default();
+                let (keep, gone): (Vec<String>, Vec<String>) = self
+                    .skins_from_property()
+                    .into_iter()
+                    .partition(|n| known.contains(n));
+                if !gone.is_empty() {
+                    godot_warn!("PetuniaSkeleton2D: '{path}' has no skin {gone:?}; ignoring");
+                }
+                self.apply_skins(keep);
                 self.apply_flip();
             }
             Err(e) => godot_error!("PetuniaSkeleton2D: cannot load '{path}': {e}"),
@@ -593,9 +663,22 @@ impl PetuniaSkeleton2D {
 
     // ------------------------------------------------------------ rendering
 
+    /// A new pooled item with the node's texture style and material.
+    fn new_item(&self) -> Rid {
+        let mut rs = RenderingServer::singleton();
+        let rid = rs.canvas_item_create();
+        // Draw with the node's material (and so its shader) like its own drawing would.
+        rs.canvas_item_set_use_parent_material(rid, true);
+        if let Some((f, r)) = self.items.style {
+            rs.canvas_item_set_default_texture_filter(rid, f);
+            rs.canvas_item_set_default_texture_repeat(rid, r);
+        }
+        rid
+    }
+
     fn unit_item(&mut self, i: usize) -> Rid {
         while self.items.units.len() <= i {
-            let rid = RenderingServer::singleton().canvas_item_create();
+            let rid = self.new_item();
             self.items.units.push(rid);
         }
         self.items.units[i]
@@ -603,10 +686,25 @@ impl PetuniaSkeleton2D {
 
     fn layer_item(&mut self, i: usize) -> Rid {
         while self.items.layers.len() <= i {
-            let rid = RenderingServer::singleton().canvas_item_create();
+            let rid = self.new_item();
             self.items.layers.push(rid);
         }
         self.items.layers[i]
+    }
+
+    /// Re-resolve the node's texture filter and repeat and push them to the pooled items when
+    /// they changed (new items take them on creation).
+    fn sync_style(&mut self) {
+        let style = resolved_style(&self.base().clone().upcast());
+        if self.items.style == Some(style) {
+            return;
+        }
+        self.items.style = Some(style);
+        let mut rs = RenderingServer::singleton();
+        for rid in self.items.units.iter().chain(&self.items.layers) {
+            rs.canvas_item_set_default_texture_filter(*rid, style.0);
+            rs.canvas_item_set_default_texture_repeat(*rid, style.1);
+        }
     }
 
     /// Empty the pooled items from `units`/`layers` on (they stay allocated for reuse).
@@ -637,10 +735,13 @@ impl PetuniaSkeleton2D {
         let mut rs = RenderingServer::singleton();
         let parent = self.base().get_canvas_item();
         let mut layers_used = 0;
+        self.sync_style();
+        let n = plan.units.len();
         for (index, unit) in plan.units.iter().enumerate() {
             let item = self.unit_item(index);
             rs.canvas_item_set_parent(item, parent);
-            rs.canvas_item_set_draw_index(item, index as i32);
+            // Negative: the items stay below the node's own child CanvasItems (indices 0..).
+            rs.canvas_item_set_draw_index(item, unit_draw_index(index, n));
             rs.canvas_item_clear(item);
             match unit {
                 DrawUnit::Run(prims) => {

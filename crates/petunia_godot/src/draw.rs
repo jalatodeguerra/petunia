@@ -36,6 +36,10 @@ use crate::convert::{Xf2, to_godot_2d, to_godot_2d_point};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DrawQuad {
     pub page: usize,
+    /// Atlas region index drawn.
+    pub region: u32,
+    /// Index of the slot's active attachment.
+    pub attachment: u16,
     /// `[x, y, w, h]` in attachment-local Godot space.
     pub dst: [f32; 4],
     /// `[x, y, w, h]` in page pixels.
@@ -111,6 +115,12 @@ impl DrawPlan {
             DrawUnit::Group { base, layers } => std::iter::once(base).chain(layers).collect(),
         })
     }
+}
+
+/// Draw index of unit `i` of `n` under the node's canvas item: the last unit gets `-1`, so all
+/// units sort below the node's child CanvasItems, which Godot numbers from 0 in tree order.
+pub fn unit_draw_index(i: usize, n: usize) -> i32 {
+    i32::try_from(i as i128 - n as i128).unwrap_or(i32::MIN)
 }
 
 pub fn round_half_up(v: f32) -> f32 {
@@ -195,6 +205,8 @@ fn slot_prim(
     let [rx, ry, rw, rh] = region.rect;
     Some(DrawPrim::Quad(DrawQuad {
         page: region.page,
+        region: region_idx,
+        attachment: att_idx,
         dst: [
             corner[0] + region.trim[0] as f32,
             corner[1] + region.trim[1] as f32,
@@ -280,4 +292,20 @@ pub fn build_draw_list(
 /// Bone world transform for Godot 2D (no snapping), for attaching nodes to bones.
 pub fn bone_transform(pose: &PoseBuffer, bone: usize) -> Option<Xf2> {
     pose.world.get(bone).map(|w| to_godot_2d(&w.affine))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unit_draw_index;
+
+    #[test]
+    fn units_draw_below_the_nodes_children_in_order() {
+        let n = 5;
+        let idx: Vec<i32> = (0..n).map(|i| unit_draw_index(i, n)).collect();
+        assert_eq!(idx, [-5, -4, -3, -2, -1]);
+        assert!(idx.windows(2).all(|w| w[0] < w[1]), "back to front");
+        assert!(idx.iter().all(|i| *i < 0), "below child items (0..)");
+        assert_eq!(unit_draw_index(0, 1), -1);
+        assert_eq!(unit_draw_index(0, usize::MAX), i32::MIN, "saturates");
+    }
 }

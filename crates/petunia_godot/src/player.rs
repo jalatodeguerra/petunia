@@ -135,6 +135,11 @@ impl Player {
             ..
         } = l;
         let atlas = Atlas::from_v1(&atlas)?;
+        // Skins are selected by name, so a name must mean one skin.
+        let mut seen = std::collections::BTreeSet::from([rig.default_skin.as_str()]);
+        if let Some(s) = rig.skins.iter().find(|s| !seen.insert(s.name.as_str())) {
+            return Err(format!("duplicate skin name '{}'", s.name));
+        }
         let ids = ids.or_else(|| {
             bone_ids.map(|bones| IdTable {
                 bones,
@@ -566,9 +571,21 @@ impl Player {
     /// space with Godot axes (Y down). Not tied to the slot's active attachment: a hitbox is a
     /// gameplay shape that follows its slot's bone whether or not it is the visible attachment.
     pub fn hitbox(&self, name: &str) -> Option<Vec<[f32; 2]>> {
-        let idx = self.rig.attachments.iter().position(
-            |a| matches!(&a.kind, CompiledAttachmentKind::Hitbox { name: n, .. } if n == name),
-        )?;
+        self.hitbox_in("", name)
+    }
+
+    /// Like [`Player::hitbox`], but only among the hitboxes of the slot called `slot` (empty =
+    /// any slot). Two slots can each have a hitbox with the same name.
+    pub fn hitbox_in(&self, slot: &str, name: &str) -> Option<Vec<[f32; 2]>> {
+        let idx = self.rig.attachments.iter().position(|a| {
+            matches!(&a.kind, CompiledAttachmentKind::Hitbox { name: n, .. } if n == name)
+                && (slot.is_empty()
+                    || self
+                        .rig
+                        .slots
+                        .get(a.slot as usize)
+                        .is_some_and(|s| s.name == slot))
+        })?;
         let mut pts = Vec::new();
         hitbox_world(&self.rig, &self.pose, idx as u16, &mut pts)
             .then(|| pts.into_iter().map(to_godot_2d_point).collect())
