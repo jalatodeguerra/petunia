@@ -60,6 +60,15 @@ pub struct Track {
 }
 
 impl Track {
+    /// Drop what depends on the rig's contents (clip index, event tracking), keeping a pending seek.
+    fn reset_rig_state(&mut self) {
+        self.clip_index = None;
+        if self.seek_to.is_none() {
+            self.prev_ticks = f64::NAN;
+            self.finished = false;
+        }
+    }
+
     pub fn clip(&self) -> &str {
         &self.clip
     }
@@ -128,6 +137,9 @@ pub struct PetuniaSkeleton {
     skin: Option<String>,
     tracks: Vec<Option<Track>>,
     runtime: Option<Runtime>,
+    /// Reused per step (no allocation after the first frames).
+    active: Vec<usize>,
+    samples: Vec<ClipSample<'static>>,
 }
 
 impl PetuniaSkeleton {
@@ -142,6 +154,18 @@ impl PetuniaSkeleton {
             skin: None,
             tracks: Vec::new(),
             runtime: None,
+            active: Vec::new(),
+            samples: Vec::new(),
+        }
+    }
+
+    /// Forget everything derived from the rig asset: the pose buffer, resolved clip indices and
+    /// event tracking. Called on hot reload (the asset id stays the same while its contents
+    /// change); the next step rebuilds from the current asset.
+    pub fn invalidate_rig(&mut self) {
+        self.runtime = None;
+        for t in self.tracks.iter_mut().flatten() {
+            t.reset_rig_state();
         }
     }
 
@@ -287,7 +311,13 @@ impl PetuniaSkeleton {
         dt: f64,
     ) -> StepOutput {
         let mut out = StepOutput::default();
-        let rebuild = self.runtime.as_ref().is_none_or(|r| r.rig != rig_id);
+        // Rebuild when the asset id changed, or (backstop for a hot reload whose event has not
+        // been seen yet) when the pose no longer matches the rig's sizes.
+        let rebuild = self.runtime.as_ref().is_none_or(|r| {
+            r.rig != rig_id
+                || r.pose.local.len() != rig.rig.bones.len()
+                || r.pose.attachments.len() != rig.rig.slots.len()
+        });
         if rebuild {
             self.runtime = Some(Runtime {
                 rig: rig_id,
@@ -297,10 +327,7 @@ impl PetuniaSkeleton {
                 at_rest: false,
             });
             for t in self.tracks.iter_mut().flatten() {
-                t.clip_index = None;
-                if t.seek_to.is_none() {
-                    t.prev_ticks = f64::NAN;
-                }
+                t.reset_rig_state();
             }
         }
         let rt = self.runtime.as_mut().expect("runtime was just built");
@@ -308,9 +335,17 @@ impl PetuniaSkeleton {
         let global_speed = self.speed as f64;
 
         // Resolve names, advance playheads.
-        let mut active: Vec<usize> = Vec::with_capacity(self.tracks.len());
+        let mut active = std::mem::take(&mut self.active);
+        active.clear();
         for (ti, slot) in self.tracks.iter_mut().enumerate() {
             let Some(t) = slot else { continue };
+            // A cached index is only trusted while it still names this clip (a reload can
+            // reorder or drop clips).
+            if t.clip_index
+                .is_some_and(|i| rig.clips.get(i).is_none_or(|c| c.name != t.clip))
+            {
+                t.clip_index = None;
+            }
             if t.clip_index.is_none() {
                 match rig.clip_index(&t.clip) {
                     Some(i) => t.clip_index = Some(i),
@@ -367,11 +402,12 @@ impl PetuniaSkeleton {
         if active.is_empty() {
             reset(&mut rt.state, &mut rt.pose, &rig.rig);
             rt.at_rest = true;
+            self.active = active;
             return out;
         }
         rt.at_rest = false;
 
-        let mut samples: Vec<ClipSample> = Vec::with_capacity(active.len());
+        let mut samples: Vec<ClipSample<'_>> = recycle(std::mem::take(&mut self.samples));
         for (i, &ti) in active.iter().enumerate() {
             let t = self.tracks[ti].as_ref().unwrap();
             let clip = rig
@@ -412,8 +448,17 @@ impl PetuniaSkeleton {
                 });
             }
         }
+        self.samples = recycle(samples);
+        self.active = active;
         out
     }
+}
+
+/// Empty `v` and reuse its allocation under another lifetime (the in-place `collect` of an
+/// identical element type does not allocate).
+fn recycle<'a, 'b>(mut v: Vec<ClipSample<'a>>) -> Vec<ClipSample<'b>> {
+    v.clear();
+    v.into_iter().map(|_| unreachable!()).collect()
 }
 
 fn hitbox_index(rig: &PetuniaRig, name: &str) -> Option<u16> {
@@ -447,7 +492,23 @@ pub fn animate_skeletons(
     mut skeletons: Query<(Entity, &mut PetuniaSkeleton)>,
     mut events: MessageWriter<PetuniaAnimationEvent>,
     mut finished: MessageWriter<PetuniaAnimationFinished>,
+    mut asset_events: MessageReader<AssetEvent<PetuniaRig>>,
+    mut reloaded: Local<Vec<AssetId<PetuniaRig>>>,
 ) {
+    // A hot reload keeps the asset id, so the id alone cannot say the rig changed.
+    reloaded.clear();
+    for e in asset_events.read() {
+        if let AssetEvent::Modified { id } = e {
+            reloaded.push(*id);
+        }
+    }
+    if !reloaded.is_empty() {
+        for (_, mut sk) in &mut skeletons {
+            if reloaded.contains(&sk.rig.id()) {
+                sk.invalidate_rig();
+            }
+        }
+    }
     let dt = time.delta_secs_f64();
     for (entity, mut sk) in &mut skeletons {
         let Some(rig) = rigs.get(&sk.rig) else {

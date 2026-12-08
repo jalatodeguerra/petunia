@@ -2,6 +2,12 @@
 // clip-group coverage mask, and the blend mode's output form (see `blend_state` in render.rs).
 //
 // The vertex stage is Bevy's default 2D mesh shader; the varyings below are its locations.
+//
+// Output space: by default the shader writes linear colour (the render target is an sRGB format
+// and encodes on write). With `SRGB_OUTPUT` (set by the material's pipeline specialisation for
+// plain 8-bit UNORM targets and for cameras with `CompositingSpace::Srgb`) it writes
+// sRGB-encoded colour, so fixed-function blending composites in sRGB space exactly like
+// `petunia_bake`. (`@if` is WESL's conditional translation, applied by Bevy's shader loader.)
 
 struct Params {
     // 0 normal, 1 additive, 2 multiply, 3 screen
@@ -61,7 +67,9 @@ fn fragment(in: FragIn) -> @location(0) vec4<f32> {
         alpha = alpha * select(0.0, cov, inside);
     }
 
-    let rgb = srgb_to_linear(clamp(tinted, vec3<f32>(0.0), vec3<f32>(1.0)));
+    var rgb = clamp(tinted, vec3<f32>(0.0), vec3<f32>(1.0));
+@if(!SRGB_OUTPUT)
+    rgb = srgb_to_linear(rgb);
     switch params.blend {
         // Multiply: result = dst * (1 - a + a * src), blended as src * dst.
         case 2u: {

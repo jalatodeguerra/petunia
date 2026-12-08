@@ -194,7 +194,20 @@ pub fn build_draw_list(
     page_size: PageSize<'_>,
     out: &mut Vec<DrawSlot>,
 ) {
-    out.clear();
+    build_draw_list_with(rig, pose, atlas, snap, page_size, out, &mut Vec::new());
+}
+
+/// [`build_draw_list`] with a caller-owned skinning scratch buffer (no per-call allocation once
+/// `out` and `scratch` have grown).
+pub fn build_draw_list_with(
+    rig: &CompiledRig,
+    pose: &PoseBuffer,
+    atlas: &Atlas,
+    snap: bool,
+    page_size: PageSize<'_>,
+    out: &mut Vec<DrawSlot>,
+    scratch: &mut Vec<Vec2>,
+) {
     let cx = DrawContext {
         rig,
         pose,
@@ -202,11 +215,34 @@ pub fn build_draw_list(
         snap,
         page_size,
     };
-    let mut scratch = Vec::new();
-    let mut item = DrawSlot::default();
+    // Entries of `out` double as a pool: each is rebuilt in place, keeping its buffers.
+    let mut n = 0;
     for &slot in &pose.draw_order {
-        if build_slot(&cx, slot, &mut scratch, &mut item) {
-            out.push(std::mem::take(&mut item));
+        if n == out.len() {
+            out.push(DrawSlot::default());
+        }
+        if build_slot(&cx, slot, scratch, &mut out[n]) {
+            n += 1;
+        }
+    }
+    out.truncate(n);
+}
+
+/// For each item of a draw list, whether it may draw: always for a normal slot, and for a
+/// clipping slot only if it directly follows its base (or other clipping slots of the same base)
+/// in the list, like `petunia_bake::render`. Anything else in between ends the group.
+pub fn clip_groups_valid(list: &[DrawSlot], out: &mut Vec<bool>) {
+    out.clear();
+    let mut live_base: Option<u16> = None;
+    for (i, d) in list.iter().enumerate() {
+        match d.clip_base {
+            None => {
+                live_base = list
+                    .get(i + 1)
+                    .and_then(|n| (n.clip_base == Some(d.slot)).then_some(d.slot));
+                out.push(true);
+            }
+            Some(b) => out.push(live_base == Some(b)),
         }
     }
 }

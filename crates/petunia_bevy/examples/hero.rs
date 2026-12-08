@@ -12,7 +12,7 @@
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use petunia_bevy::pixel::{PixelPerfect, spawn_pixel_perfect};
+use petunia_bevy::pixel::{CanvasMaterial, PixelPerfect, spawn_pixel_perfect};
 use petunia_bevy::{
     PetuniaAnimationEvent, PetuniaPlugin, PetuniaRenderPlugin, PetuniaRig, PetuniaSkeleton,
 };
@@ -56,9 +56,21 @@ fn main() {
         .run();
 }
 
-fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<AssetServer>) {
+fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut canvases: ResMut<Assets<CanvasMaterial>>,
+    assets: Res<AssetServer>,
+) {
     let view = PixelPerfect::new(VIEW, SCALE);
-    spawn_pixel_perfect(&mut commands, &mut images, &view);
+    spawn_pixel_perfect(
+        &mut commands,
+        &mut images,
+        &mut meshes,
+        &mut canvases,
+        &view,
+    );
     let rig: Handle<PetuniaRig> = assets.load("hero.json");
     commands.spawn((
         Hero {

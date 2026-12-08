@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use glam::Vec2 as GVec2;
-use petunia_bevy::pixel::{PixelPerfect, spawn_pixel_perfect};
+use petunia_bevy::pixel::{CanvasMaterial, PixelPerfect, spawn_pixel_perfect};
 use petunia_bevy::{PetuniaPlugin, PetuniaRenderPlugin, PetuniaRig, PetuniaSkeleton};
 use petunia_core::clip::*;
 use petunia_core::id::*;
@@ -189,10 +189,18 @@ fn main() {
 fn setup(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut canvases: ResMut<Assets<CanvasMaterial>>,
     mut rigs: ResMut<Assets<PetuniaRig>>,
 ) {
     let view = PixelPerfect::new(VIEW, SCALE);
-    spawn_pixel_perfect(&mut commands, &mut images, &view);
+    spawn_pixel_perfect(
+        &mut commands,
+        &mut images,
+        &mut meshes,
+        &mut canvases,
+        &view,
+    );
     let mut rig = PetuniaRig::from_json(&rig_json()).expect("rig");
     rig.pages.push(images.add(page()));
     commands.spawn((

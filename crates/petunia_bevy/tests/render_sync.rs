@@ -181,3 +181,23 @@ fn pixel_snap_rounds_attachment_origins_half_up() {
     }
     assert!(d0[0].abs() <= 0.5 + 1e-4 && d0[1].abs() <= 0.5 + 1e-4);
 }
+
+#[test]
+fn a_clipping_layer_separated_from_its_base_is_not_drawn() {
+    let (mut app, e, t) = app(false);
+    // Past 0.5 s the walk clip moves "body" from the bottom to index 2, between the base's
+    // first and second clipping layer.
+    for _ in 0..16 {
+        app.update();
+    }
+    let paint1 = slot_entity(&app, e, t.rig.slot_index("paint1").unwrap() as usize);
+    let paint2 = slot_entity(&app, e, t.rig.slot_index("paint2").unwrap() as usize);
+    assert_eq!(
+        *app.world().get::<Visibility>(paint1).unwrap(),
+        Visibility::Inherited
+    );
+    assert_eq!(
+        *app.world().get::<Visibility>(paint2).unwrap(),
+        Visibility::Hidden
+    );
+}

@@ -5,7 +5,9 @@ mod common;
 use glam::Vec2;
 use petunia_bevy::asset::{Atlas, Region};
 use petunia_bevy::clip::rasterize_coverage;
-use petunia_bevy::draw::{DrawContext, DrawSlot, build_draw_list, build_slot, round_half_up};
+use petunia_bevy::draw::{
+    DrawContext, DrawSlot, build_draw_list, build_slot, clip_groups_valid, round_half_up,
+};
 use petunia_core::eval::{InstanceState, PoseBuffer, reset};
 use petunia_core::runtime::{CompiledAttachmentKind, CompiledCel};
 
@@ -217,4 +219,75 @@ fn coverage_scales_with_base_alpha_and_handles_rotation_and_meshes() {
     assert!(cm.data.contains(&255));
     // Nothing visible: no mask.
     assert!(rasterize_coverage(&d, [64, 64], &|_, _| 0, 1).is_none());
+}
+
+fn quad(slot: u16, clip_base: Option<u16>) -> DrawSlot {
+    DrawSlot {
+        slot,
+        clip_base,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn clipping_slots_must_directly_follow_their_base() {
+    let mut ok = Vec::new();
+    // base(1), clip(2 -> 1), clip(3 -> 1): one group.
+    let list = [
+        quad(0, None),
+        quad(1, None),
+        quad(2, Some(1)),
+        quad(3, Some(1)),
+    ];
+    clip_groups_valid(&list, &mut ok);
+    assert_eq!(ok, [true; 4]);
+    // Something in between ends the group: the late clip of slot 1 draws nothing.
+    let list = [
+        quad(1, None),
+        quad(2, Some(1)),
+        quad(0, None),
+        quad(3, Some(1)),
+    ];
+    clip_groups_valid(&list, &mut ok);
+    assert_eq!(ok, [true, true, true, false]);
+    // A clip layer whose base is not directly below it (or missing) is not drawn; one after
+    // a different base's clip group still is not part of it.
+    let list = [quad(1, None), quad(2, Some(1)), quad(4, Some(9))];
+    clip_groups_valid(&list, &mut ok);
+    assert_eq!(ok, [true, true, false]);
+    let list = [quad(5, Some(1)), quad(1, None)];
+    clip_groups_valid(&list, &mut ok);
+    assert_eq!(ok, [false, true]);
+}
+
+#[test]
+fn mask_fill_rule_is_the_bakers_for_pixel_centres_on_edges() {
+    // A quad whose top and bottom edges pass through pixel centres (y = 0.5 and 3.5), as two
+    // triangles sharing a diagonal. Baker rule: a centre on a bottom (rightward) edge is
+    // inside, on a top (leftward) edge it is not, left edges are inside, right edges are not.
+    let d = DrawSlot {
+        positions: vec![
+            Vec2::new(0.0, 0.5),
+            Vec2::new(4.0, 0.5),
+            Vec2::new(4.0, 3.5),
+            Vec2::new(0.0, 3.5),
+        ],
+        uvs: vec![Vec2::ZERO; 4],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        color: [1.0; 4],
+        ..Default::default()
+    };
+    let c = rasterize_coverage(&d, [8, 8], &|_, _| 255, 1).unwrap();
+    assert_eq!((c.left, c.top, c.width, c.height), (0.0, 4.0, 4, 4));
+    let row = |y: f32| -> Vec<f32> {
+        (0..4)
+            .map(|x| c.sample(Vec2::new(x as f32 + 0.5, y)))
+            .collect()
+    };
+    assert_eq!(row(3.5), [0.0; 4], "top edge not owned");
+    assert_eq!(row(2.5), [1.0; 4]);
+    assert_eq!(row(1.5), [1.0; 4]);
+    assert_eq!(row(0.5), [1.0; 4], "bottom edge owned");
+    // The shared diagonal is drawn exactly once (no gap): all inner centres covered above.
+    assert_eq!(c.data.iter().filter(|v| **v == 255).count(), 12);
 }

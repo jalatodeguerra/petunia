@@ -339,3 +339,34 @@ fn unknown_clip_is_dropped_not_fatal() {
     assert!(skeleton(&app, e).track(0).is_none());
     assert!(skeleton(&app, e).pose().is_some());
 }
+
+#[test]
+fn headless_hot_reload_resets_finished_tracks_and_stale_clip_indices() {
+    let (mut app, handle) = app();
+    // "wave" (clip index 1, not looping) plays to its end.
+    let e = app
+        .world_mut()
+        .spawn(PetuniaSkeleton::new(handle.clone()).with_animation("wave", false))
+        .id();
+    for _ in 0..20 {
+        app.update();
+    }
+    assert!(skeleton(&app, e).track(0).unwrap().finished());
+    // Swap in a rig that has "wave" at index 0 only and fewer bones: no panic, wave restarts.
+    let small = common::build_small();
+    let mut json: serde_json::Value = serde_json::from_str(&small.json).unwrap();
+    json["clips"][0]["name"] = "wave".into();
+    let rig = PetuniaRig::from_json(&json.to_string()).unwrap();
+    {
+        let mut rigs = app.world_mut().resource_mut::<Assets<PetuniaRig>>();
+        *rigs.get_mut(&handle).unwrap() = rig;
+    }
+    for _ in 0..3 {
+        app.update();
+    }
+    let sk = skeleton(&app, e);
+    assert_eq!(sk.pose().unwrap().local.len(), small.rig.bones.len());
+    let t = sk.track(0).unwrap();
+    assert!(!t.finished(), "finished was reset on the rig change");
+    assert!(t.time() < 0.2);
+}

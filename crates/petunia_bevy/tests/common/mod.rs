@@ -283,3 +283,43 @@ pub fn page_image() -> bevy::image::Image {
         RenderAssetUsages::default(),
     )
 }
+
+/// A much smaller rig: two bones, one slot, one clip ("walk"). For swapping under a handle.
+pub fn build_small() -> TestRig {
+    let mut ids = IdGen::seeded(12);
+    let root: BoneId = ids.mint();
+    let skin: SkinId = ids.mint();
+    let mut sk = Skeleton::new_2d("bevy_small", root, skin);
+    let hip: BoneId = ids.mint();
+    sk.bones.insert(
+        hip,
+        Bone::new_2d("hip", Some(root), Transform2D::from_xy(0.5, 10.0), 8.0),
+    );
+    let a = sprite(&mut ids, Vec2::new(4.0, 4.0));
+    slot_with(&mut sk, &mut ids, "body", hip, a, |_| {});
+    let rig = compile_rig(&sk).unwrap();
+    let skid = SkeletonId::from_u64(2);
+    let mut walk = AnimationClip::new("walk", skid, Ticks(SEC), 60.0);
+    walk.tracks.insert(
+        TrackTarget::BoneRotation(hip),
+        Track::Scalar(vec![
+            Keyframe::linear(Ticks(0), 0.0),
+            Keyframe::linear(Ticks(SEC), 0.3),
+        ]),
+    );
+    let clips = vec![compile_clip(&rig, &walk).unwrap()];
+    let atlas = v2::Atlas {
+        pages: vec![v2::AtlasPage {
+            image_path: "test.atlas.png".into(),
+        }],
+        regions: vec![v2::AtlasRegion {
+            page: 0,
+            rect: [0, 0, 8, 8],
+            rotated: false,
+            trim_offset: [0, 0],
+            original_size: [8, 8],
+        }],
+    };
+    let json = v2::to_json(&v2::to_runtime_file(&rig, &clips, atlas, false));
+    TestRig { rig, clips, json }
+}

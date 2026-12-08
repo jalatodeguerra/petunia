@@ -50,6 +50,31 @@
 //! `petunia_bake`). The clipping slots sample that mask by skeleton-space position in their
 //! fragment shader. This avoids a render target per clip group and works with any base geometry.
 //!
+//! # Colour and blending
+//!
+//! `petunia_bake` composites in straight-alpha sRGB space (the W3C compositing formulas with
+//! backdrop alpha). Fixed-function GPU blending works on premultiplied colour, so:
+//!
+//! - In the **pixel-perfect path** ([`pixel`]) the low-res target is a plain `Rgba8Unorm`
+//!   texture and the slot shader writes sRGB-encoded colour (`SRGB_OUTPUT`, also set by Bevy for
+//!   cameras with `CompositingSpace::Srgb`), so every blend composites in sRGB space like the
+//!   baker. The canvas decodes it to linear light for the sRGB screen
+//!   ([`pixel::CanvasMaterial`]). Normal, additive and screen match the baker's formulas exactly
+//!   (including over a transparent or translucent backdrop) up to 8-bit rounding and, for
+//!   additive, the baker's per-channel clamp before compositing versus the target's clamp after.
+//! - **Multiply over a transparent or translucent backdrop** differs: the baker's result there
+//!   is `a * src` over the uncovered part (`1 - backdrop alpha`), which needs the source colour
+//!   twice (as `a * src` and as `1 - a + a * src`) and so cannot be expressed with one
+//!   fixed-function blend state without dual-source blending. The runtime multiplies only the
+//!   backdrop that exists (it leaves transparent pixels untouched); over an opaque backdrop it
+//!   is exact.
+//! - On the **main screen** (a linear camera on an sRGB surface, the default) blending happens
+//!   in linear light, which is physically right but differs from the baker's sRGB-space result on
+//!   semi-transparent pixels. Use the pixel-perfect path, or give the camera
+//!   `CompositingSpace::Srgb`, for baker parity.
+//!
+//! [`shading`] mirrors the shader math on the CPU for tests.
+//!
 //! # Skins
 //!
 //! The runtime format carries only the default skin. [`PetuniaRig::add_skin`] registers
@@ -63,6 +88,8 @@ pub mod draw;
 pub mod pixel;
 #[cfg(feature = "render")]
 pub mod render;
+#[cfg(feature = "render")]
+pub mod shading;
 pub mod skeleton;
 
 use bevy::prelude::*;
