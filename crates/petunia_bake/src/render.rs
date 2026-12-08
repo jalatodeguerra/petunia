@@ -16,7 +16,7 @@
 //!   RGB (like Godot's `modulate`), and its alpha times the group opacity scales the alpha.
 
 use glam::{DAffine2, DMat2, DVec2, Vec2};
-use petunia_core::eval::{ClipSample, InstanceState, PoseBuffer, seek};
+use petunia_core::eval::{ClipSample, InstanceState, PoseBuffer, seek, skin_slot_mesh};
 use petunia_core::math::{linear_2d, translation_2d};
 use petunia_core::runtime::{CompiledAttachmentKind, CompiledClip};
 use petunia_core::skeleton::BlendMode;
@@ -206,11 +206,25 @@ pub fn frame_boundaries(clip: &SceneClip, sampling: Sampling) -> Vec<Ticks> {
 
 // ------------------------------------------------------------------ draw lists
 
+/// One skinned mesh triangle: world positions (Y up) and the matching region image pixels (Y down).
+#[derive(Clone, Copy, Debug)]
+struct Tri {
+    pos: [DVec2; 3],
+    uv: [DVec2; 3],
+}
+
+#[derive(Clone, Debug)]
+enum Geometry {
+    /// Region image pixels (Y down) to world pixels (Y up).
+    Quad(DAffine2),
+    /// A skinned `Mesh` attachment, drawn as textured triangles (CPU skinning from petunia_core).
+    Mesh(Vec<Tri>),
+}
+
 #[derive(Clone, Debug)]
 struct DrawItem {
     region: usize,
-    /// Region image pixels (Y down) to world pixels (Y up).
-    m: DAffine2,
+    geom: Geometry,
     rgb: [f32; 3],
     alpha: f32,
     blend: BlendMode,
@@ -256,18 +270,59 @@ fn draw_list(scene: &Scene, pose: &PoseBuffer, snap: bool) -> Vec<DrawItem> {
             DMat2::from_cols(to_d(l.x_axis), to_d(l.y_axis)),
             to_d(translation_2d(&local)),
         );
-        let mut a = bone_affine(pose, cslot.bone as usize) * local_d;
+        let unsnapped = bone_affine(pose, cslot.bone as usize) * local_d;
+        let mut a = unsnapped;
         if snap {
             a.translation = DVec2::new(
                 round_half_up(a.translation.x),
                 round_half_up(a.translation.y),
             );
         }
+        match &att.kind {
+            CompiledAttachmentKind::Mesh(mesh) => {
+                let Some(r) = scene.regions.get(mesh.region as usize) else {
+                    continue;
+                };
+                let mut verts: Vec<Vec2> = Vec::new();
+                skin_slot_mesh(rig, pose, slot, &mut verts);
+                // The snapped attachment origin moves the whole mesh by one offset.
+                let delta = a.translation - unsnapped.translation;
+                let (w, h) = (r.image.width as f64, r.image.height as f64);
+                let tris = mesh
+                    .indices
+                    .chunks_exact(3)
+                    .filter_map(|t| {
+                        let p = |i: u32| verts.get(i as usize).map(|v| to_d(*v) + delta);
+                        let uv = |i: u32| {
+                            mesh.uvs
+                                .get(i as usize)
+                                .map(|v| DVec2::new(v.x as f64 * w, v.y as f64 * h))
+                        };
+                        Some(Tri {
+                            pos: [p(t[0])?, p(t[1])?, p(t[2])?],
+                            uv: [uv(t[0])?, uv(t[1])?, uv(t[2])?],
+                        })
+                    })
+                    .collect();
+                out.push(DrawItem {
+                    region: mesh.region as usize,
+                    geom: Geometry::Mesh(tris),
+                    rgb: [color[0], color[1], color[2]],
+                    alpha,
+                    blend: cslot.blend_mode,
+                });
+                continue;
+            }
+            // Hitboxes are never drawn.
+            CompiledAttachmentKind::Hitbox { .. } => continue,
+            _ => {}
+        }
         // Image pixels (Y down) to attachment-local (Y up): (u + tx, -(v) + ty).
         let (region, tx, ty) = match &att.kind {
             CompiledAttachmentKind::Sprite { region, pivot } => {
                 (*region as usize, -pivot.x as f64, pivot.y as f64)
             }
+            CompiledAttachmentKind::Mesh(_) | CompiledAttachmentKind::Hitbox { .. } => continue,
             CompiledAttachmentKind::Sequence { cels } => {
                 let c = pose.cels.get(s).copied().unwrap_or(-1);
                 if c < 0 {
@@ -295,7 +350,7 @@ fn draw_list(scene: &Scene, pose: &PoseBuffer, snap: bool) -> Vec<DrawItem> {
         );
         out.push(DrawItem {
             region,
-            m: a * t,
+            geom: Geometry::Quad(a * t),
             rgb: [color[0], color[1], color[2]],
             alpha,
             blend: cslot.blend_mode,
@@ -306,13 +361,25 @@ fn draw_list(scene: &Scene, pose: &PoseBuffer, snap: bool) -> Vec<DrawItem> {
 
 /// World-space bounds `(min_x, min_y, max_x, max_y)` of an item's non-transparent content.
 fn item_bounds(scene: &Scene, it: &DrawItem) -> (f64, f64, f64, f64) {
-    let c = scene.regions[it.region].content;
-    let (x0, y0) = (c.x as f64, c.y as f64);
-    let (x1, y1) = (x0 + c.w as f64, y0 + c.h as f64);
     let mut b = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-        let p = it.m.transform_point2(DVec2::new(x, y));
-        b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
+    match &it.geom {
+        Geometry::Quad(m) => {
+            let c = scene.regions[it.region].content;
+            let (x0, y0) = (c.x as f64, c.y as f64);
+            let (x1, y1) = (x0 + c.w as f64, y0 + c.h as f64);
+            for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                let p = m.transform_point2(DVec2::new(x, y));
+                b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
+            }
+        }
+        Geometry::Mesh(tris) => {
+            for p in tris.iter().flat_map(|t| t.pos) {
+                b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
+            }
+            if tris.is_empty() {
+                b = (0.0, 0.0, 0.0, 0.0);
+            }
+        }
     }
     b
 }
@@ -368,13 +435,91 @@ fn composite(dst: &mut [f32; 4], cs: [f32; 3], a_s: f32, mode: BlendMode) {
     dst[3] = a_r;
 }
 
+/// Signed edge function of `p` against the edge `a -> b`.
+fn edge(a: DVec2, b: DVec2, p: DVec2) -> f64 {
+    (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+}
+
+/// Top-left fill rule for a counter-clockwise triangle in Y-up space: a pixel centre exactly on
+/// an edge belongs to the triangle only for edges pointing down, or flat edges pointing right (any consistent
+/// choice works; this one makes shared edges draw exactly once).
+fn edge_owns(a: DVec2, b: DVec2) -> bool {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    dy < 0.0 || (dy == 0.0 && dx > 0.0)
+}
+
+fn draw_mesh(scene: &Scene, it: &DrawItem, tris: &[Tri], canvas: &mut [[f32; 4]], rect: WorldRect) {
+    let img = &scene.regions[it.region].image;
+    for t in tris {
+        let [p0, mut p1, mut p2] = t.pos;
+        let [u0, mut u1, mut u2] = t.uv;
+        let mut area = edge(p0, p1, p2);
+        if !area.is_finite() || area.abs() < 1e-12 {
+            continue;
+        }
+        if area < 0.0 {
+            // Make it counter-clockwise.
+            std::mem::swap(&mut p1, &mut p2);
+            std::mem::swap(&mut u1, &mut u2);
+            area = -area;
+        }
+        let min_x = p0.x.min(p1.x).min(p2.x);
+        let max_x = p0.x.max(p1.x).max(p2.x);
+        let min_y = p0.y.min(p1.y).min(p2.y);
+        let max_y = p0.y.max(p1.y).max(p2.y);
+        let px0 = ((min_x - rect.left as f64).floor() as i64 - 1).max(0);
+        let px1 = ((max_x - rect.left as f64).ceil() as i64 + 1).min(rect.width as i64);
+        let py0 = ((rect.top as f64 - max_y).floor() as i64 - 1).max(0);
+        let py1 = ((rect.top as f64 - min_y).ceil() as i64 + 1).min(rect.height as i64);
+        let (own01, own12, own20) = (edge_owns(p0, p1), edge_owns(p1, p2), edge_owns(p2, p0));
+        for py in py0..py1 {
+            for px in px0..px1 {
+                let w = DVec2::new(
+                    rect.left as f64 + px as f64 + 0.5,
+                    rect.top as f64 - py as f64 - 0.5,
+                );
+                // Barycentric weights: w0 is opposite p0 (edge p1 -> p2), and so on.
+                let (e12, e20, e01) = (edge(p1, p2, w), edge(p2, p0, w), edge(p0, p1, w));
+                let inside = |e: f64, own: bool| e > 0.0 || (e == 0.0 && own);
+                if !(inside(e12, own12) && inside(e20, own20) && inside(e01, own01)) {
+                    continue;
+                }
+                let (b0, b1, b2) = (e12 / area, e20 / area, e01 / area);
+                let uv = u0 * b0 + u1 * b1 + u2 * b2;
+                let fu = uv.x.floor().clamp(0.0, img.width as f64 - 1.0);
+                let fv = uv.y.floor().clamp(0.0, img.height as f64 - 1.0);
+                let tex = img.pixel(fu as u32, fv as u32);
+                if tex[3] == 0 {
+                    continue;
+                }
+                let cs = [
+                    (tex[0] as f32 / 255.0 * it.rgb[0]).clamp(0.0, 1.0),
+                    (tex[1] as f32 / 255.0 * it.rgb[1]).clamp(0.0, 1.0),
+                    (tex[2] as f32 / 255.0 * it.rgb[2]).clamp(0.0, 1.0),
+                ];
+                let a_s = tex[3] as f32 / 255.0 * it.alpha;
+                composite(
+                    &mut canvas[py as usize * rect.width as usize + px as usize],
+                    cs,
+                    a_s,
+                    it.blend,
+                );
+            }
+        }
+    }
+}
+
 fn draw_item(scene: &Scene, it: &DrawItem, canvas: &mut [[f32; 4]], rect: WorldRect) {
+    let m = match &it.geom {
+        Geometry::Quad(m) => m,
+        Geometry::Mesh(tris) => return draw_mesh(scene, it, tris, canvas, rect),
+    };
     let (x0, y0, x1, y1) = item_bounds(scene, it);
-    let det = it.m.matrix2.determinant();
+    let det = m.matrix2.determinant();
     if !det.is_finite() || det.abs() < 1e-12 {
         return;
     }
-    let inv = it.m.inverse();
+    let inv = m.inverse();
     let region = &scene.regions[it.region];
     let img = &region.image;
     // Canvas pixel range covering the item's world AABB.

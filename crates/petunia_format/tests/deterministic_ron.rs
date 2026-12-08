@@ -123,7 +123,7 @@ fn newer_schema_opens_read_only_and_cannot_be_saved() {
     let t =
         std::fs::read_to_string(&p)
             .unwrap()
-            .replacen("schema_version: 1", "schema_version: 99", 1);
+            .replacen("schema_version: 2", "schema_version: 99", 1);
     std::fs::write(&p, t).unwrap();
     let l = load_project_raw(td.path()).unwrap();
     assert!(l.report.read_only.is_some());

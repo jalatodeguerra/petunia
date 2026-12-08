@@ -191,6 +191,19 @@ pub fn region_sources(doc: &Document, skeleton: SkeletonId, rig: &CompiledRig) -
                     frame: None,
                 },
             ),
+            (
+                CompiledAttachmentKind::Mesh(mesh),
+                Attachment::Mesh {
+                    asset, region: r, ..
+                },
+            ) => put(
+                mesh.region,
+                CelSource::Asset {
+                    asset: *asset,
+                    region: *r,
+                    frame: None,
+                },
+            ),
             (CompiledAttachmentKind::Sequence { cels }, Attachment::Sequence { cels: src, .. }) => {
                 let cel_ids = &ids.cels[i];
                 for (cc, cid) in cels.iter().zip(cel_ids) {

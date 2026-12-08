@@ -74,6 +74,9 @@ pub fn build_draw_list(
                 };
                 (cel.region, [cel.offset.x, cel.offset.y])
             }
+            // TODO(P2 Godot PR): draw skinned meshes (`petunia_core::eval::skin_slot_mesh`) and
+            // clip groups. Hitboxes are never drawn.
+            CompiledAttachmentKind::Mesh(_) | CompiledAttachmentKind::Hitbox { .. } => continue,
         };
         let Some(region) = atlas.region(region_idx) else {
             continue;

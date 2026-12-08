@@ -147,6 +147,7 @@ pub fn track_times(t: &Track) -> Vec<Ticks> {
         Track::Flags(k) => k.iter().map(|k| k.time).collect(),
         Track::DrawOrder(k) => k.iter().map(|k| k.time).collect(),
         Track::Events(k) => k.iter().map(|k| k.time).collect(),
+        Track::Deform(k) => k.iter().map(|k| k.time).collect(),
     }
 }
 
@@ -167,6 +168,7 @@ pub fn key_at(t: &Track, time: Ticks) -> Option<KeyValue> {
         Track::Flags(k) => find!(k, Flags),
         Track::DrawOrder(k) => find!(k, DrawOrder),
         Track::Events(k) => find!(k, Events),
+        Track::Deform(k) => find!(k, Deform),
     }
 }
 
@@ -200,6 +202,10 @@ pub fn with_time(k: KeyValue, time: Ticks) -> KeyValue {
             k.time = time;
             KeyValue::Events(k)
         }
+        KeyValue::Deform(mut k) => {
+            k.time = time;
+            KeyValue::Deform(k)
+        }
     }
 }
 
@@ -227,6 +233,7 @@ pub fn retime_track(t: &Track, f: impl Fn(Ticks) -> Option<Ticks>) -> Option<Tra
         Track::Flags(k) => re!(k, Flags),
         Track::DrawOrder(k) => re!(k, DrawOrder),
         Track::Events(k) => re!(k, Events),
+        Track::Deform(k) => re!(k, Deform),
     }
 }
 

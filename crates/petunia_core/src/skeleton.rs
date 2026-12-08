@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::Vec2;
+use glam::{Affine2, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::id::*;
 pub use crate::math::{InheritMode, LocalTransform, SkeletonKind, Transform2D};
+use crate::math::{WorldBonePose, affine2_of, compose_root, compose_world};
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Skeleton {
@@ -29,6 +30,31 @@ pub struct Skeleton {
     pub constraints: BTreeMap<ConstraintId, Constraint>,
     /// Explicit evaluation order for constraints and IK.
     pub constraint_order: Vec<ConstraintId>,
+    /// Named event definitions with default payloads (P2). An `EventKey` fires by name and
+    /// carries its own payload; the definition is the default the editor offers.
+    #[serde(default)]
+    pub events: BTreeMap<EventId, EventDef>,
+}
+
+/// Default payload of a named event (`Skeleton::events`).
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct EventDef {
+    pub name: String,
+    #[serde(default)]
+    pub int: i32,
+    #[serde(default)]
+    pub float: f32,
+    #[serde(default)]
+    pub string: String,
+}
+
+impl EventDef {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Skeleton {
@@ -60,7 +86,127 @@ impl Skeleton {
             default_skin,
             constraints: BTreeMap::new(),
             constraint_order: Vec::new(),
+            events: BTreeMap::new(),
         }
+    }
+
+    /// World poses of every bone in the setup (rest) pose, with unit skeleton scale.
+    /// Bones on a broken parent chain (cycle, missing parent) are left out.
+    pub fn rest_world_poses(&self) -> BTreeMap<BoneId, WorldBonePose> {
+        fn go(
+            sk: &Skeleton,
+            id: BoneId,
+            depth: usize,
+            memo: &mut BTreeMap<BoneId, WorldBonePose>,
+        ) -> Option<WorldBonePose> {
+            if let Some(w) = memo.get(&id) {
+                return Some(*w);
+            }
+            if depth > sk.bones.len() {
+                return None;
+            }
+            let b = sk.bones.get(&id)?;
+            let LocalTransform::D2(rest) = &b.rest;
+            let w = match b.parent {
+                None => compose_root(rest, Vec2::ONE),
+                Some(p) => {
+                    let parent = go(sk, p, depth + 1, memo)?;
+                    compose_world(&parent, rest, b.inherit_mode, Vec2::ONE)
+                }
+            };
+            memo.insert(id, w);
+            Some(w)
+        }
+        let mut memo = BTreeMap::new();
+        for id in self.bones.keys() {
+            go(self, *id, 0, &mut memo);
+        }
+        memo
+    }
+
+    /// A bind pose captured from the current rest pose: the slot bone's world matrix and the
+    /// inverse world matrix of every bone in `bones` (bones unknown to the skeleton are skipped).
+    pub fn bind_at_rest(
+        &self,
+        slot_bone: BoneId,
+        bones: impl IntoIterator<Item = BoneId>,
+    ) -> MeshBind {
+        let world = self.rest_world_poses();
+        let at = |b: &BoneId| world.get(b).map(|w| affine2_of(&w.affine));
+        MeshBind {
+            slot_bone_world: at(&slot_bone).unwrap_or(Affine2::IDENTITY),
+            inverse_binds: bones
+                .into_iter()
+                .filter_map(|b| at(&b).map(|m| (b, m.inverse())))
+                .collect(),
+        }
+    }
+
+    /// For every clipping slot, the slot it clips to: the nearest non-clipping layer below it
+    /// in the same group. Slots without a base (an invalid state) are left out.
+    pub fn clip_bases(&self) -> BTreeMap<SlotId, SlotId> {
+        fn scan(
+            nodes: &[LayerNode],
+            sk: &Skeleton,
+            out: &mut BTreeMap<SlotId, SlotId>,
+            depth: usize,
+        ) {
+            if depth > sk.layer_groups.len() + 1 {
+                return;
+            }
+            let mut base: Option<SlotId> = None;
+            for n in nodes {
+                match n {
+                    LayerNode::Layer(s) => match sk.slots.get(s) {
+                        Some(slot) if slot.clip_to_below => {
+                            if let Some(b) = base {
+                                out.insert(*s, b);
+                            }
+                        }
+                        _ => base = Some(*s),
+                    },
+                    LayerNode::Group(g) => {
+                        if let Some(grp) = sk.layer_groups.get(g) {
+                            scan(&grp.children, sk, out, depth + 1);
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        scan(&self.layers, self, &mut out, 0);
+        out
+    }
+
+    /// Slots whose `clip_to_below` has no base: no non-clipping layer below them in their
+    /// group (design doc invariant 10). Layers only; nested groups are not layers.
+    pub fn invalid_clip_slots(&self) -> Vec<SlotId> {
+        fn scan(nodes: &[LayerNode], sk: &Skeleton, out: &mut Vec<SlotId>, depth: usize) {
+            if depth > sk.layer_groups.len() + 1 {
+                return;
+            }
+            let mut has_base = false;
+            for n in nodes {
+                match n {
+                    LayerNode::Layer(s) => match sk.slots.get(s) {
+                        Some(slot) if slot.clip_to_below => {
+                            if !has_base {
+                                out.push(*s);
+                            }
+                        }
+                        _ => has_base = true,
+                    },
+                    LayerNode::Group(g) => {
+                        if let Some(grp) = sk.layer_groups.get(g) {
+                            scan(&grp.children, sk, out, depth + 1);
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        scan(&self.layers, self, &mut out, 0);
+        out
     }
 
     /// Children of `bone`, derived from `parent` and ordered by name then ID.
@@ -222,6 +368,11 @@ pub struct Slot {
     pub color: [f32; 4],
     #[serde(default)]
     pub blend_mode: BlendMode,
+    /// When true, the slot is drawn only where its base layer has alpha. The base is the
+    /// nearest non-clipping layer below it in the same group; consecutive clipping layers
+    /// share one base. Set with `SetSlotClip`; not keyable.
+    #[serde(default)]
+    pub clip_to_below: bool,
 }
 
 impl Slot {
@@ -232,6 +383,7 @@ impl Slot {
             default_attachment: None,
             color: [1.0; 4],
             blend_mode: BlendMode::Normal,
+            clip_to_below: false,
         }
     }
 }
@@ -261,6 +413,98 @@ pub enum Attachment {
         local_transform: Transform2D,
         import: Option<ImportSource>,
     },
+    /// P2: a textured triangle mesh, optionally skinned to several bones.
+    ///
+    /// Coordinates: `vertices` are attachment-local art pixels, Y up, like a `Sprite`'s local
+    /// space (a sprite image pixel `(u, v)` sits at `(u - pivot.x, pivot.y - v)`);
+    /// `local_transform` and then the slot bone carry them into world space. `uvs` are
+    /// normalized to the image region (`asset` + `region`), origin top-left with `v` down, so
+    /// `(0, 0)` is the region's top-left pixel corner and `(1, 1)` its bottom-right.
+    Mesh {
+        asset: AssetId,
+        /// x, y, w, h in image pixels (origin top-left, Y down); `None` = the whole image.
+        region: Option<[u32; 4]>,
+        /// Setup (rest) vertices, attachment-local art pixels, Y up.
+        vertices: Vec<Vec2>,
+        /// One per vertex, normalized to the region, `v` down.
+        uvs: Vec<Vec2>,
+        /// Triangle list: three vertex indices per triangle.
+        indices: Vec<u32>,
+        /// Spine-style hull: the first `hull` vertices form the outline polygon in order
+        /// (so `hull` is also the hull edge count). `0` = no outline.
+        hull: u32,
+        /// Empty = unweighted: the mesh follows the slot bone rigidly. Otherwise exactly one
+        /// entry per vertex; an entry with no influences also follows the slot bone.
+        #[serde(default)]
+        weights: Vec<VertexWeights>,
+        /// Bind pose for the weights, captured when the mesh was bound. Kept apart from bone
+        /// `rest`, so re-posing the rig does not move a bound mesh. Set with `SetMeshBind`.
+        #[serde(default)]
+        bind: Option<MeshBind>,
+        local_transform: Transform2D,
+        import: Option<ImportSource>,
+    },
+    /// P2: a named collision polygon for gameplay. Never rendered by runtimes. `points` are in
+    /// slot-bone space (art pixels, Y up), so the shape follows the slot's bone.
+    Hitbox {
+        name: String,
+        points: Vec<Vec2>,
+        import: Option<ImportSource>,
+    },
+}
+
+/// Bone influences of one mesh vertex. Canonical form: sorted by `BoneId` with unique bones,
+/// no zero weights, weights summing to 1 (an empty list is allowed and follows the slot bone).
+/// Every command that writes weights canonicalizes with [`VertexWeights::normalized`].
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct VertexWeights(pub Vec<(BoneId, f32)>);
+
+/// Tolerance used when checking that weights sum to 1.
+pub const WEIGHT_SUM_TOLERANCE: f32 = 1e-4;
+
+impl VertexWeights {
+    /// Canonical form: duplicate bones merged, non-positive and non-finite weights dropped,
+    /// sorted by `BoneId`, scaled to sum to 1. An all-zero list becomes empty.
+    pub fn normalized(&self) -> VertexWeights {
+        let mut merged: BTreeMap<BoneId, f32> = BTreeMap::new();
+        for (b, w) in &self.0 {
+            if w.is_finite() && *w > 0.0 {
+                *merged.entry(*b).or_insert(0.0) += *w;
+            }
+        }
+        let sum: f32 = merged.values().sum();
+        if !(sum.is_finite() && sum > 0.0) {
+            return VertexWeights(Vec::new());
+        }
+        VertexWeights(merged.into_iter().map(|(b, w)| (b, w / sum)).collect())
+    }
+
+    /// Already canonical (up to [`WEIGHT_SUM_TOLERANCE`] on the sum).
+    pub fn is_canonical(&self) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let sorted = self.0.windows(2).all(|w| w[0].0 < w[1].0);
+        let positive = self.0.iter().all(|(_, w)| w.is_finite() && *w > 0.0);
+        let sum: f32 = self.0.iter().map(|(_, w)| *w).sum();
+        sorted && positive && (sum - 1.0).abs() <= WEIGHT_SUM_TOLERANCE
+    }
+
+    pub fn bones(&self) -> impl Iterator<Item = BoneId> + '_ {
+        self.0.iter().map(|(b, _)| *b)
+    }
+}
+
+/// A mesh's bind pose: the world matrices at the moment the mesh was bound to its bones.
+/// Skinning uses `World_i * inverse_binds[i] * slot_bone_world * local_transform * vertex`,
+/// so the bone `rest` pose can be edited afterwards without disturbing a bound mesh.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct MeshBind {
+    /// World matrix of the slot's bone at bind time; with the attachment's `local_transform`
+    /// it maps setup vertices to bind-time world space.
+    pub slot_bone_world: Affine2,
+    /// Inverse world matrix at bind time of every influencing bone.
+    pub inverse_binds: BTreeMap<BoneId, Affine2>,
 }
 
 /// One drawing of a layer.

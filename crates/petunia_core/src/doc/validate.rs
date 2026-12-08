@@ -14,9 +14,11 @@ use super::{Command, Document};
 use crate::clip::{AnimationClip, Keyframe, Track, TrackTarget};
 use crate::id::*;
 use crate::skeleton::{
-    Attachment, Cel, CelSource, Constraint, LayerNode, LocalTransform, Skeleton, Skin,
+    Attachment, Cel, CelSource, Constraint, LayerNode, LocalTransform, MeshBind, Skeleton, Skin,
+    VertexWeights,
 };
 use crate::time::Ticks;
+use glam::Vec2;
 
 /// Severity of a validation problem.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,7 +110,210 @@ pub(crate) fn attachment_problem(a: &Attachment) -> Option<String> {
             .values()
             .find_map(cel_problem)
             .or_else(|| transform_problem(local_transform)),
+        Attachment::Mesh {
+            vertices,
+            uvs,
+            indices,
+            hull,
+            weights,
+            bind,
+            local_transform,
+            ..
+        } => {
+            if vertices.iter().chain(uvs).any(|v| !v.is_finite()) {
+                return Some("non-finite mesh vertex or uv".into());
+            }
+            if uvs.len() != vertices.len() {
+                return Some(format!(
+                    "mesh has {} uvs for {} vertices",
+                    uvs.len(),
+                    vertices.len()
+                ));
+            }
+            if indices.len() % 3 != 0 {
+                return Some("mesh index count is not a multiple of 3".into());
+            }
+            if indices.iter().any(|i| *i as usize >= vertices.len()) {
+                return Some("mesh index out of range".into());
+            }
+            if *hull as usize > vertices.len() || (*hull != 0 && *hull < 3) {
+                return Some("mesh hull length is out of range".into());
+            }
+            if !weights.is_empty() && weights.len() != vertices.len() {
+                return Some(format!(
+                    "mesh has {} weight entries for {} vertices",
+                    weights.len(),
+                    vertices.len()
+                ));
+            }
+            if weights
+                .iter()
+                .any(|w| w.0.iter().any(|(_, x)| !x.is_finite() || *x < 0.0))
+            {
+                return Some("mesh weight is negative or non-finite".into());
+            }
+            if let Some(b) = bind {
+                if !bind_finite(b) {
+                    return Some("non-finite mesh bind pose".into());
+                }
+            }
+            transform_problem(local_transform)
+        }
+        Attachment::Hitbox { points, .. } => {
+            if points.iter().any(|p| !p.is_finite()) {
+                Some("non-finite hitbox point".into())
+            } else {
+                None
+            }
+        }
     }
+}
+
+pub(crate) fn bind_finite(b: &MeshBind) -> bool {
+    b.slot_bone_world
+        .to_cols_array()
+        .iter()
+        .all(|v| v.is_finite())
+        && b.inverse_binds
+            .values()
+            .all(|m| m.to_cols_array().iter().all(|v| v.is_finite()))
+}
+
+/// Vertex counts of every mesh stored under `(slot, att)` in any skin.
+pub(crate) fn mesh_vertex_counts(
+    sk: &Skeleton,
+    slot: SlotId,
+    att: AttachmentId,
+) -> BTreeSet<usize> {
+    sk.skins
+        .values()
+        .filter_map(|s| match s.attachments.get(&(slot, att)) {
+            Some(Attachment::Mesh { vertices, .. }) => Some(vertices.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Why `keys` (deform keys of `(slot, att)`) do not fit the meshes stored there, if they do not.
+pub(crate) fn deform_fit_problem(
+    sk: &Skeleton,
+    slot: SlotId,
+    att: AttachmentId,
+    key_lens: impl Iterator<Item = usize>,
+) -> Option<String> {
+    let counts = mesh_vertex_counts(sk, slot, att);
+    if counts.is_empty() {
+        return Some(format!(
+            "deform track targets attachment {att} of slot {slot}, which is not a mesh"
+        ));
+    }
+    for len in key_lens {
+        if counts.iter().any(|c| *c != len) {
+            return Some(format!(
+                "deform key has {len} offsets but the mesh has {} vertices",
+                counts
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            ));
+        }
+    }
+    None
+}
+
+/// Result of checking one mesh against its skeleton: what is wrong and the fixed payload.
+pub(crate) struct MeshFix {
+    pub fixed: Attachment,
+    /// `(is_error, message)`.
+    pub issues: Vec<(bool, String)>,
+}
+
+/// Bone-dependent mesh checks (weights vs bones and bind pose). `None` if the payload is not a
+/// mesh, has a shape problem (see [`attachment_problem`]) or is already fine.
+///
+/// The fix drops weights of missing bones and renormalizes, renormalizes weights that do not sum
+/// to 1, drops bind entries of missing bones and captures a bind pose from the rest pose for
+/// weighted bones that have none.
+pub(crate) fn fix_mesh(sk: &Skeleton, slot: SlotId, a: &Attachment) -> Option<MeshFix> {
+    let Attachment::Mesh { weights, bind, .. } = a else {
+        return None;
+    };
+    if attachment_problem(a).is_some() {
+        return None;
+    }
+    let slot_bone = sk.slots.get(&slot)?.bone;
+    let mut issues = Vec::new();
+    let mut missing = 0usize;
+    let mut noncanon = 0usize;
+    let mut new_weights: Vec<VertexWeights> = Vec::with_capacity(weights.len());
+    for w in weights {
+        let kept = VertexWeights(
+            w.0.iter()
+                .copied()
+                .filter(|(b, _)| sk.bones.contains_key(b))
+                .collect(),
+        );
+        if kept.0.len() != w.0.len() {
+            missing += 1;
+        }
+        let norm = kept.normalized();
+        if norm != *w && kept.0.len() == w.0.len() {
+            noncanon += 1;
+        }
+        new_weights.push(norm);
+    }
+    if missing > 0 {
+        issues.push((
+            true,
+            format!("{missing} vertices are weighted to missing bones"),
+        ));
+    }
+    if noncanon > 0 {
+        issues.push((
+            false,
+            format!("{noncanon} vertices have weights that are not normalized"),
+        ));
+    }
+    let mut new_bind = bind.clone();
+    if let Some(b) = &mut new_bind {
+        let before = b.inverse_binds.len();
+        b.inverse_binds
+            .retain(|bone, _| sk.bones.contains_key(bone));
+        if b.inverse_binds.len() != before {
+            issues.push((false, "bind pose lists missing bones".into()));
+        }
+    }
+    let used: BTreeSet<BoneId> = new_weights.iter().flat_map(|w| w.bones()).collect();
+    let lacking: Vec<BoneId> = used
+        .iter()
+        .copied()
+        .filter(|b| {
+            !new_bind
+                .as_ref()
+                .is_some_and(|nb| nb.inverse_binds.contains_key(b))
+        })
+        .collect();
+    if !lacking.is_empty() {
+        issues.push((
+            true,
+            format!("{} weighted bones have no bind pose", lacking.len()),
+        ));
+        let captured = sk.bind_at_rest(slot_bone, lacking);
+        match &mut new_bind {
+            Some(nb) => nb.inverse_binds.extend(captured.inverse_binds),
+            None => new_bind = Some(captured),
+        }
+    }
+    if issues.is_empty() {
+        return None;
+    }
+    let mut fixed = a.clone();
+    if let Attachment::Mesh { weights, bind, .. } = &mut fixed {
+        *weights = new_weights;
+        *bind = new_bind;
+    }
+    Some(MeshFix { fixed, issues })
 }
 
 /// Every asset an attachment refers to.
@@ -125,6 +330,13 @@ pub(crate) fn attachment_assets(a: &Attachment) -> Vec<AssetId> {
                     out.push(*asset);
                 }
             }
+            out.extend(import.as_ref().map(|i| i.file));
+        }
+        Attachment::Mesh { asset, import, .. } => {
+            out.push(*asset);
+            out.extend(import.as_ref().map(|i| i.file));
+        }
+        Attachment::Hitbox { import, .. } => {
             out.extend(import.as_ref().map(|i| i.file));
         }
     }
@@ -187,6 +399,7 @@ pub(crate) fn key_finite(k: &crate::clip::KeyValue) -> bool {
         K::Flags(k) => kf_finite(k, |_| true),
         K::DrawOrder(k) => kf_finite(k, |_| true),
         K::Events(k) => kf_finite(k, |_| true),
+        K::Deform(k) => kf_finite(k, |v| v.iter().all(|p| p.is_finite())),
     }
 }
 
@@ -199,6 +412,9 @@ pub(crate) fn track_finite(t: &Track) -> bool {
         Track::Flags(k) => k.iter().all(|k| kf_finite(k, |_| true)),
         Track::DrawOrder(k) => k.iter().all(|k| kf_finite(k, |_| true)),
         Track::Events(k) => k.iter().all(|k| kf_finite(k, |_| true)),
+        Track::Deform(k) => k
+            .iter()
+            .all(|k| kf_finite(k, |v| v.iter().all(|p| p.is_finite()))),
     }
 }
 
@@ -211,6 +427,7 @@ pub(crate) fn track_times(t: &Track) -> Vec<Ticks> {
         Track::Flags(k) => k.iter().map(|k| k.time).collect(),
         Track::DrawOrder(k) => k.iter().map(|k| k.time).collect(),
         Track::Events(k) => k.iter().map(|k| k.time).collect(),
+        Track::Deform(k) => k.iter().map(|k| k.time).collect(),
     }
 }
 
@@ -241,6 +458,7 @@ pub fn sorted_track(t: &Track) -> Track {
         Track::Flags(k) => Track::Flags(fix_keys(k)),
         Track::DrawOrder(k) => Track::DrawOrder(fix_keys(k)),
         Track::Events(k) => Track::Events(fix_keys(k)),
+        Track::Deform(k) => Track::Deform(fix_keys(k)),
     }
 }
 
@@ -475,6 +693,62 @@ pub fn check_skeleton(id: SkeletonId, s: &Skeleton) -> Vec<Problem> {
                     "{sk}: skin {skin_id} attachment {att}: {m}"
                 )));
             }
+            if let Some(fix) = fix_mesh(s, *slot, a) {
+                let repair = Command::RestoreAttachment {
+                    skeleton: id,
+                    skin: *skin_id,
+                    slot: *slot,
+                    attachment: *att,
+                    payload: Some(fix.fixed),
+                };
+                for (is_err, m) in fix.issues {
+                    let msg = format!("{sk}: skin {skin_id} mesh {att}: {m}");
+                    let p = if is_err {
+                        Problem::err(msg)
+                    } else {
+                        Problem::warn(msg)
+                    };
+                    out.push(p.with(Some(repair.clone())));
+                }
+            }
+        }
+    }
+
+    // 10. clip_to_below needs a non-clipping layer below it in its group.
+    let bad_clips = s.invalid_clip_slots();
+    if !bad_clips.is_empty() {
+        let repair = Command::Transaction {
+            label: "Clear invalid clipping".into(),
+            ops: bad_clips
+                .iter()
+                .map(|slot| Command::SetSlotClip {
+                    skeleton: id,
+                    slot: *slot,
+                    clip_to_below: false,
+                })
+                .collect(),
+        };
+        for slot in &bad_clips {
+            out.push(
+                Problem::err(format!(
+                    "{sk}: slot {slot} clips to the layer below but has no non-clipping layer below it in its group"
+                ))
+                .with(Some(repair.clone())),
+            );
+        }
+    }
+
+    // Events.
+    let mut event_names: BTreeSet<&str> = BTreeSet::new();
+    for (eid, e) in &s.events {
+        if !e.float.is_finite() {
+            out.push(Problem::err(format!("{sk}: event {eid}: non-finite float")));
+        }
+        if !event_names.insert(e.name.as_str()) {
+            out.push(Problem::warn(format!(
+                "{sk}: event {eid}: name {:?} is used by another event",
+                e.name
+            )));
         }
     }
 
@@ -724,6 +998,40 @@ fn check_clip(doc: &Document, cid: ClipId, clip: &AnimationClip, out: &mut Vec<P
                 ))
                 .with(repair),
             );
+        }
+        if let (TrackTarget::Deform(slot, att), Track::Deform(keys)) = (target, track) {
+            if let Some(m) = deform_fit_problem(sk, *slot, *att, keys.iter().map(|k| k.value.len()))
+            {
+                let counts = mesh_vertex_counts(sk, *slot, *att);
+                let want = sk
+                    .skins
+                    .get(&sk.default_skin)
+                    .and_then(|s| match s.attachments.get(&(*slot, *att)) {
+                        Some(Attachment::Mesh { vertices, .. }) => Some(vertices.len()),
+                        _ => None,
+                    })
+                    .or_else(|| counts.iter().next().copied());
+                let repair = match want {
+                    None => Some(drop.clone()),
+                    Some(n) => {
+                        let fixed = Track::Deform(
+                            keys.iter()
+                                .map(|k| {
+                                    let mut k = k.clone();
+                                    k.value.resize(n, Vec2::ZERO);
+                                    k
+                                })
+                                .collect(),
+                        );
+                        Some(Command::SetTrack {
+                            clip: cid,
+                            target: target.clone(),
+                            track: fixed,
+                        })
+                    }
+                };
+                out.push(Problem::err(format!("{who}: {m}")).with(repair));
+            }
         }
         if let (TrackTarget::Cel(slot, att), Track::Cel(keys)) = (target, track) {
             for k in keys {

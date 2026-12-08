@@ -1,0 +1,14 @@
+(
+    schema_version: 2,
+    settings: (
+        name: "P2 Fixture",
+        project_type: TwoD,
+        pixel_mode: false,
+        default_fps: 24.0,
+    ),
+    assets: {
+        "a0a0000000000002": (
+            path: "assets/cloth.png",
+        ),
+    },
+)

@@ -75,7 +75,7 @@ fn newer_schema_entity_file_is_not_rewritten_or_deleted() {
     save_fixture(&doc, td.path());
     let f = only_file(td.path(), "skeletons");
     let text = std::fs::read_to_string(&f).unwrap();
-    let newer = text.replacen("schema_version: 1", "schema_version: 99", 1);
+    let newer = text.replacen("schema_version: 2", "schema_version: 99", 1);
     assert_ne!(text, newer);
     std::fs::write(&f, &newer).unwrap();
     let l = load_project(td.path()).unwrap();

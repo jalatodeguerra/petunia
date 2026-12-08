@@ -4,7 +4,7 @@
 //! Conventions: right-handed, Y-up, angles in radians, positive rotation is
 //! counter-clockwise around +Z. A bone's local +X points along its length.
 
-use glam::{Affine3A, Mat2, Vec2, Vec3A};
+use glam::{Affine2, Affine3A, Mat2, Vec2, Vec3A};
 use serde::{Deserialize, Serialize};
 
 /// Below this, determinants and lengths are treated as degenerate.
@@ -170,6 +170,11 @@ pub fn linear_2d(a: &Affine3A) -> Mat2 {
         Vec2::new(a.matrix3.x_axis.x, a.matrix3.x_axis.y),
         Vec2::new(a.matrix3.y_axis.x, a.matrix3.y_axis.y),
     )
+}
+
+/// The XY block of an affine as an `Affine2`.
+pub fn affine2_of(a: &Affine3A) -> Affine2 {
+    Affine2::from_mat2_translation(linear_2d(a), translation_2d(a))
 }
 
 pub fn translation_2d(a: &Affine3A) -> Vec2 {
