@@ -55,6 +55,7 @@ fn opts() -> ImportOptions {
             name: "hero".into(),
         },
         clip_name: None,
+        origin: ImportOrigin::TopLeft,
     }
 }
 
@@ -83,6 +84,7 @@ impl Project {
             &e.encode(),
             SRC,
             None,
+            ImportOrigin::TopLeft,
             &mut self.ids,
             &self.store,
         )
@@ -345,8 +347,62 @@ fn reimport_of_unknown_file_errors() {
         &base().encode(),
         SRC,
         None,
+        ImportOrigin::TopLeft,
         &mut IdGen::seeded(1),
         &BTreeMap::<String, Vec<u8>>::new(),
     );
     assert!(matches!(r, Err(ImportError::NotImported(_))));
+}
+
+#[test]
+fn reimport_never_changes_an_existing_local_transform() {
+    let e = base();
+    let mut p = setup(&e);
+    let slot = p.slot("body");
+    let sk_id = *p.doc.skeletons.keys().next().unwrap();
+    let (skin, att) = {
+        let sk = &p.doc.skeletons[&sk_id];
+        (sk.default_skin, sk.slots[&slot].default_attachment.unwrap())
+    };
+    let moved = Transform2D::from_xy(13.0, -7.0);
+    let mut payload = p.doc.skeletons[&sk_id]
+        .attachment(skin, slot, att)
+        .unwrap()
+        .clone();
+    match &mut payload {
+        Attachment::Sequence {
+            local_transform, ..
+        } => *local_transform = moved,
+        _ => panic!("not a sequence"),
+    }
+    p.doc
+        .apply(Command::SetAttachment {
+            skeleton: sk_id,
+            skin,
+            slot,
+            attachment: att,
+            payload: Some(payload),
+        })
+        .unwrap();
+    // A changed file, reimported with a different origin than the first import used.
+    let mut e2 = base();
+    e2.frames[0].cels[0].x += 1;
+    let out = reimport(
+        &p.doc,
+        &e2.encode(),
+        SRC,
+        None,
+        ImportOrigin::BottomCenter,
+        &mut p.ids,
+        &p.store,
+    )
+    .unwrap();
+    assert!(!out.is_noop());
+    p.commit(&out);
+    match p.doc.skeletons[&sk_id].attachment(skin, slot, att).unwrap() {
+        Attachment::Sequence {
+            local_transform, ..
+        } => assert_eq!(*local_transform, moved),
+        _ => panic!("not a sequence"),
+    }
 }

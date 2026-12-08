@@ -320,6 +320,8 @@ pub struct ViewModel {
     pub recovery: Option<crate::io::RecoveryView>,
     /// Imported source files, for the live-reload dialog.
     pub sources: Vec<crate::io::SourceView>,
+    /// Where imports put the bone origin (a per-user preference).
+    pub import_origin: petunia_import::ImportOrigin,
 }
 
 fn arr(v: Vec2) -> [f32; 2] {
@@ -613,6 +615,7 @@ pub fn build_view(editor: &Editor) -> ViewModel {
         image_epoch: editor.image_epoch,
         recovery: editor.recovery_view(),
         sources: editor.sources_view(),
+        import_origin: editor.io.import_origin,
     }
 }
 

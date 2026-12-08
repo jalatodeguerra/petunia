@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 petunia_core = { workspace = true, features = ["authoring"] }
+petunia_format = { path = "../petunia_format" }
 # Both MIT OR Apache-2.0, pure Rust (miniz_oxide backend).
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 png = "0.18"

@@ -115,6 +115,7 @@ fn main() {
             dope_commands::set_onion,
             commands::import_file,
             commands::export_settings,
+            commands::set_import_origin,
             commands::run_export,
             commands::set_source_live,
             commands::reload_source,

@@ -76,6 +76,7 @@ pub fn opts() -> ImportOptions {
             name: "hero".into(),
         },
         clip_name: None,
+        origin: ImportOrigin::TopLeft,
     }
 }
 
@@ -276,6 +277,7 @@ fn import_into_existing_skeleton_on_chosen_bone() {
             bone: Some(bone),
         },
         clip_name: Some("hat".into()),
+        origin: ImportOrigin::TopLeft,
     };
     let out = import_aseprite(&d, &e.encode(), &o, &mut IdGen::seeded(2)).unwrap();
     out.apply(&mut d).unwrap();
@@ -387,6 +389,7 @@ fn png_import_makes_one_sprite_slot() {
         source_path: "assets/hat.png".into(),
         target: ImportTarget::NewSkeleton { name: "p".into() },
         clip_name: None,
+        origin: ImportOrigin::Center,
     };
     let out = import_png(&d, &png, &o, &mut IdGen::seeded(1)).unwrap();
     out.apply(&mut d).unwrap();
@@ -404,4 +407,82 @@ fn png_import_makes_one_sprite_slot() {
     };
     assert_eq!((pivot.x, pivot.y), (2.0, 1.0));
     assert_eq!(import.as_ref().unwrap().layer_path, ["hat"]);
+}
+
+/// Local position (bone space, y up) of canvas pixel `(x, y)` of the first layer's first cel.
+fn pixel_local(d: &Document, out: &ImportOutput, x: f32, y: f32) -> (f32, f32) {
+    let sk = &d.skeletons[&out.report.skeleton.unwrap()];
+    let slot = out.report.slots[0].1;
+    let att = sk.slots[&slot].default_attachment.unwrap();
+    match sk.attachment(sk.default_skin, slot, att).unwrap() {
+        Attachment::Sequence {
+            local_transform, ..
+        } => (x + local_transform.x, -y + local_transform.y),
+        _ => panic!("not a sequence"),
+    }
+}
+
+fn import_with(origin: ImportOrigin, w: u32, h: u32) -> (Document, ImportOutput) {
+    let mut e = Enc::new(w as u16, h as u16);
+    e.layers = vec![layer("body", 0)];
+    e.frames = vec![EncFrame {
+        duration: 100,
+        cels: vec![cel(0, CelKind::Raw, 1, 1, solid(1, 1, RED))],
+    }];
+    let mut d = doc();
+    let o = ImportOptions { origin, ..opts() };
+    let out = import_aseprite(&d, &e.encode(), &o, &mut IdGen::seeded(1)).unwrap();
+    out.apply(&mut d).unwrap();
+    (d, out)
+}
+
+#[test]
+fn origin_puts_the_chosen_canvas_point_on_the_bone() {
+    // Odd sizes: floor keeps the shift on the pixel grid.
+    for (origin, point) in [
+        (ImportOrigin::BottomCenter, (5.0, 7.0)),
+        (ImportOrigin::Center, (5.0, 3.0)),
+        (ImportOrigin::TopLeft, (0.0, 0.0)),
+    ] {
+        let (d, out) = import_with(origin, 11, 7);
+        assert_eq!(
+            pixel_local(&d, &out, point.0, point.1),
+            (0.0, 0.0),
+            "{origin:?}"
+        );
+    }
+    // Feet: the bottom-left pixel row sits just above the origin, left of it.
+    let (d, out) = import_with(ImportOrigin::BottomCenter, 10, 8);
+    assert_eq!(pixel_local(&d, &out, 0.0, 7.0), (-5.0, 1.0));
+    assert_eq!(ImportOrigin::default(), ImportOrigin::BottomCenter);
+}
+
+#[test]
+fn png_pivot_follows_origin() {
+    let png = encode_png(4, 2, &solid(4, 2, RED));
+    for (origin, want) in [
+        (ImportOrigin::TopLeft, (0.0, 0.0)),
+        (ImportOrigin::Center, (2.0, 1.0)),
+        (ImportOrigin::BottomCenter, (2.0, 2.0)),
+    ] {
+        let mut d = doc();
+        let o = ImportOptions {
+            source_path: "assets/p.png".into(),
+            target: ImportTarget::NewSkeleton { name: "p".into() },
+            clip_name: None,
+            origin,
+        };
+        let out = import_png(&d, &png, &o, &mut IdGen::seeded(1)).unwrap();
+        out.apply(&mut d).unwrap();
+        let sk = d.skeletons.values().next().unwrap();
+        let pivot = sk.skins[&sk.default_skin]
+            .attachments
+            .values()
+            .find_map(|a| match a {
+                Attachment::Sprite { pivot, .. } => Some((pivot.x, pivot.y)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(pivot, want, "{origin:?}");
+    }
 }

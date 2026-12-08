@@ -221,6 +221,8 @@ export interface ModalView {
   cursor: [number, number];
 }
 export type ProjectKind = "2d" | "3d" | "mixed";
+/** Import origin: feet (bottom centre), image centre or top-left corner. */
+export type ImportOrigin = "bottom_center" | "center" | "top_left";
 export type ModalOpName = "grab" | "rotate" | "scale";
 export interface ViewModel {
   title: string;
@@ -256,6 +258,8 @@ export interface ViewModel {
   recovery: RecoveryView | null;
   /** Imported source files (live reload). */
   sources: SourceView[];
+  /** Which canvas point imports put on the bone origin. */
+  importOrigin: ImportOrigin;
 }
 
 export interface RecoveryView {
@@ -411,6 +415,7 @@ export const api = {
   saveAsOverwrite: (path: string) => call<ViewModel>("save_as_overwrite", { path }),
   quit: () => call<void>("quit"),
   importFile: (kind: ImportKind, target: ImportTarget) => call<ImportResult>("import_file", { kind, target }),
+  setImportOrigin: (origin: ImportOrigin) => call<ViewModel>("set_import_origin", { origin }),
   exportSettings: () => call<ExportSettings>("export_settings"),
   runExport: (kind: ExportKind, settings: ExportSettings) => call<ExportResult>("run_export", { kind, settings }),
   setSourceLive: (path: string, live: boolean) => call<ViewModel>("set_source_live", { path, live }),

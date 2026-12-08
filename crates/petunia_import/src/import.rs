@@ -48,6 +48,7 @@ pub(crate) fn add_layer(
     lp: &LayerPlan,
     parent: Option<LayerGroupId>,
     index: u32,
+    local_transform: Transform2D,
 ) -> (SlotId, AttachmentId, Vec<CelId>) {
     let name = node.path.last().cloned().unwrap_or_default();
     let slot: SlotId = ids.mint();
@@ -86,7 +87,7 @@ pub(crate) fn add_layer(
         attachment: att,
         payload: Some(Attachment::Sequence {
             cels,
-            local_transform: Transform2D::IDENTITY,
+            local_transform,
             import: Some(ImportSource {
                 file: source,
                 layer_path: node.path.clone(),
@@ -138,6 +139,7 @@ pub fn import_parsed(
     let plan = plan(file, &clip_name, doc.settings.default_fps);
     let mut ops: Vec<Command> = Vec::new();
     let mut files = Vec::new();
+    let local_transform = crate::origin_transform(opts.origin, file.width, file.height);
     let mut report = ImportReport {
         warnings: plan.warnings.clone(),
         hidden_layers: plan.hidden.clone(),
@@ -235,8 +237,18 @@ pub fn import_parsed(
             }
             PlanKind::Layer(lp) => {
                 let (slot, att, cel_ids) = add_layer(
-                    &mut ops, &mut files, ids, skeleton, skin, bone, source, node, lp, parent,
+                    &mut ops,
+                    &mut files,
+                    ids,
+                    skeleton,
+                    skin,
+                    bone,
+                    source,
+                    node,
+                    lp,
+                    parent,
                     index,
+                    local_transform,
                 );
                 report.slots.push((node.path.clone(), slot));
                 made.push(Made::Layer(slot, att, cel_ids));
@@ -274,8 +286,8 @@ pub fn import_parsed(
 ///
 /// A PNG is one still image, so `Sprite` fits better than a one-cel `Sequence`: the project's
 /// own PNG file is the asset (no copy is written, `files` is empty), there is no cel id or
-/// track to maintain, and live reload is just reloading that texture. The pivot is the image
-/// centre.
+/// track to maintain, and live reload is just reloading that texture. The pivot is the
+/// point chosen by `opts.origin` (the image centre for `Center`).
 pub fn import_png(
     doc: &Document,
     bytes: &[u8],
@@ -343,7 +355,11 @@ pub fn import_png(
         payload: Some(Attachment::Sprite {
             asset,
             region: None,
-            pivot: Vec2::new(img.width as f32 / 2.0, img.height as f32 / 2.0),
+            pivot: match opts.origin {
+                ImportOrigin::TopLeft => Vec2::ZERO,
+                ImportOrigin::Center => Vec2::new(img.width as f32 / 2.0, img.height as f32 / 2.0),
+                ImportOrigin::BottomCenter => Vec2::new(img.width as f32 / 2.0, img.height as f32),
+            },
             local_transform: Transform2D::IDENTITY,
             import: Some(ImportSource {
                 file: asset,

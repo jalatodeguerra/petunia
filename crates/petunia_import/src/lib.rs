@@ -24,6 +24,7 @@ mod reimport;
 
 use petunia_core::doc::{Command, Document};
 use petunia_core::id::*;
+use petunia_core::math::Transform2D;
 
 pub use ase::{
     AseCel, AseError, AseFrame, AseLayer, AseTag, AsepriteFile, ColorMode, LayerKind, TagDirection,
@@ -53,6 +54,15 @@ pub enum ImportTarget {
     },
 }
 
+pub use petunia_format::ImportOrigin;
+
+/// `local_transform` for an attachment whose canvas is `width` x `height`, so that the
+/// `origin` canvas point lands on the bone origin.
+pub fn origin_transform(origin: ImportOrigin, width: u32, height: u32) -> Transform2D {
+    let (px, py) = origin.canvas_point(width, height);
+    Transform2D::from_xy(-(px as f32), py as f32)
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ImportOptions {
     /// Project-relative path of the source file (for example `assets/hero.aseprite`). It is
@@ -61,6 +71,8 @@ pub struct ImportOptions {
     pub target: ImportTarget,
     /// Name of the clip made when the file has no tags. Defaults to the file stem.
     pub clip_name: Option<String>,
+    /// Which canvas point becomes the bone origin.
+    pub origin: ImportOrigin,
 }
 
 /// What an import or reimport did, beyond the command itself.

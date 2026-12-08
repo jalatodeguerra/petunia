@@ -26,5 +26,6 @@ pub use project::{
     normalize_asset_path, save_project, slugify,
 };
 pub use view_state::{
-    ExportSettings, Selection, SourceLink, ViewState, load_view_state, save_view_state,
+    ExportSettings, ImportOrigin, Selection, SourceLink, ViewState, load_view_state,
+    save_view_state,
 };

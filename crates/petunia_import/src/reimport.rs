@@ -64,11 +64,12 @@ pub fn reimport(
     bytes: &[u8],
     source_path: &str,
     clip_name: Option<&str>,
+    origin: ImportOrigin,
     ids: &mut IdGen,
     reader: &dyn AssetReader,
 ) -> Result<ImportOutput, ImportError> {
     let file = parse_aseprite(bytes)?;
-    reimport_parsed(doc, &file, source_path, clip_name, ids, reader)
+    reimport_parsed(doc, &file, source_path, clip_name, origin, ids, reader)
 }
 
 /// Reimport an already parsed file. `source_path` is the project-relative path the file was
@@ -78,6 +79,7 @@ pub fn reimport_parsed(
     file: &AsepriteFile,
     source_path: &str,
     clip_name: Option<&str>,
+    origin: ImportOrigin,
     ids: &mut IdGen,
     reader: &dyn AssetReader,
 ) -> Result<ImportOutput, ImportError> {
@@ -220,6 +222,7 @@ pub fn reimport_parsed(
                         lp,
                         parent,
                         index,
+                        crate::origin_transform(origin, file.width, file.height),
                     );
                     let list = tree.entry(parent).or_default();
                     list.insert((index as usize).min(list.len()), LayerNode::Layer(slot));

@@ -1,5 +1,5 @@
 // The command table: menus and the command palette are both built from it.
-import type { ProjectKind, ViewModel } from "./api";
+import type { ImportOrigin, ProjectKind, ViewModel } from "./api";
 import { MODE_LABEL, MODES, PROJECT_LABEL, type Cmd, type Mode } from "./logic";
 
 export interface CmdCtx {
@@ -35,6 +35,7 @@ export interface Actions {
   importAseprite(): void;
   importPng(): void;
   importAsepriteAsNewProject(): void;
+  setImportOrigin(origin: ImportOrigin): void;
   liveReloadSources(): void;
   exportSheet(): void;
   exportGif(): void;
@@ -49,6 +50,13 @@ export interface Entry extends Cmd {
 export type MenuItem = Entry | "sep";
 
 export const MENU_NAMES = ["File", "Edit", "View", "Select", "Rig", "Animate", "Paint", "Export", "Help"] as const;
+
+/** Import origin choices, in menu order. The first is the default. */
+export const IMPORT_ORIGINS: [ImportOrigin, string][] = [
+  ["bottom_center", "Feet"],
+  ["center", "Centre"],
+  ["top_left", "Top-left"],
+];
 
 const idle = (c: CmdCtx) => c.view !== null && c.view.modal === null;
 const animating = (c: CmdCtx) => idle(c) && c.mode === "animate";
@@ -79,6 +87,12 @@ export function buildMenus(a: Actions): Record<(typeof MENU_NAMES)[number], Menu
       real("File", "Import Aseprite...", a.importAseprite, { enabled: idle }),
       real("File", "Import PNG...", a.importPng, { enabled: idle }),
       real("File", "Import Aseprite as new project...", a.importAsepriteAsNewProject, { enabled: idle }),
+      ...IMPORT_ORIGINS.map(([origin, label]) =>
+        real("File", `Import origin: ${label}`, () => a.setImportOrigin(origin), {
+          enabled: idle,
+          checked: (c) => (c.view?.importOrigin ?? "bottom_center") === origin,
+        }),
+      ),
       real("File", "Live reload sources...", a.liveReloadSources, {
         enabled: (c) => (c.view?.sources.length ?? 0) > 0,
       }),
