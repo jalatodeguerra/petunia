@@ -452,36 +452,23 @@ pub fn flood_fill(canvas: &mut Canvas<'_>, start: IVec2, color: Rgba, opts: &Fil
     hit.len()
 }
 
-/// `bounds` intersected with the union of the canvas content extent, the start pixel and the
-/// mask bounds.
-fn clamp_fill_bounds(canvas: &Canvas<'_>, start: IVec2, bounds: PixelRect) -> PixelRect {
-    let mut lo = start.as_i64vec2();
-    let mut hi = lo + glam::I64Vec2::ONE;
-    let mut grow = |r: PixelRect| {
-        if r.is_empty() {
-            return;
-        }
-        lo = lo.min(glam::I64Vec2::new(r.x as i64, r.y as i64));
-        hi = hi.max(glam::I64Vec2::new(
-            r.x as i64 + r.w as i64,
-            r.y as i64 + r.h as i64,
-        ));
-    };
-    if let Some(r) = canvas.content_extent() {
-        grow(r);
-    }
-    if let Some(m) = canvas.mask() {
-        grow(m.bounds());
-    }
-    let x0 = lo.x.max(bounds.x as i64);
-    let y0 = lo.y.max(bounds.y as i64);
-    let x1 = hi.x.min(bounds.x as i64 + bounds.w as i64);
-    let y1 = hi.y.min(bounds.y as i64 + bounds.h as i64);
+/// `bounds` intersected with a window of at most [`MAX_FILL_SIDE`] pixels per side centred on
+/// the start pixel. Callers pass the cel or document canvas as `bounds`, so filling an empty
+/// area fills that whole area; the window only guards against unbounded planes.
+fn clamp_fill_bounds(_canvas: &Canvas<'_>, start: IVec2, bounds: PixelRect) -> PixelRect {
+    let half = (MAX_FILL_SIDE / 2) as i64;
+    let x0 = (start.x as i64 - half).max(bounds.x as i64);
+    let y0 = (start.y as i64 - half).max(bounds.y as i64);
+    let x1 = (start.x as i64 + half).min(bounds.x as i64 + bounds.w as i64);
+    let y1 = (start.y as i64 + half).min(bounds.y as i64 + bounds.h as i64);
     if x1 <= x0 || y1 <= y0 {
         return PixelRect::default();
     }
     PixelRect::new(x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32)
 }
+
+/// Largest fill window side in pixels.
+pub const MAX_FILL_SIDE: u32 = 16384;
 
 // ---------------------------------------------------------------------------------- move / copy
 

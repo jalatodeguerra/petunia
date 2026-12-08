@@ -690,15 +690,17 @@ fn flood_fill_with_huge_bounds_stays_local() {
     let (base, _) = draw(&RasterImage::default(), |c| {
         rectangle(c, iv(0, 0), iv(6, 6), Ink::Color(RED), 1, false);
     });
-    let mut opts = FillOptions::new(huge);
+    let opts = FillOptions::new(huge);
     let (img, _) = draw(&base, |c| {
         assert_eq!(flood_fill(c, iv(3, 3), BLUE, &opts), 25);
     });
     assert_eq!(px(&img, 3, 3), BLUE);
+    // Global fill covers every matching pixel of the given bounds, so an empty area is filled.
+    let mut opts = FillOptions::new(PixelRect::new(-10, -10, 30, 30));
     opts.mode = FillMode::Global;
     let (_, _) = draw(&base, |c| {
         let n = flood_fill(c, iv(3, 3), BLUE, &opts);
-        assert!(n > 0 && n <= (TILE_SIZE as usize * 2).pow(2));
+        assert_eq!(n, 30 * 30 - 24);
     });
     // With a selection, the fill is limited to the selection even on an empty canvas.
     let sel = Selection::rect(PixelRect::new(5, 5, 3, 3));
