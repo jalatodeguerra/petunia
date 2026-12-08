@@ -22,7 +22,7 @@ pub use validate::{
 };
 
 /// Current project schema version. Bump with a migration in `petunia_format`.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// The source of truth. Editor ECS mirrors it; tools mutate it only through
 /// [`Command`]s. Carries no ID generator.

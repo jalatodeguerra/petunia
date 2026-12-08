@@ -4,7 +4,7 @@
 //! compound edits are explicit `Transaction`s; values are absolute; non-finite
 //! numbers are rejected; `apply` never mints IDs or reads the clock/RNG.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,8 +12,8 @@ use super::{AssetRef, Document, ProjectSettings, RasterImage, TileCoord, TileDat
 use crate::clip::{AnimationClip, KeyValue, TrackTarget};
 use crate::id::*;
 use crate::skeleton::{
-    Attachment, Bone, Cel, CelSource, Constraint, InheritMode, LayerGroup, LayerNode,
-    LocalTransform, Skeleton, Skin, Slot,
+    Attachment, Bone, Cel, CelSource, Constraint, EventDef, InheritMode, LayerGroup, LayerNode,
+    LocalTransform, MeshBind, Skeleton, Skin, Slot, VertexWeights,
 };
 use crate::time::Ticks;
 
@@ -132,6 +132,15 @@ pub enum Command {
         slot: SlotId,
         blend_mode: crate::skeleton::BlendMode,
     },
+    /// Clip the slot to its base layer (see `Slot::clip_to_below`). Rejected when the result
+    /// would leave a clipping layer without a non-clipping layer below it in its group; the
+    /// bottom-most layer of a group therefore cannot clip. `AddSlot`, `RemoveSlot` and
+    /// `MoveLayerNode` are rejected on the same ground (clear the flag first, in a transaction).
+    SetSlotClip {
+        skeleton: SkeletonId,
+        slot: SlotId,
+        clip_to_below: bool,
+    },
 
     // Layer tree (setup draw order and groups)
     /// Reorder or regroup. Fails if it would put a group inside itself.
@@ -179,6 +188,31 @@ pub enum Command {
         attachment: AttachmentId,
         payload: Option<Attachment>,
     },
+    /// Set the bone weights of some vertices of a `Mesh` attachment: one stroke or one
+    /// automatic-weights run is one command holding only the vertices it changed. Weights are
+    /// normalized on apply (sorted by bone, merged, zero weights dropped, summing to 1). Every
+    /// bone must exist and have an inverse bind matrix in the mesh's bind pose (see
+    /// `SetMeshBind`). On an unweighted mesh the first `SetWeights` makes it weighted: untouched
+    /// vertices get an empty entry and keep following the slot bone. The inverse holds the
+    /// previous weights of the same vertices.
+    SetWeights {
+        skeleton: SkeletonId,
+        skin: SkinId,
+        slot: SlotId,
+        attachment: AttachmentId,
+        changes: Vec<(u32, VertexWeights)>,
+    },
+    /// Set or clear the bind pose of a `Mesh` attachment (inverse bind matrices per influencing
+    /// bone, captured at bind time and kept apart from bone `rest`). Fails when it would leave
+    /// a weighted bone without an inverse bind matrix. `Skeleton::bind_at_rest` captures one
+    /// from the current rest pose.
+    SetMeshBind {
+        skeleton: SkeletonId,
+        skin: SkinId,
+        slot: SlotId,
+        attachment: AttachmentId,
+        bind: Option<MeshBind>,
+    },
     /// Upsert or remove one cel of a `Sequence` attachment. Remove fails while keyed.
     SetCel {
         skeleton: SkeletonId,
@@ -209,6 +243,24 @@ pub enum Command {
     SetConstraintOrder {
         skeleton: SkeletonId,
         order: Vec<ConstraintId>,
+    },
+
+    // Events
+    /// Add a named event definition. Names must be unique and non-empty in a skeleton.
+    AddEvent {
+        skeleton: SkeletonId,
+        id: EventId,
+        def: EventDef,
+    },
+    /// Remove a definition. Event keys fire by name, so existing keys are not affected.
+    RemoveEvent {
+        skeleton: SkeletonId,
+        id: EventId,
+    },
+    SetEvent {
+        skeleton: SkeletonId,
+        id: EventId,
+        def: EventDef,
     },
 
     // Clips and keys
@@ -351,6 +403,12 @@ pub enum Command {
         id: ConstraintId,
         constraint: Option<Constraint>,
     },
+    /// Put an event definition back (`Some`) or remove it (`None`).
+    RestoreEvent {
+        skeleton: SkeletonId,
+        id: EventId,
+        def: Option<EventDef>,
+    },
     RestoreClip {
         id: ClipId,
         clip: Option<AnimationClip>,
@@ -487,6 +545,21 @@ fn problem_err(msg: String) -> CommandError {
     }
 }
 
+fn check_event_def(sk: &Skeleton, this: Option<EventId>, def: &EventDef) -> Res<()> {
+    fin(def.float, "event float")?;
+    if def.name.is_empty() {
+        return invalid("event name is empty");
+    }
+    if sk
+        .events
+        .iter()
+        .any(|(id, e)| Some(*id) != this && e.name == def.name)
+    {
+        return Err(CommandError::AlreadyExists(format!("event {:?}", def.name)));
+    }
+    Ok(())
+}
+
 fn upsert_key<T>(
     keys: &mut Vec<crate::clip::Keyframe<T>>,
     k: crate::clip::Keyframe<T>,
@@ -510,7 +583,9 @@ fn track_upsert(track: &mut crate::clip::Track, key: KeyValue) -> Result<Option<
             }
         };
     }
-    arm!(Scalar, Color, Attachment, Cel, Flags, DrawOrder, Events)
+    arm!(
+        Scalar, Color, Attachment, Cel, Flags, DrawOrder, Events, Deform
+    )
 }
 
 fn track_remove(track: &mut crate::clip::Track, time: Ticks) -> Option<KeyValue> {
@@ -523,7 +598,9 @@ fn track_remove(track: &mut crate::clip::Track, time: Ticks) -> Option<KeyValue>
             }
         };
     }
-    arm!(Scalar, Color, Attachment, Cel, Flags, DrawOrder, Events)
+    arm!(
+        Scalar, Color, Attachment, Cel, Flags, DrawOrder, Events, Deform
+    )
 }
 
 fn track_from_key(key: KeyValue) -> crate::clip::Track {
@@ -536,6 +613,7 @@ fn track_from_key(key: KeyValue) -> crate::clip::Track {
         KeyValue::Flags(k) => T::Flags(vec![k]),
         KeyValue::DrawOrder(k) => T::DrawOrder(vec![k]),
         KeyValue::Events(k) => T::Events(vec![k]),
+        KeyValue::Deform(k) => T::Deform(vec![k]),
     }
 }
 
@@ -550,6 +628,12 @@ fn cel_keys(track: &crate::clip::Track) -> impl Iterator<Item = CelId> + '_ {
         &[]
     };
     keys.iter().filter_map(|k| k.value)
+}
+
+/// True if `sk` has an invalid clip slot that was not in `before` (compares the set of slot
+/// IDs, not counts, so swapping one invalid slot for another is still rejected).
+fn gained_invalid_clip(sk: &Skeleton, before: &[SlotId]) -> bool {
+    sk.invalid_clip_slots().iter().any(|s| !before.contains(s))
 }
 
 fn find_node(sk: &Skeleton, node: LayerNode) -> Option<(Option<LayerGroupId>, usize)> {
@@ -619,6 +703,14 @@ fn restore_layers(skeleton: SkeletonId, sk: &Skeleton) -> Command {
     }
 }
 
+/// Put a `restore_layers` snapshot back in place (used to undo a rejected edit).
+fn put_back_layers(sk: &mut Skeleton, before: Command) {
+    if let Command::RestoreLayers { layers, groups, .. } = before {
+        sk.layers = layers;
+        sk.layer_groups = groups;
+    }
+}
+
 fn dirty_parent(d: &mut DirtySet, sk: SkeletonId, parent: Option<LayerGroupId>) {
     if let Some(g) = parent {
         d.layer_groups.insert((sk, g));
@@ -679,6 +771,87 @@ impl Document {
             if keyed.contains(cel) && !kept && !elsewhere {
                 return Err(CommandError::StillReferenced(format!(
                     "cel {cel} is keyed by a cel track"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Bone-dependent checks of a mesh payload against `sk` (weighted bones exist and have a bind
+    /// pose). Returns the payload with its weights canonicalized. Non-meshes pass through.
+    fn check_mesh_payload(&self, sk: &Skeleton, slot: SlotId, a: Attachment) -> Res<Attachment> {
+        let mut a = a;
+        if let Attachment::Mesh { weights, bind, .. } = &mut a {
+            for w in weights.iter_mut() {
+                *w = w.normalized();
+            }
+            let mut used: BTreeSet<BoneId> = BTreeSet::new();
+            for w in weights.iter() {
+                used.extend(w.bones());
+            }
+            for b in &used {
+                if !sk.bones.contains_key(b) {
+                    return not_found(format!("bone {b} used by mesh weights"));
+                }
+                if !bind
+                    .as_ref()
+                    .is_some_and(|x| x.inverse_binds.contains_key(b))
+                {
+                    return invalid(format!("mesh has no inverse bind matrix for bone {b}"));
+                }
+            }
+            if let Some(b) = bind {
+                if let Some(m) = b.inverse_binds.keys().find(|k| !sk.bones.contains_key(k)) {
+                    return not_found(format!("bind pose bone {m}"));
+                }
+            }
+            let _ = slot;
+        }
+        Ok(a)
+    }
+
+    /// An error if replacing the payload at `(slot, att)` in `skin` by `new` would leave a deform
+    /// track with keys that do not fit the mesh vertex counts (or no mesh at all).
+    fn check_deform_compat(
+        &self,
+        sk_id: SkeletonId,
+        skin: SkinId,
+        slot: SlotId,
+        att: AttachmentId,
+        new: Option<&Attachment>,
+    ) -> Res<()> {
+        let target = TrackTarget::Deform(slot, att);
+        let tracks: Vec<&crate::clip::Track> = self
+            .clips_of(sk_id)
+            .filter_map(|(_, c)| c.tracks.get(&target))
+            .collect();
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        let sk = self.sk(sk_id)?;
+        let mut counts: BTreeSet<usize> = sk
+            .skins
+            .iter()
+            .filter(|(sid, _)| **sid != skin)
+            .filter_map(|(_, s)| match s.attachments.get(&(slot, att)) {
+                Some(Attachment::Mesh { vertices, .. }) => Some(vertices.len()),
+                _ => None,
+            })
+            .collect();
+        if let Some(Attachment::Mesh { vertices, .. }) = new {
+            counts.insert(vertices.len());
+        }
+        for t in tracks {
+            let crate::clip::Track::Deform(keys) = t else {
+                continue;
+            };
+            if counts.is_empty()
+                || keys
+                    .iter()
+                    .any(|k| counts.iter().any(|c| *c != k.value.len()))
+            {
+                return Err(CommandError::StillReferenced(format!(
+                    "attachment {att} of slot {slot} is keyed by a deform track"
                 )));
             }
         }
@@ -763,6 +936,13 @@ impl Document {
             return invalid(format!(
                 "keys of {target:?} are not sorted with unique times"
             ));
+        }
+        if let (TrackTarget::Deform(slot, att), crate::clip::Track::Deform(keys)) = (target, track)
+        {
+            if let Some(m) = deform_fit_problem(sk, *slot, *att, keys.iter().map(|k| k.value.len()))
+            {
+                return invalid(m);
+            }
         }
         Ok(())
     }
@@ -948,6 +1128,13 @@ impl Document {
                 let refd = sk.slots.values().any(|s| s.bone == bone)
                     || sk.bones.values().any(|b| b.parent == Some(bone))
                     || sk.constraints.values().any(|c| c.bones().contains(&bone))
+                    || sk.skins.values().any(|k| {
+                        k.attachments.values().any(|a| {
+                            matches!(a, Attachment::Mesh { weights, bind, .. }
+                                if weights.iter().any(|w| w.0.iter().any(|(b, _)| *b == bone))
+                                    || bind.as_ref().is_some_and(|bd| bd.inverse_binds.contains_key(&bone)))
+                        })
+                    })
                     || self
                         .clips_of(skeleton)
                         .any(|(_, c)| c.tracks.keys().any(|t| t.bone() == Some(bone)));
@@ -1142,10 +1329,16 @@ impl Document {
                 }
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 sk.slots.insert(id, slot);
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
                 list.insert(at, LayerNode::Layer(id));
+                if gained_invalid_clip(sk, &bad_before) {
+                    sk.slots.remove(&id);
+                    put_back_layers(sk, before);
+                    return invalid("slot would clip without a non-clipping layer below it");
+                }
                 d.slots.insert((skeleton, id));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
@@ -1190,8 +1383,14 @@ impl Document {
                 };
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 list_mut(sk, parent).remove(index);
                 let old = sk.slots.remove(&slot).expect("checked");
+                if gained_invalid_clip(sk, &bad_before) {
+                    sk.slots.insert(slot, old);
+                    put_back_layers(sk, before);
+                    return invalid("removing the slot leaves a clipping layer without a base");
+                }
                 d.slots.insert((skeleton, slot));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
@@ -1284,6 +1483,33 @@ impl Document {
                 }
             }
 
+            Command::SetSlotClip {
+                skeleton,
+                slot,
+                clip_to_below,
+            } => {
+                let sk = self.sk_mut(skeleton)?;
+                let bad_before = sk.invalid_clip_slots();
+                let s = sk
+                    .slots
+                    .get_mut(&slot)
+                    .ok_or_else(|| CommandError::NotFound(format!("slot {slot}")))?;
+                let before = s.clone();
+                s.clip_to_below = clip_to_below;
+                if clip_to_below && gained_invalid_clip(sk, &bad_before) {
+                    sk.slots.insert(slot, before);
+                    return invalid(
+                        "a clipping layer needs a non-clipping layer below it in its group",
+                    );
+                }
+                d.slots.insert((skeleton, slot));
+                Command::RestoreSlot {
+                    skeleton,
+                    id: slot,
+                    slot: Some(before),
+                }
+            }
+
             // ---- layer tree ----
             Command::MoveLayerNode {
                 skeleton,
@@ -1306,10 +1532,15 @@ impl Document {
                     }
                 }
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 list_mut(sk, old_parent).remove(old_index);
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
                 list.insert(at, node);
+                if gained_invalid_clip(sk, &bad_before) {
+                    put_back_layers(sk, before);
+                    return invalid("the move leaves a clipping layer without a base");
+                }
                 match node {
                     LayerNode::Layer(s) => {
                         d.slots.insert((skeleton, s));
@@ -1345,6 +1576,7 @@ impl Document {
                 }
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 sk.layer_groups.insert(
                     id,
                     LayerGroup {
@@ -1356,6 +1588,11 @@ impl Document {
                 let list = list_mut(sk, parent);
                 let at = (index as usize).min(list.len());
                 list.insert(at, LayerNode::Group(id));
+                if gained_invalid_clip(sk, &bad_before) {
+                    sk.layer_groups.remove(&id);
+                    put_back_layers(sk, before);
+                    return invalid("the group would leave a clipping layer without a base");
+                }
                 d.layer_groups.insert((skeleton, id));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
@@ -1376,8 +1613,14 @@ impl Document {
                 };
                 let sk = self.sk_mut(skeleton)?;
                 let before = restore_layers(skeleton, sk);
+                let bad_before = sk.invalid_clip_slots();
                 list_mut(sk, parent).remove(index);
-                sk.layer_groups.remove(&group).expect("checked");
+                let old_group = sk.layer_groups.remove(&group).expect("checked");
+                if gained_invalid_clip(sk, &bad_before) {
+                    sk.layer_groups.insert(group, old_group);
+                    put_back_layers(sk, before);
+                    return invalid("removing the group leaves a clipping layer without a base");
+                }
                 d.layer_groups.insert((skeleton, group));
                 dirty_parent(&mut d, skeleton, parent);
                 d.structure_changed = true;
@@ -1408,7 +1651,8 @@ impl Document {
                 if self.skeletons.values().any(|s| s.skins.contains_key(&id)) {
                     return Err(CommandError::AlreadyExists(format!("skin {id}")));
                 }
-                for ((slot, _), a) in &skin.attachments {
+                let mut skin = skin;
+                for ((slot, _), a) in skin.attachments.iter_mut() {
                     if !sk.slots.contains_key(slot) {
                         return not_found(format!("slot {slot}"));
                     }
@@ -1416,6 +1660,7 @@ impl Document {
                         return Err(problem_err(m));
                     }
                     self.check_assets_exist(a)?;
+                    *a = self.check_mesh_payload(sk, *slot, a.clone())?;
                 }
                 self.sk_mut(skeleton)?.skins.insert(id, skin);
                 d.skins.insert((skeleton, id));
@@ -1436,6 +1681,7 @@ impl Document {
                 };
                 for ((slot, att), a) in &s.attachments {
                     self.check_cels_unkeyed(skeleton, skin, *slot, *att, Some(a), None)?;
+                    self.check_deform_compat(skeleton, skin, *slot, *att, None)?;
                 }
                 let old = self.sk_mut(skeleton)?.skins.remove(&skin).expect("checked");
                 d.skins.insert((skeleton, skin));
@@ -1460,14 +1706,19 @@ impl Document {
                 if !sk.slots.contains_key(&slot) {
                     return not_found(format!("slot {slot}"));
                 }
-                if let Some(p) = &payload {
-                    if let Some(m) = attachment_problem(p) {
-                        return Err(problem_err(m));
+                let payload = match payload {
+                    Some(p) => {
+                        if let Some(m) = attachment_problem(&p) {
+                            return Err(problem_err(m));
+                        }
+                        self.check_assets_exist(&p)?;
+                        Some(self.check_mesh_payload(sk, slot, p)?)
                     }
-                    self.check_assets_exist(p)?;
-                }
+                    None => None,
+                };
                 let old = s.attachments.get(&(slot, attachment));
                 self.check_cels_unkeyed(skeleton, skin, slot, attachment, old, payload.as_ref())?;
+                self.check_deform_compat(skeleton, skin, slot, attachment, payload.as_ref())?;
                 let sk = self.sk_mut(skeleton)?;
                 let atts = &mut sk.skins.get_mut(&skin).expect("checked").attachments;
                 let old = match payload {
@@ -1482,6 +1733,164 @@ impl Document {
                     slot,
                     attachment,
                     payload: old,
+                }
+            }
+            Command::SetWeights {
+                skeleton,
+                skin,
+                slot,
+                attachment,
+                changes,
+            } => {
+                let sk = self.sk(skeleton)?;
+                let Some(s) = sk.skins.get(&skin) else {
+                    return not_found(format!("skin {skin}"));
+                };
+                let old_payload = s.attachments.get(&(slot, attachment)).cloned();
+                let Some(Attachment::Mesh {
+                    vertices,
+                    weights,
+                    bind,
+                    ..
+                }) = &old_payload
+                else {
+                    return not_found(format!("mesh attachment {attachment} of slot {slot}"));
+                };
+                // Later entries for the same vertex win.
+                let mut norm: BTreeMap<u32, VertexWeights> = BTreeMap::new();
+                for (v, w) in changes {
+                    if v as usize >= vertices.len() {
+                        return invalid(format!("vertex {v} is out of range"));
+                    }
+                    if w.0.iter().any(|(_, x)| !x.is_finite()) {
+                        return Err(CommandError::NonFinite("vertex weight".into()));
+                    }
+                    if w.0.iter().any(|(_, x)| *x < 0.0) {
+                        return invalid("negative vertex weight");
+                    }
+                    for b in w.bones() {
+                        if !sk.bones.contains_key(&b) {
+                            return not_found(format!("bone {b}"));
+                        }
+                        if !bind
+                            .as_ref()
+                            .is_some_and(|x| x.inverse_binds.contains_key(&b))
+                        {
+                            return invalid(format!(
+                                "mesh has no inverse bind matrix for bone {b}; set its bind pose first"
+                            ));
+                        }
+                    }
+                    norm.insert(v, w.normalized());
+                }
+                let was_weighted = !weights.is_empty();
+                let prev: Vec<(u32, VertexWeights)> = norm
+                    .keys()
+                    .map(|v| {
+                        let w = weights.get(*v as usize).cloned().unwrap_or_default();
+                        (*v, w)
+                    })
+                    .collect();
+                // An empty change set touches nothing, weighted or not.
+                let exact =
+                    (was_weighted || prev.is_empty()) && prev.iter().all(|(_, w)| w.is_canonical());
+                let sk = self.sk_mut(skeleton)?;
+                let Some(Attachment::Mesh {
+                    vertices, weights, ..
+                }) = sk
+                    .skins
+                    .get_mut(&skin)
+                    .expect("checked")
+                    .attachments
+                    .get_mut(&(slot, attachment))
+                else {
+                    unreachable!("checked")
+                };
+                if weights.is_empty() && !norm.is_empty() {
+                    *weights = vec![VertexWeights::default(); vertices.len()];
+                }
+                for (v, w) in norm {
+                    weights[v as usize] = w;
+                }
+                d.skins.insert((skeleton, skin));
+                d.slots.insert((skeleton, slot));
+                if exact {
+                    Command::SetWeights {
+                        skeleton,
+                        skin,
+                        slot,
+                        attachment,
+                        changes: prev,
+                    }
+                } else {
+                    // Became weighted, or the previous weights were not canonical: restore the
+                    // whole payload so the undo is exact.
+                    Command::RestoreAttachment {
+                        skeleton,
+                        skin,
+                        slot,
+                        attachment,
+                        payload: old_payload,
+                    }
+                }
+            }
+            Command::SetMeshBind {
+                skeleton,
+                skin,
+                slot,
+                attachment,
+                bind,
+            } => {
+                let sk = self.sk(skeleton)?;
+                let Some(s) = sk.skins.get(&skin) else {
+                    return not_found(format!("skin {skin}"));
+                };
+                let old_payload = s.attachments.get(&(slot, attachment)).cloned();
+                let Some(Attachment::Mesh { weights, .. }) = &old_payload else {
+                    return not_found(format!("mesh attachment {attachment} of slot {slot}"));
+                };
+                if let Some(b) = &bind {
+                    let finite = super::validate::bind_finite(b);
+                    if !finite {
+                        return Err(CommandError::NonFinite("mesh bind pose".into()));
+                    }
+                    if let Some(m) = b.inverse_binds.keys().find(|k| !sk.bones.contains_key(k)) {
+                        return not_found(format!("bone {m}"));
+                    }
+                }
+                for w in weights {
+                    for b in w.bones() {
+                        if !bind
+                            .as_ref()
+                            .is_some_and(|x| x.inverse_binds.contains_key(&b))
+                        {
+                            return invalid(format!(
+                                "weighted bone {b} would have no inverse bind matrix"
+                            ));
+                        }
+                    }
+                }
+                let sk = self.sk_mut(skeleton)?;
+                let Some(Attachment::Mesh {
+                    bind: slot_bind, ..
+                }) = sk
+                    .skins
+                    .get_mut(&skin)
+                    .expect("checked")
+                    .attachments
+                    .get_mut(&(slot, attachment))
+                else {
+                    unreachable!("checked")
+                };
+                *slot_bind = bind;
+                d.skins.insert((skeleton, skin));
+                d.slots.insert((skeleton, slot));
+                Command::RestoreAttachment {
+                    skeleton,
+                    skin,
+                    slot,
+                    attachment,
+                    payload: old_payload,
                 }
             }
             Command::SetCel {
@@ -1673,6 +2082,66 @@ impl Document {
                 }
             }
 
+            // ---- events ----
+            Command::AddEvent { skeleton, id, def } => {
+                let sk = self.sk(skeleton)?;
+                if self.skeletons.values().any(|s| s.events.contains_key(&id)) {
+                    return Err(CommandError::AlreadyExists(format!("event {id}")));
+                }
+                check_event_def(sk, None, &def)?;
+                self.sk_mut(skeleton)?.events.insert(id, def);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreEvent {
+                    skeleton,
+                    id,
+                    def: None,
+                }
+            }
+            Command::RemoveEvent { skeleton, id } => {
+                let sk = self.sk_mut(skeleton)?;
+                let Some(old) = sk.events.remove(&id) else {
+                    return not_found(format!("event {id}"));
+                };
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreEvent {
+                    skeleton,
+                    id,
+                    def: Some(old),
+                }
+            }
+            Command::SetEvent { skeleton, id, def } => {
+                let sk = self.sk(skeleton)?;
+                if !sk.events.contains_key(&id) {
+                    return not_found(format!("event {id}"));
+                }
+                check_event_def(sk, Some(id), &def)?;
+                let old = self
+                    .sk_mut(skeleton)?
+                    .events
+                    .insert(id, def)
+                    .expect("checked");
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreEvent {
+                    skeleton,
+                    id,
+                    def: Some(old),
+                }
+            }
+            Command::RestoreEvent { skeleton, id, def } => {
+                let sk = self.sk_mut(skeleton)?;
+                let old = put(&mut sk.events, id, def);
+                d.skeletons.insert(skeleton);
+                d.structure_changed = true;
+                Command::RestoreEvent {
+                    skeleton,
+                    id,
+                    def: old,
+                }
+            }
+
             // ---- clips and keys ----
             Command::AddClip { id, clip } => {
                 if self.clips.contains_key(&id) {
@@ -1740,6 +2209,16 @@ impl Document {
                 }
                 if !super::validate::target_exists(self.sk(c.skeleton)?, &target) {
                     return not_found(format!("track target {target:?}"));
+                }
+                if let (TrackTarget::Deform(slot, att), KeyValue::Deform(k)) = (&target, &key) {
+                    if let Some(m) = super::validate::deform_fit_problem(
+                        self.sk(c.skeleton)?,
+                        *slot,
+                        *att,
+                        std::iter::once(k.value.len()),
+                    ) {
+                        return invalid(m);
+                    }
                 }
                 if let Some(t) = c.tracks.get(&target) {
                     if !super::validate::track_sorted_unique(t)

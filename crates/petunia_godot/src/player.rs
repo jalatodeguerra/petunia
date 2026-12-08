@@ -3,7 +3,6 @@
 use glam::Vec2;
 use petunia_core::eval::{ClipSample, InstanceState, PoseBuffer, evaluate, reset, seek};
 use petunia_core::runtime::{CompiledClip, CompiledRig};
-use petunia_core::runtime_format::v1;
 use petunia_core::time::TICKS_PER_SECOND;
 
 use crate::atlas::Atlas;
@@ -43,9 +42,11 @@ pub struct Player {
 
 impl Player {
     pub fn from_json(text: &str) -> Result<Player, String> {
-        let file = v1::parse_json(text).map_err(|e| e.to_string())?;
-        let (rig, clips) = v1::from_runtime_file(&file).map_err(|e| e.to_string())?;
-        let atlas = Atlas::from_v1(&file.atlas)?;
+        // v1 and v2 files both load. Meshes, hitboxes and clipping are read but not drawn yet.
+        let petunia_core::runtime_format::Loaded {
+            rig, clips, atlas, ..
+        } = petunia_core::runtime_format::load_file_json(text).map_err(|e| e.to_string())?;
+        let atlas = Atlas::from_v1(&atlas)?;
         let pose = PoseBuffer::new(&rig);
         let mut p = Player {
             rig,

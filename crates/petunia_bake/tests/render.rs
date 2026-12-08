@@ -535,3 +535,65 @@ fn rendering_is_deterministic() {
     let b = render_clip(&s, &wave, &RenderOptions::default()).unwrap();
     assert_eq!(a, b);
 }
+
+/// Body (red, x -2..2, y -2..2) is the base; the arm (blue) is moved to x 0..4 and clips to it.
+fn clip_fixture(body_alpha: f32) -> Fixture {
+    let mut f = fixture();
+    let sk = f.doc.skeletons.get_mut(&f.sk).unwrap();
+    sk.bones.get_mut(&f.arm).unwrap().rest =
+        petunia_core::math::LocalTransform::D2(Transform2D::from_xy(0.0, 0.0));
+    sk.slots.get_mut(&f.arm_slot).unwrap().clip_to_below = true;
+    sk.slots.get_mut(&f.body_slot).unwrap().color[3] = body_alpha;
+    f
+}
+
+fn clip_render(f: &Fixture) -> (Image, WorldRect) {
+    let s = scene(f);
+    let wave = clip_of(f, &s, f.wave);
+    let rect = WorldRect {
+        left: -4,
+        top: 4,
+        width: 10,
+        height: 8,
+    };
+    let img = render_pose_at(&s, &wave, 0.0, rect, &RenderOptions::default()).unwrap();
+    (img, rect)
+}
+
+#[test]
+fn clipping_layers_only_show_where_the_base_is() {
+    let f = clip_fixture(1.0);
+    let (img, r) = clip_render(&f);
+    // base alone where the arm does not reach
+    assert_eq!(at(&img, r.left, r.top, -1, 0), RED);
+    assert_eq!(at(&img, r.left, r.top, -2, 1), RED);
+    // arm drawn over the base where they overlap (x 0..2)
+    assert_eq!(at(&img, r.left, r.top, 0, 0), BLUE);
+    assert_eq!(at(&img, r.left, r.top, 1, -2), BLUE);
+    // arm pixels outside the base (x 2..4) are masked away
+    assert_eq!(at(&img, r.left, r.top, 2, 0), CLEAR);
+    assert_eq!(at(&img, r.left, r.top, 3, 1), CLEAR);
+    // without the flag the arm is drawn in full
+    let mut g = clip_fixture(1.0);
+    g.doc
+        .skeletons
+        .get_mut(&g.sk)
+        .unwrap()
+        .slots
+        .get_mut(&g.arm_slot)
+        .unwrap()
+        .clip_to_below = false;
+    let (img, r) = clip_render(&g);
+    assert_eq!(at(&img, r.left, r.top, 3, 1), BLUE);
+}
+
+#[test]
+fn clipping_multiplies_alpha_by_the_base_coverage() {
+    let f = clip_fixture(0.5);
+    let (img, r) = clip_render(&f);
+    // Base: red at alpha 0.5 (outside the arm). The arm clips: alpha 1 * 0.5 coverage.
+    // Normal over: a = 0.5 + 0.5 * 0.5 = 0.75; r = 0.5*0.5*1 / 0.75; b = 0.5 * (0.5 + 0.5) / 0.75.
+    assert_eq!(at(&img, r.left, r.top, -1, 0), [255, 0, 0, 128]);
+    assert_eq!(at(&img, r.left, r.top, 1, 0), [85, 0, 170, 191]);
+    assert_eq!(at(&img, r.left, r.top, 3, 0), CLEAR);
+}

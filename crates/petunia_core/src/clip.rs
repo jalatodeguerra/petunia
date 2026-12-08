@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::id::*;
@@ -54,6 +55,8 @@ pub enum TrackTarget {
     IkFlags(ConstraintId),
     DrawOrder,
     Events,
+    /// P2: per-vertex offsets of a mesh attachment (attachment-local art pixels).
+    Deform(SlotId, AttachmentId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +68,7 @@ pub enum ValueKind {
     Flags,
     DrawOrder,
     Events,
+    Deform,
 }
 
 impl TrackTarget {
@@ -79,6 +83,7 @@ impl TrackTarget {
             IkFlags(_) => ValueKind::Flags,
             DrawOrder => ValueKind::DrawOrder,
             Events => ValueKind::Events,
+            Deform(..) => ValueKind::Deform,
         }
     }
 
@@ -93,9 +98,10 @@ impl TrackTarget {
 
     pub fn slot(&self) -> Option<SlotId> {
         match self {
-            TrackTarget::SlotAttachment(s) | TrackTarget::SlotColor(s) | TrackTarget::Cel(s, _) => {
-                Some(*s)
-            }
+            TrackTarget::SlotAttachment(s)
+            | TrackTarget::SlotColor(s)
+            | TrackTarget::Cel(s, _)
+            | TrackTarget::Deform(s, _) => Some(*s),
             _ => None,
         }
     }
@@ -200,6 +206,10 @@ pub enum Track {
     /// Sparse offsets: only moved slots are listed.
     DrawOrder(Vec<Keyframe<Vec<(SlotId, i32)>>>),
     Events(Vec<Keyframe<EventKey>>),
+    /// Dense per-vertex offsets: every key holds exactly one offset per vertex of the target
+    /// mesh. `Linear` blends by the time fraction; `Bezier` blends by the scalar bezier curve
+    /// from `0` to `1` shaped by the key handles (`dv` is in blend-factor units); `Stepped` holds.
+    Deform(Vec<Keyframe<Vec<Vec2>>>),
 }
 
 /// One key of any kind, as carried by `Command::SetKeyframe`.
@@ -212,6 +222,7 @@ pub enum KeyValue {
     Flags(Keyframe<IkFlags>),
     DrawOrder(Keyframe<Vec<(SlotId, i32)>>),
     Events(Keyframe<EventKey>),
+    Deform(Keyframe<Vec<Vec2>>),
 }
 
 impl Track {
@@ -224,6 +235,7 @@ impl Track {
             Track::Flags(_) => ValueKind::Flags,
             Track::DrawOrder(_) => ValueKind::DrawOrder,
             Track::Events(_) => ValueKind::Events,
+            Track::Deform(_) => ValueKind::Deform,
         }
     }
 
@@ -236,6 +248,7 @@ impl Track {
             Track::Flags(k) => k.len(),
             Track::DrawOrder(k) => k.len(),
             Track::Events(k) => k.len(),
+            Track::Deform(k) => k.len(),
         }
     }
 
@@ -254,6 +267,7 @@ impl KeyValue {
             KeyValue::Flags(_) => ValueKind::Flags,
             KeyValue::DrawOrder(_) => ValueKind::DrawOrder,
             KeyValue::Events(_) => ValueKind::Events,
+            KeyValue::Deform(_) => ValueKind::Deform,
         }
     }
 
@@ -266,6 +280,42 @@ impl KeyValue {
             KeyValue::Flags(k) => k.time,
             KeyValue::DrawOrder(k) => k.time,
             KeyValue::Events(k) => k.time,
+            KeyValue::Deform(k) => k.time,
+        }
+    }
+}
+
+/// Blend factor in `[0, 1]`-ish for a segment between two keys of a non-scalar track (deform):
+/// `Stepped` holds (`0`), `Linear` is the time fraction, `Bezier` is the scalar curve from `0`
+/// to `1` through the keys' handles. Shared by every runtime.
+pub fn blend_factor<T>(k0: &Keyframe<T>, k1: &Keyframe<T>, t: f64) -> f32 {
+    let t0 = k0.time.0 as f64;
+    let span = (k1.time.0 - k0.time.0) as f64;
+    match k0.interp {
+        Interp::Stepped => 0.0,
+        Interp::Linear => {
+            if span <= 0.0 {
+                0.0
+            } else {
+                ((t - t0) / span) as f32
+            }
+        }
+        Interp::Bezier => {
+            let a = Keyframe {
+                time: k0.time,
+                value: 0.0f32,
+                interp: Interp::Bezier,
+                in_handle: k0.in_handle,
+                out_handle: k0.out_handle,
+            };
+            let b = Keyframe {
+                time: k1.time,
+                value: 1.0f32,
+                interp: Interp::Bezier,
+                in_handle: k1.in_handle,
+                out_handle: k1.out_handle,
+            };
+            bezier_value(&a, &b, t)
         }
     }
 }

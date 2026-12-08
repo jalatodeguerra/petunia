@@ -114,6 +114,8 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
                     CelSource::Raster(_) => continue,
                 }
             }
+            // TODO(P2 editor PR): draw skinned meshes in the viewport; hitboxes get a gizmo.
+            Attachment::Mesh { .. } | Attachment::Hitbox { .. } => continue,
         };
         let Some((iw, ih)) = ed.images.size(&ed.doc, dir, asset) else {
             continue;

@@ -1,8 +1,8 @@
-//! Runtime export: `runtime_format::v1` JSON plus the atlas PNG page(s) it points at.
+//! Runtime export: `runtime_format::v2` JSON plus the atlas PNG page(s) it points at.
 //!
 //! # How images are referenced
 //!
-//! The v1 file already carries what a runtime needs, so the format is unchanged:
+//! The file carries what a runtime needs:
 //!
 //! - Every `Sprite` attachment and every `Sequence` cel names an **atlas region index**
 //!   (`region`). Linked cels and equal sprites share one index.
@@ -15,6 +15,10 @@
 //!   image (the asset's `region` sub-rectangle for sprites). A runtime draws the stored rect
 //!   `trim_offset` pixels in from that corner. Fully transparent images are stored as a
 //!   1x1 transparent pixel.
+//! - A `mesh` names a region too. Its `uvs` are normalized to the **original, untrimmed** image,
+//!   so a runtime maps a texel to the page as `uv * original_size - trim_offset`. Regions that a
+//!   mesh uses are therefore never trimmed (`trim_offset` is `[0, 0]`), and a mesh may sample the
+//!   extruded border of its rect without picking up opaque pixels from a trimmed edge.
 //! - Raster (drawn) cels are flattened to one image per cel; their tile bounding-box corner is
 //!   folded into the cel `offset`, so runtimes need no extra rule.
 //!
@@ -27,7 +31,7 @@ use glam::Vec2;
 use petunia_core::doc::Document;
 use petunia_core::id::{ClipId, SkeletonId};
 use petunia_core::runtime::CompiledAttachmentKind;
-use petunia_core::runtime_format::v1::{self, Atlas, AtlasPage, AtlasRegion, RuntimeFile};
+use petunia_core::runtime_format::v2::{self, Atlas, AtlasPage, AtlasRegion, RuntimeFile};
 
 use crate::error::BakeError;
 use crate::image::Image;
@@ -127,13 +131,24 @@ pub fn export_runtime(
         .map(|(_, c)| c.clip)
         .collect();
 
+    // Regions a mesh samples are never trimmed (see the module docs).
+    let mesh_regions: std::collections::BTreeSet<usize> = scene
+        .rig
+        .attachments
+        .iter()
+        .filter_map(|a| match &a.kind {
+            CompiledAttachmentKind::Mesh(m) => Some(m.region as usize),
+            _ => None,
+        })
+        .collect();
+
     // Region pixels, trimmed.
     let mut stored: Vec<Image> = Vec::with_capacity(scene.regions.len());
     let mut trim: Vec<[i32; 2]> = Vec::with_capacity(scene.regions.len());
     let mut original: Vec<[u32; 2]> = Vec::with_capacity(scene.regions.len());
-    for r in &scene.regions {
+    for (ri, r) in scene.regions.iter().enumerate() {
         original.push([r.image.width, r.image.height]);
-        if opts.trim {
+        if opts.trim && !mesh_regions.contains(&ri) {
             trim.push([r.content.x, r.content.y]);
             stored.push(r.image.crop(r.content));
         } else {
@@ -203,8 +218,8 @@ pub fn export_runtime(
         }
     }
 
-    let file = v1::to_runtime_file(&rig, &compiled, atlas, opts.include_bone_ids);
-    let json = v1::to_json(&file);
+    let file = v2::to_runtime_file(&rig, &compiled, atlas, opts.include_bone_ids);
+    let json = v2::to_json(&file);
     let mut out_pages = Vec::with_capacity(pages.len());
     for (i, img) in pages.iter().enumerate() {
         out_pages.push(ExportFile {

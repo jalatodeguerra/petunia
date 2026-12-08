@@ -1,0 +1,211 @@
+(
+    schema_version: 1,
+    id: "1a2b3c4d00000001",
+    skeleton: (
+        name: "Hero Éclair",
+        kind: D2,
+        pixels_per_unit: 2.0,
+        root_bone: "0000000000000010",
+        bones: {
+            "0000000000000010": (
+                name: "root",
+                parent: None,
+                rest: D2((
+                    x: 0.0,
+                    y: 0.0,
+                    rotation: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    shear_x: 0.0,
+                    shear_y: 0.0,
+                )),
+                length: 16.0,
+                inherit_mode: Normal,
+                editor_color: None,
+                collections: [],
+            ),
+            "0000000000000011": (
+                name: "arm",
+                parent: Some("0000000000000010"),
+                rest: D2((
+                    x: 10.0,
+                    y: 0.0,
+                    rotation: 0.5,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    shear_x: 0.0,
+                    shear_y: 0.0,
+                )),
+                length: 12.5,
+                inherit_mode: NoScaleOrReflection,
+                editor_color: Some((255, 0, 128)),
+                collections: [
+                    "arms",
+                    "left \"quoted\" -0.0",
+                ],
+            ),
+            "0000000000000012": (
+                name: "hand",
+                parent: Some("0000000000000011"),
+                rest: D2((
+                    x: 0.0,
+                    y: 0.0,
+                    rotation: 0.0,
+                    scale_x: -1.0,
+                    scale_y: 1.0,
+                    shear_x: 0.1,
+                    shear_y: 0.0,
+                )),
+                length: 4.0,
+                inherit_mode: OnlyTranslation,
+                editor_color: None,
+                collections: [],
+            ),
+            "0000000000000013": (
+                name: "ik_target",
+                parent: Some("0000000000000010"),
+                rest: D2((
+                    x: 30.0,
+                    y: 5.0,
+                    rotation: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    shear_x: 0.0,
+                    shear_y: 0.0,
+                )),
+                length: 1.0,
+                inherit_mode: Normal,
+                editor_color: None,
+                collections: [],
+            ),
+        },
+        slots: {
+            "0000000000000030": (
+                name: "body",
+                bone: "0000000000000010",
+                default_attachment: Some("0000000000000040"),
+                color: (1.0, 1.0, 1.0, 1.0),
+                blend_mode: Additive,
+            ),
+            "0000000000000031": (
+                name: "arm",
+                bone: "0000000000000011",
+                default_attachment: None,
+                color: (1.0, 1.0, 1.0, 1.0),
+                blend_mode: Normal,
+            ),
+            "0000000000000032": (
+                name: "fx",
+                bone: "0000000000000012",
+                default_attachment: None,
+                color: (1.0, 0.5, 0.0, 0.75),
+                blend_mode: Normal,
+            ),
+        },
+        layers: [
+            Layer("0000000000000030"),
+            Group("0000000000000050"),
+        ],
+        layer_groups: {
+            "0000000000000050": (
+                name: "outer",
+                opacity: 1.0,
+                children: [
+                    Layer("0000000000000031"),
+                    Group("0000000000000051"),
+                ],
+            ),
+            "0000000000000051": (
+                name: "inner",
+                opacity: 0.5,
+                children: [
+                    Layer("0000000000000032"),
+                ],
+            ),
+        },
+        skins: {
+            "0000000000000020": (
+                name: "default",
+                attachments: {
+                    ("0000000000000030", "0000000000000040"): Sprite(
+                        asset: "a0a0000000000001",
+                        region: Some((0, 0, 32, 48)),
+                        pivot: (16.0, 0.0),
+                        local_transform: (
+                            x: 0.0,
+                            y: 0.0,
+                            rotation: 0.0,
+                            scale_x: 1.0,
+                            scale_y: 1.0,
+                            shear_x: 0.0,
+                            shear_y: 0.0,
+                        ),
+                        import: Some((
+                            file: "a0a0000000000001",
+                            layer_path: [
+                                "Body",
+                                "Torso",
+                            ],
+                            frame: Some(2),
+                        )),
+                    ),
+                    ("0000000000000031", "0000000000000041"): Sequence(
+                        cels: {
+                            "0000000000000060": (
+                                source: Asset(
+                                    asset: "a0a0000000000001",
+                                    region: None,
+                                    frame: Some(0),
+                                ),
+                                offset: (1.0, 2.0),
+                            ),
+                            "0000000000000061": (
+                                source: Raster("1111222233334444"),
+                                offset: (0.0, 0.0),
+                            ),
+                            "0000000000000062": (
+                                source: Asset(
+                                    asset: "a0a0000000000001",
+                                    region: Some((1, 2, 3, 4)),
+                                    frame: None,
+                                ),
+                                offset: (0.0, 0.5),
+                            ),
+                        },
+                        local_transform: (
+                            x: 1.0,
+                            y: 1.0,
+                            rotation: 0.0,
+                            scale_x: 1.0,
+                            scale_y: 1.0,
+                            shear_x: 0.0,
+                            shear_y: 0.0,
+                        ),
+                        import: None,
+                    ),
+                },
+            ),
+            "0000000000000021": (
+                name: "alt",
+                attachments: {},
+            ),
+        },
+        default_skin: "0000000000000020",
+        constraints: {
+            "0000000000000070": TwoBoneIk(
+                name: "arm ik",
+                parent_bone: "0000000000000011",
+                child_bone: "0000000000000012",
+                target_bone: "0000000000000013",
+                mix: 1.0,
+                softness: 0.0,
+                bend_positive: true,
+                compress: false,
+                stretch: true,
+            ),
+        },
+        constraint_order: [
+            "0000000000000070",
+        ],
+    ),
+)

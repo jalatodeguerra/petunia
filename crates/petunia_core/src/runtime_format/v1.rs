@@ -4,6 +4,11 @@
 //! converted from/to [`CompiledRig`] and [`CompiledClip`], so internals can
 //! change without breaking exported files. Loaders reject unknown major
 //! versions. Handle kinds are an editor concern and do not appear here.
+//!
+//! v1 is kept for loading existing files (and for the editor's older exports). It cannot carry
+//! P2 data: meshes and hitboxes are written as empty `sequence` attachments (so attachment indices
+//! stay valid), clip flags, event definitions and deform tracks are left out. Use
+//! [`super::v2`] to write.
 
 use std::collections::BTreeMap;
 
@@ -43,7 +48,7 @@ impl core::fmt::Display for FormatError {
 }
 impl std::error::Error for FormatError {}
 
-fn bad<T>(msg: impl Into<String>) -> Result<T, FormatError> {
+pub(crate) fn bad<T>(msg: impl Into<String>) -> Result<T, FormatError> {
     Err(FormatError::Invalid(msg.into()))
 }
 
@@ -284,7 +289,7 @@ pub struct Clip {
 
 // ------------------------------------------------------------ conversions
 
-fn xf_to(t: &Transform2D) -> Xform {
+pub(crate) fn xf_to(t: &Transform2D) -> Xform {
     Xform {
         x: t.x,
         y: t.y,
@@ -295,7 +300,7 @@ fn xf_to(t: &Transform2D) -> Xform {
         shear_y: t.shear_y,
     }
 }
-fn xf_from(t: &Xform) -> Transform2D {
+pub(crate) fn xf_from(t: &Xform) -> Transform2D {
     Transform2D {
         x: t.x,
         y: t.y,
@@ -307,7 +312,7 @@ fn xf_from(t: &Xform) -> Transform2D {
     }
 }
 
-fn inherit_to(m: InheritMode) -> Inherit {
+pub(crate) fn inherit_to(m: InheritMode) -> Inherit {
     match m {
         InheritMode::Normal => Inherit::Normal,
         InheritMode::OnlyTranslation => Inherit::OnlyTranslation,
@@ -316,7 +321,7 @@ fn inherit_to(m: InheritMode) -> Inherit {
         InheritMode::NoScaleOrReflection => Inherit::NoScaleOrReflection,
     }
 }
-fn inherit_from(m: Inherit) -> InheritMode {
+pub(crate) fn inherit_from(m: Inherit) -> InheritMode {
     match m {
         Inherit::Normal => InheritMode::Normal,
         Inherit::OnlyTranslation => InheritMode::OnlyTranslation,
@@ -325,7 +330,7 @@ fn inherit_from(m: Inherit) -> InheritMode {
         Inherit::NoScaleOrReflection => InheritMode::NoScaleOrReflection,
     }
 }
-fn blend_to(m: BlendMode) -> Blend {
+pub(crate) fn blend_to(m: BlendMode) -> Blend {
     match m {
         BlendMode::Normal => Blend::Normal,
         BlendMode::Additive => Blend::Additive,
@@ -333,7 +338,7 @@ fn blend_to(m: BlendMode) -> Blend {
         BlendMode::Screen => Blend::Screen,
     }
 }
-fn blend_from(m: Blend) -> BlendMode {
+pub(crate) fn blend_from(m: Blend) -> BlendMode {
     match m {
         Blend::Normal => BlendMode::Normal,
         Blend::Additive => BlendMode::Additive,
@@ -342,7 +347,7 @@ fn blend_from(m: Blend) -> BlendMode {
     }
 }
 
-fn key_to<T, U>(k: &Keyframe<T>, f: impl Fn(&T) -> U) -> Key<U> {
+pub(crate) fn key_to<T, U>(k: &Keyframe<T>, f: impl Fn(&T) -> U) -> Key<U> {
     let bez = k.interp == Interp::Bezier;
     Key {
         time: k.time.0,
@@ -356,7 +361,7 @@ fn key_to<T, U>(k: &Keyframe<T>, f: impl Fn(&T) -> U) -> Key<U> {
         out_handle: bez.then_some([k.out_handle.dt, k.out_handle.dv]),
     }
 }
-fn key_from<T, U>(k: &Key<T>, f: impl Fn(&T) -> U) -> Keyframe<U> {
+pub(crate) fn key_from<T, U>(k: &Key<T>, f: impl Fn(&T) -> U) -> Keyframe<U> {
     let h = |h: Option<[f32; 2]>| {
         h.map_or(
             Handle {
@@ -383,14 +388,14 @@ fn key_from<T, U>(k: &Key<T>, f: impl Fn(&T) -> U) -> Keyframe<U> {
         out_handle: h(k.out_handle),
     }
 }
-fn keys_to<T, U>(ks: &[Keyframe<T>], f: impl Fn(&T) -> U + Copy) -> Vec<Key<U>> {
+pub(crate) fn keys_to<T, U>(ks: &[Keyframe<T>], f: impl Fn(&T) -> U + Copy) -> Vec<Key<U>> {
     ks.iter().map(|k| key_to(k, f)).collect()
 }
-fn keys_from<T, U>(ks: &[Key<T>], f: impl Fn(&T) -> U + Copy) -> Vec<Keyframe<U>> {
+pub(crate) fn keys_from<T, U>(ks: &[Key<T>], f: impl Fn(&T) -> U + Copy) -> Vec<Keyframe<U>> {
     ks.iter().map(|k| key_from(k, f)).collect()
 }
 
-fn chan_to(c: BoneChannel) -> Channel {
+pub(crate) fn chan_to(c: BoneChannel) -> Channel {
     match c {
         BoneChannel::X => Channel::X,
         BoneChannel::Y => Channel::Y,
@@ -401,7 +406,7 @@ fn chan_to(c: BoneChannel) -> Channel {
         BoneChannel::ShearY => Channel::ShearY,
     }
 }
-fn chan_from(c: Channel) -> BoneChannel {
+pub(crate) fn chan_from(c: Channel) -> BoneChannel {
     match c {
         Channel::X => BoneChannel::X,
         Channel::Y => BoneChannel::Y,
@@ -460,6 +465,10 @@ pub fn rig_to_v1(rig: &CompiledRig) -> Rig {
                             })
                             .collect(),
                     },
+                    // Not representable in v1: an empty sequence draws nothing.
+                    CompiledAttachmentKind::Mesh(_) | CompiledAttachmentKind::Hitbox { .. } => {
+                        AttachmentKind::Sequence { cels: Vec::new() }
+                    }
                 },
             })
             .collect(),
@@ -561,6 +570,8 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
             color: s.color,
             blend_mode: blend_from(s.blend),
             group_alpha: s.group_alpha,
+            clip_to_below: false,
+            clip_base: None,
         });
     }
     let mut seen = vec![false; ns];
@@ -646,6 +657,7 @@ pub fn rig_from_v1(r: &Rig) -> Result<CompiledRig, FormatError> {
         constraints,
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
+        events: Vec::new(),
         ids: None,
     };
     rig.rebuild_lookups();
@@ -736,7 +748,7 @@ pub fn clip_to_v1(c: &CompiledClip) -> Clip {
     }
 }
 
-fn check_sorted<T>(keys: &[Key<T>], what: &str) -> Result<(), FormatError> {
+pub(crate) fn check_sorted<T>(keys: &[Key<T>], what: &str) -> Result<(), FormatError> {
     if keys.windows(2).any(|w| w[0].time >= w[1].time) {
         return bad(format!(
             "{what}: keys must be sorted by time with unique times"
@@ -909,6 +921,8 @@ pub fn from_runtime_file(f: &RuntimeFile) -> Result<(CompiledRig, Vec<CompiledCl
         let regions: &mut dyn Iterator<Item = u32> = match &a.kind {
             CompiledAttachmentKind::Sprite { region, .. } => &mut core::iter::once(*region),
             CompiledAttachmentKind::Sequence { cels } => &mut cels.iter().map(|c| c.region),
+            CompiledAttachmentKind::Mesh(m) => &mut core::iter::once(m.region),
+            CompiledAttachmentKind::Hitbox { .. } => &mut core::iter::empty(),
         };
         for r in regions {
             if r as usize >= f.atlas.regions.len() {

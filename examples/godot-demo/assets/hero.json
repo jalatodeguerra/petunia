@@ -1,6 +1,6 @@
 {
   "format_version": [
-    1,
+    2,
     0
   ],
   "rig": {
@@ -125,7 +125,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       },
       {
         "name": "leg_back",
@@ -138,7 +140,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       },
       {
         "name": "torso",
@@ -151,7 +155,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       },
       {
         "name": "head",
@@ -164,7 +170,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       },
       {
         "name": "face",
@@ -177,7 +185,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       },
       {
         "name": "leg_front",
@@ -190,7 +200,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       },
       {
         "name": "arm_front",
@@ -203,7 +215,9 @@
           1.0
         ],
         "blend": "normal",
-        "group_alpha": 1.0
+        "group_alpha": 1.0,
+        "clip": false,
+        "clip_base": null
       }
     ],
     "attachments": [
@@ -218,12 +232,14 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sprite",
-        "region": 0,
-        "pivot": [
-          1.0,
-          1.0
-        ]
+        "kind": {
+          "type": "sprite",
+          "region": 0,
+          "pivot": [
+            1.0,
+            1.0
+          ]
+        }
       },
       {
         "slot": 1,
@@ -236,12 +252,14 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sprite",
-        "region": 1,
-        "pivot": [
-          1.0,
-          0.0
-        ]
+        "kind": {
+          "type": "sprite",
+          "region": 1,
+          "pivot": [
+            1.0,
+            0.0
+          ]
+        }
       },
       {
         "slot": 2,
@@ -254,12 +272,14 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sprite",
-        "region": 2,
-        "pivot": [
-          4.0,
-          10.0
-        ]
+        "kind": {
+          "type": "sprite",
+          "region": 2,
+          "pivot": [
+            4.0,
+            10.0
+          ]
+        }
       },
       {
         "slot": 3,
@@ -272,12 +292,14 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sprite",
-        "region": 3,
-        "pivot": [
-          4.0,
-          8.0
-        ]
+        "kind": {
+          "type": "sprite",
+          "region": 3,
+          "pivot": [
+            4.0,
+            8.0
+          ]
+        }
       },
       {
         "slot": 4,
@@ -290,23 +312,25 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sequence",
-        "cels": [
-          {
-            "region": 4,
-            "offset": [
-              -4.0,
-              -8.0
-            ]
-          },
-          {
-            "region": 5,
-            "offset": [
-              -4.0,
-              -8.0
-            ]
-          }
-        ]
+        "kind": {
+          "type": "sequence",
+          "cels": [
+            {
+              "region": 4,
+              "offset": [
+                -4.0,
+                -8.0
+              ]
+            },
+            {
+              "region": 5,
+              "offset": [
+                -4.0,
+                -8.0
+              ]
+            }
+          ]
+        }
       },
       {
         "slot": 5,
@@ -319,12 +343,14 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sprite",
-        "region": 1,
-        "pivot": [
-          1.0,
-          0.0
-        ]
+        "kind": {
+          "type": "sprite",
+          "region": 1,
+          "pivot": [
+            1.0,
+            0.0
+          ]
+        }
       },
       {
         "slot": 6,
@@ -337,12 +363,14 @@
           "shear_x": 0.0,
           "shear_y": 0.0
         },
-        "type": "sprite",
-        "region": 0,
-        "pivot": [
-          1.0,
-          1.0
-        ]
+        "kind": {
+          "type": "sprite",
+          "region": 0,
+          "pivot": [
+            1.0,
+            1.0
+          ]
+        }
       }
     ],
     "draw_order": [
@@ -354,7 +382,8 @@
       5,
       6
     ],
-    "constraints": []
+    "constraints": [],
+    "events": []
   },
   "clips": [
     {
@@ -623,6 +652,7 @@
           ]
         }
       ],
+      "deform_tracks": [],
       "ik_mix_tracks": [],
       "ik_softness_tracks": [],
       "ik_flags_tracks": [],
@@ -738,6 +768,7 @@
           ]
         }
       ],
+      "deform_tracks": [],
       "ik_mix_tracks": [],
       "ik_softness_tracks": [],
       "ik_flags_tracks": [],

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use glam::{Affine3A, Vec2};
+use glam::{Affine2, Affine3A, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::clip::{AnimationClip, HandleKind, IkFlags, Keyframe, Track, TrackTarget};
@@ -41,6 +41,12 @@ pub struct CompiledSlot {
     pub blend_mode: BlendMode,
     /// Product of the opacities of the layer groups containing this slot.
     pub group_alpha: f32,
+    /// Draw only where the base slot has alpha (see `Slot::clip_to_below`).
+    pub clip_to_below: bool,
+    /// Index of the base slot of a clip group (the nearest non-clipping slot below, in the same
+    /// layer group). `Some` exactly when `clip_to_below` is set. Always less than this slot's
+    /// index in the setup draw order, and the clip group is contiguous in it.
+    pub clip_base: Option<u16>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -50,10 +56,74 @@ pub struct CompiledCel {
     pub offset: Vec2,
 }
 
+/// One influence of a mesh vertex: an entry of the mesh's bind list and its weight.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MeshWeight {
+    /// Index into [`CompiledMesh::bind_bones`] / [`CompiledMesh::bind_mats`].
+    pub bind: u16,
+    pub weight: f32,
+}
+
+/// A compiled mesh. See [`crate::eval::skin_mesh`] for the skinning formula.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CompiledMesh {
+    /// Atlas region index of the texture the `uvs` are normalized to.
+    pub region: u32,
+    /// Setup vertices, attachment-local art pixels, Y up.
+    pub vertices: Vec<Vec2>,
+    /// Normalized to the region, origin top-left, `v` down.
+    pub uvs: Vec<Vec2>,
+    pub indices: Vec<u32>,
+    /// The first `hull` vertices form the outline.
+    pub hull: u32,
+    /// Rig bone index of each bind entry. Empty for an unweighted mesh.
+    pub bind_bones: Vec<u16>,
+    /// `InverseBind_i * slot_bone_world_at_bind` per bind entry: setup-attachment-space to
+    /// bone-local space at bind time.
+    pub bind_mats: Vec<Affine2>,
+    /// `vertices.len() + 1` offsets into `weights` (CSR), or empty for an unweighted mesh.
+    pub weight_start: Vec<u32>,
+    /// Influences, at most the compile-time cap per vertex, summing to 1 per vertex.
+    pub weights: Vec<MeshWeight>,
+}
+
+impl CompiledMesh {
+    pub fn is_weighted(&self) -> bool {
+        !self.weight_start.is_empty()
+    }
+    /// Influences of vertex `v` (empty slice for an unweighted mesh).
+    pub fn influences(&self, v: usize) -> &[MeshWeight] {
+        match (self.weight_start.get(v), self.weight_start.get(v + 1)) {
+            (Some(a), Some(b)) => &self.weights[*a as usize..*b as usize],
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum CompiledAttachmentKind {
-    Sprite { region: u32, pivot: Vec2 },
-    Sequence { cels: Vec<CompiledCel> },
+    Sprite {
+        region: u32,
+        pivot: Vec2,
+    },
+    Sequence {
+        cels: Vec<CompiledCel>,
+    },
+    Mesh(Box<CompiledMesh>),
+    /// Gameplay collision polygon in slot-bone space. Never drawn.
+    Hitbox {
+        name: String,
+        points: Vec<Vec2>,
+    },
+}
+
+/// A named event definition with its default payload.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CompiledEventDef {
+    pub name: String,
+    pub int: i32,
+    pub float: f32,
+    pub string: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -103,6 +173,8 @@ pub struct CompiledRig {
     pub constraints: Vec<CompiledConstraint>,
     pub bone_lookup: BTreeMap<String, u16>,
     pub slot_lookup: BTreeMap<String, u16>,
+    /// Event definitions, in `EventId` order.
+    pub events: Vec<CompiledEventDef>,
     pub ids: Option<RigIds>,
 }
 
@@ -165,6 +237,28 @@ pub enum CompileError {
     TrackKindMismatch(String),
     /// A track's keys are not sorted by time with unique times.
     UnsortedKeys(String),
+    /// A mesh attachment is malformed (index out of range, uv count, ...).
+    InvalidMesh {
+        slot: SlotId,
+        attachment: AttachmentId,
+        reason: String,
+    },
+    /// A mesh weight references a bone the skeleton does not have.
+    MeshDanglingBone {
+        slot: SlotId,
+        attachment: AttachmentId,
+        bone: BoneId,
+    },
+    /// A weighted bone has no inverse bind matrix.
+    MeshMissingBind {
+        slot: SlotId,
+        attachment: AttachmentId,
+        bone: BoneId,
+    },
+    /// A slot clips to the layer below but has no non-clipping layer below it in its group.
+    ClipWithoutBase(SlotId),
+    /// A deform key does not hold one offset per vertex of its mesh.
+    DeformLength(String),
 }
 
 impl core::fmt::Display for CompileError {
@@ -183,11 +277,62 @@ fn finite(ok: bool, what: impl FnOnce() -> String) -> Result<(), CompileError> {
     }
 }
 
+/// Default cap on bone influences per mesh vertex.
+pub const DEFAULT_MAX_INFLUENCES: u8 = 4;
+/// Largest supported cap on bone influences per mesh vertex.
+pub const MAX_INFLUENCES: u8 = 8;
+/// A vertex that loses more than this fraction of its weight to the influence cap is reported.
+pub const INFLUENCE_LOSS_WARN: f32 = 0.01;
+
+/// Options for [`compile_rig_with`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CompileOptions {
+    /// Bone influences kept per mesh vertex (the largest weights), `1..=8`; default 4.
+    pub max_influences: u8,
+}
+
+impl Default for CompileOptions {
+    fn default() -> Self {
+        Self {
+            max_influences: DEFAULT_MAX_INFLUENCES,
+        }
+    }
+}
+
+/// Something worth telling the user about a successful compile.
+#[derive(Clone, PartialEq, Debug)]
+pub enum CompileWarning {
+    /// A vertex lost more than [`INFLUENCE_LOSS_WARN`] of its weight to the influence cap.
+    InfluencesTruncated {
+        slot: SlotId,
+        attachment: AttachmentId,
+        vertex: u32,
+        /// Fraction of the (normalized) weight that was dropped before renormalizing.
+        lost: f32,
+    },
+}
+
 /// Validate the structural invariants the compiler needs and lower a skeleton
 /// to a [`CompiledRig`]. Attachment payloads come from the default skin.
+/// Mesh influences are capped at [`DEFAULT_MAX_INFLUENCES`]; see [`compile_rig_with`].
 #[cfg(feature = "authoring")]
 pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
+    compile_rig_with(sk, &CompileOptions::default()).map(|(rig, _)| rig)
+}
+
+/// Like [`compile_rig`], with options, also returning the compile warnings.
+///
+/// Meshes: weights are canonicalized and capped at `opts.max_influences` per vertex (the largest
+/// kept, ties broken by bone order, then renormalized); every vertex that lost more than 1% is
+/// reported. A weighted vertex with no influence follows the slot bone.
+#[cfg(feature = "authoring")]
+pub fn compile_rig_with(
+    sk: &Skeleton,
+    opts: &CompileOptions,
+) -> Result<(CompiledRig, Vec<CompileWarning>), CompileError> {
     use std::collections::{BTreeMap, BTreeSet};
+    let mut warnings: Vec<CompileWarning> = Vec::new();
+    let max_inf = opts.max_influences.clamp(1, MAX_INFLUENCES) as usize;
 
     // --- kind, floats, shear ---
     finite(sk.pixels_per_unit.is_finite(), || "pixels_per_unit".into())?;
@@ -346,6 +491,11 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
         .map(|(i, (s, _))| (*s, i as u16))
         .collect();
 
+    let clip_bases = sk.clip_bases();
+    if let Some(s) = sk.invalid_clip_slots().first() {
+        return Err(CompileError::ClipWithoutBase(*s));
+    }
+
     // --- attachments (default skin) ---
     let Some(skin) = sk.skins.get(&sk.default_skin) else {
         return Err(CompileError::MissingDefaultSkin(sk.default_skin));
@@ -375,6 +525,7 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
     }
     for (key, att) in keyed {
         let (slot, aid) = *key;
+        let slot_bone_dense = index[&sk.slots[&slot].bone];
         let (kind, tf, cels) = match att {
             Attachment::Sprite {
                 asset,
@@ -423,6 +574,138 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
                     ids,
                 )
             }
+            Attachment::Mesh {
+                asset,
+                region,
+                vertices,
+                uvs,
+                indices,
+                hull,
+                weights,
+                bind,
+                local_transform,
+                ..
+            } => {
+                if let Some(reason) = crate::doc::validate::attachment_problem(att) {
+                    return Err(CompileError::InvalidMesh {
+                        slot,
+                        attachment: aid,
+                        reason,
+                    });
+                }
+                let mut mesh = CompiledMesh {
+                    region: region_for(CelSource::Asset {
+                        asset: *asset,
+                        region: *region,
+                        frame: None,
+                    }),
+                    vertices: vertices.clone(),
+                    uvs: uvs.clone(),
+                    indices: indices.clone(),
+                    hull: *hull,
+                    bind_bones: Vec::new(),
+                    bind_mats: Vec::new(),
+                    weight_start: Vec::new(),
+                    weights: Vec::new(),
+                };
+                if !weights.is_empty() {
+                    // Bind entries are added on first use, in vertex order.
+                    // Keyed by (dense bone, rigid): the rigid identity entry of the slot bone (for
+                    // vertices without influences) is distinct from a real bind entry of that
+                    // same bone, whose matrix is `inverse_bind * slot_bone_world`.
+                    let mut bind_slot: BTreeMap<(u16, bool), u16> = BTreeMap::new();
+                    mesh.weight_start.push(0);
+                    for (vi, w) in weights.iter().enumerate() {
+                        let mut kept: Vec<(BoneId, f32)> = w.normalized().0;
+                        for (b, _) in &kept {
+                            if !sk.bones.contains_key(b) {
+                                return Err(CompileError::MeshDanglingBone {
+                                    slot,
+                                    attachment: aid,
+                                    bone: *b,
+                                });
+                            }
+                        }
+                        if kept.len() > max_inf {
+                            // Largest first; ties by bone id (kept is sorted by id, sort is stable).
+                            kept.sort_by(|a, b| b.1.total_cmp(&a.1));
+                            let dropped: f32 = kept[max_inf..].iter().map(|(_, w)| *w).sum();
+                            kept.truncate(max_inf);
+                            if dropped > INFLUENCE_LOSS_WARN {
+                                warnings.push(CompileWarning::InfluencesTruncated {
+                                    slot,
+                                    attachment: aid,
+                                    vertex: vi as u32,
+                                    lost: dropped,
+                                });
+                            }
+                            let sum: f32 = kept.iter().map(|(_, w)| *w).sum();
+                            for e in &mut kept {
+                                e.1 /= sum;
+                            }
+                            kept.sort_by_key(|(b, _)| *b);
+                        }
+                        if kept.is_empty() {
+                            // Unbound vertex: follows the slot bone with an identity bind.
+                            let e =
+                                *bind_slot.entry((slot_bone_dense, true)).or_insert_with(|| {
+                                    mesh.bind_bones.push(slot_bone_dense);
+                                    mesh.bind_mats.push(Affine2::IDENTITY);
+                                    (mesh.bind_bones.len() - 1) as u16
+                                });
+                            mesh.weights.push(MeshWeight {
+                                bind: e,
+                                weight: 1.0,
+                            });
+                        }
+                        for (b, wt) in kept {
+                            let Some(inv) = bind
+                                .as_ref()
+                                .and_then(|bd| bd.inverse_binds.get(&b).map(|m| (bd, m)))
+                            else {
+                                return Err(CompileError::MeshMissingBind {
+                                    slot,
+                                    attachment: aid,
+                                    bone: b,
+                                });
+                            };
+                            let dense = index[&b];
+                            let e = *bind_slot.entry((dense, false)).or_insert_with(|| {
+                                mesh.bind_bones.push(dense);
+                                mesh.bind_mats.push(*inv.1 * inv.0.slot_bone_world);
+                                (mesh.bind_bones.len() - 1) as u16
+                            });
+                            mesh.weights.push(MeshWeight {
+                                bind: e,
+                                weight: wt,
+                            });
+                        }
+                        mesh.weight_start.push(mesh.weights.len() as u32);
+                    }
+                }
+                (
+                    CompiledAttachmentKind::Mesh(Box::new(mesh)),
+                    *local_transform,
+                    Vec::new(),
+                )
+            }
+            Attachment::Hitbox { name, points, .. } => {
+                if let Some(reason) = crate::doc::validate::attachment_problem(att) {
+                    return Err(CompileError::InvalidMesh {
+                        slot,
+                        attachment: aid,
+                        reason,
+                    });
+                }
+                (
+                    CompiledAttachmentKind::Hitbox {
+                        name: name.clone(),
+                        points: points.clone(),
+                    },
+                    Transform2D::IDENTITY,
+                    Vec::new(),
+                )
+            }
         };
         finite(tf.is_finite(), || "attachment transform".into())?;
         att_index.insert((slot, aid), attachments.len() as u16);
@@ -448,6 +731,8 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
                 color: s.color,
                 blend_mode: s.blend_mode,
                 group_alpha: *alpha,
+                clip_to_below: s.clip_to_below,
+                clip_base: clip_bases.get(id).map(|b| slot_index[b]),
             }
         })
         .collect();
@@ -521,6 +806,16 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
         constraints,
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
+        events: sk
+            .events
+            .values()
+            .map(|e| CompiledEventDef {
+                name: e.name.clone(),
+                int: e.int,
+                float: e.float,
+                string: e.string.clone(),
+            })
+            .collect(),
         ids: Some(RigIds {
             bones: order,
             slots: flat.iter().map(|(s, _)| *s).collect(),
@@ -530,7 +825,7 @@ pub fn compile_rig(sk: &Skeleton) -> Result<CompiledRig, CompileError> {
         }),
     };
     rig.rebuild_lookups();
-    Ok(rig)
+    Ok((rig, warnings))
 }
 
 // ---------------------------------------------------------------- clips
@@ -574,6 +869,15 @@ pub struct CelTrack {
     pub keys: Vec<Keyframe<i32>>,
 }
 
+/// Per-vertex offsets of the mesh attachment `attachment` (an index into `CompiledRig::attachments`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct DeformTrack {
+    pub slot: u16,
+    pub attachment: u16,
+    /// One offset per mesh vertex in every key.
+    pub keys: Vec<Keyframe<Vec<Vec2>>>,
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct ConstraintScalarTrack {
     pub constraint: u16,
@@ -604,6 +908,7 @@ pub struct CompiledClip {
     pub attachment_tracks: Vec<AttachmentTrack>,
     pub color_tracks: Vec<ColorTrack>,
     pub cel_tracks: Vec<CelTrack>,
+    pub deform_tracks: Vec<DeformTrack>,
     pub ik_mix_tracks: Vec<ConstraintScalarTrack>,
     pub ik_softness_tracks: Vec<ConstraintScalarTrack>,
     pub ik_flags_tracks: Vec<ConstraintFlagsTrack>,
@@ -709,6 +1014,9 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
             Track::DrawOrder(k) => keys_sorted(k),
             // Events are sorted by time at compile; equal times are fine.
             Track::Events(_) => true,
+            Track::Deform(k) => {
+                keys_sorted(k) && keys_finite(k, |v| v.iter().all(|p| p.is_finite()))
+            }
         };
         if !ok {
             return Err(match track {
@@ -716,6 +1024,9 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
                     CompileError::NonFinite(format!("{target:?}"))
                 }
                 Track::Color(k) if keys_sorted(k) => CompileError::NonFinite(format!("{target:?}")),
+                Track::Deform(k) if keys_sorted(k) => {
+                    CompileError::NonFinite(format!("{target:?}"))
+                }
                 _ => CompileError::UnsortedKeys(format!("{target:?}")),
             });
         }
@@ -794,6 +1105,30 @@ pub fn compile_clip(rig: &CompiledRig, clip: &AnimationClip) -> Result<CompiledC
                     keys,
                 });
             }
+            (TrackTarget::Deform(s, a), Track::Deform(keys)) => {
+                let si = slot(s)?;
+                // Only the default skin's attachments are compiled; skip others like cel tracks.
+                let Some(ai) = ids
+                    .attachments
+                    .iter()
+                    .position(|(sl, at)| sl == s && at == a)
+                else {
+                    continue;
+                };
+                let CompiledAttachmentKind::Mesh(mesh) = &rig.attachments[ai].kind else {
+                    return Err(CompileError::DeformLength(format!(
+                        "{target:?} does not target a mesh"
+                    )));
+                };
+                if keys.iter().any(|k| k.value.len() != mesh.vertices.len()) {
+                    return Err(CompileError::DeformLength(format!("{target:?}")));
+                }
+                out.deform_tracks.push(DeformTrack {
+                    slot: si,
+                    attachment: ai as u16,
+                    keys: norm_keys(keys),
+                });
+            }
             (TrackTarget::DrawOrder, Track::DrawOrder(keys)) => {
                 out.draw_order = map_keys(keys, |v| {
                     v.iter()
@@ -830,7 +1165,8 @@ pub struct PoseSnapshot {
     /// Active attachment index per slot.
     pub attachments: Vec<Option<u16>>,
     pub draw_order: Vec<u16>,
-    /// Reserved for P2 meshes.
+    /// World-space vertices per slot, filled by [`PoseSnapshot::from_pose_skinned`]: one list per
+    /// slot, empty unless the slot's active attachment is a mesh.
     #[serde(default)]
     pub deformed_vertices: Option<Vec<Vec<Vec2>>>,
 }
@@ -844,5 +1180,21 @@ impl PoseSnapshot {
             draw_order: pose.draw_order.clone(),
             deformed_vertices: None,
         }
+    }
+
+    /// Like [`PoseSnapshot::from_pose`], also with the skinned world-space vertices of every
+    /// slot whose active attachment is a mesh.
+    pub fn from_pose_skinned(rig: &CompiledRig, pose: &crate::eval::PoseBuffer) -> Self {
+        let mut snap = Self::from_pose(pose);
+        snap.deformed_vertices = Some(
+            (0..rig.slots.len())
+                .map(|s| {
+                    let mut v = Vec::new();
+                    crate::eval::skin_slot_mesh(rig, pose, s as u16, &mut v);
+                    v
+                })
+                .collect(),
+        );
+        snap
     }
 }

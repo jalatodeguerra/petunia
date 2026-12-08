@@ -6,12 +6,15 @@
 
 use glam::{Mat2, Vec2};
 
-use crate::clip::{IkFlags, Interp, Keyframe, bezier_value};
+use crate::clip::{IkFlags, Interp, Keyframe, bezier_value, blend_factor};
 use crate::math::{
     EPS, Transform2D, WorldBonePose, atan2, compose_root, compose_world, inherited_linear,
     linear_2d, translation_2d, wrap_angle,
 };
-use crate::runtime::{BoneChannel, CompiledClip, CompiledConstraint, CompiledRig};
+use crate::runtime::{
+    BoneChannel, CompiledAttachmentKind, CompiledClip, CompiledConstraint, CompiledMesh,
+    CompiledRig,
+};
 use crate::time::TICKS_PER_SECOND;
 
 /// Discrete channels (attachment, cel, draw order, IK flags) switch when a
@@ -93,6 +96,13 @@ pub struct PoseBuffer {
     /// Slot indices back to front.
     pub draw_order: Vec<u16>,
     pub ik: Vec<IkState>,
+    /// Deform offsets per slot (attachment-local art pixels), meaningful when
+    /// `deform_attachment[slot]` equals the slot's active attachment: then it holds one offset
+    /// per vertex of that mesh. Empty otherwise. Capacity is reserved up front (the largest mesh
+    /// on the slot), so evaluation does not allocate.
+    pub deform: Vec<Vec<Vec2>>,
+    /// Attachment the `deform` offsets of each slot belong to.
+    pub deform_attachment: Vec<Option<u16>>,
     /// Events fired by the last evaluation. Capacity is reserved up front.
     pub events: Vec<FiredEvent>,
     /// Events that did not fit in `events` during the last evaluation.
@@ -117,6 +127,14 @@ impl PoseBuffer {
                 *p = i as u16;
             }
         }
+        let mut deform_cap = vec![0usize; ns];
+        for a in &rig.attachments {
+            if let CompiledAttachmentKind::Mesh(m) = &a.kind {
+                if let Some(c) = deform_cap.get_mut(a.slot as usize) {
+                    *c = (*c).max(m.vertices.len());
+                }
+            }
+        }
         let mut p = Self {
             local: vec![Transform2D::IDENTITY; nb],
             world: vec![WorldBonePose::IDENTITY; nb],
@@ -132,6 +150,8 @@ impl PoseBuffer {
                 };
                 rig.constraints.len()
             ],
+            deform: deform_cap.iter().map(|c| Vec::with_capacity(*c)).collect(),
+            deform_attachment: vec![None; ns],
             events: Vec::with_capacity(events),
             dropped_events: 0,
             event_cap: events,
@@ -154,6 +174,10 @@ impl PoseBuffer {
             self.colors[i] = s.color;
         }
         self.draw_order.copy_from_slice(&rig.draw_order);
+        for d in &mut self.deform {
+            d.clear();
+        }
+        self.deform_attachment.iter_mut().for_each(|a| *a = None);
         for (st, c) in self.ik.iter_mut().zip(&rig.constraints) {
             let CompiledConstraint::TwoBoneIk {
                 mix,
@@ -248,6 +272,30 @@ fn sample_scalar(keys: &[Keyframe<f32>], t: f64) -> Option<f32> {
         }
         Interp::Bezier => bezier_value(k0, k1, t),
     })
+}
+
+/// Sampled deform: the base key and, when blending, the next key with its factor.
+type DeformSpan<'a> = (&'a [Vec2], Option<(&'a [Vec2], f32)>);
+
+/// The two keys around `t` and the blend factor between them (`b` is `None` outside the keys or
+/// on a stepped segment, where `a` alone applies).
+fn sample_deform(keys: &[Keyframe<Vec<Vec2>>], t: f64) -> Option<DeformSpan<'_>> {
+    let i = seg_index(keys, t);
+    if keys.is_empty() {
+        return None;
+    }
+    if i == 0 {
+        return Some((&keys[0].value, None));
+    }
+    if i == keys.len() {
+        return Some((&keys[i - 1].value, None));
+    }
+    let (k0, k1) = (&keys[i - 1], &keys[i]);
+    if k0.interp == Interp::Stepped {
+        return Some((&k0.value, None));
+    }
+    let f = blend_factor(k0, k1, t);
+    Some((&k0.value, Some((&k1.value, f))))
 }
 
 fn sample_color(keys: &[Keyframe<[f32; 4]>], t: f64) -> Option<[f32; 4]> {
@@ -444,6 +492,41 @@ fn apply_clip(rig: &CompiledRig, s: &ClipSample, ticks: f64, pose: &mut PoseBuff
             ) {
                 st.flags = *v;
             }
+        }
+    }
+    for tr in &clip.deform_tracks {
+        let si = tr.slot as usize;
+        if si >= pose.deform.len() || pose.attachments[si] != Some(tr.attachment) {
+            continue;
+        }
+        let Some(CompiledAttachmentKind::Mesh(mesh)) =
+            rig.attachments.get(tr.attachment as usize).map(|a| &a.kind)
+        else {
+            continue;
+        };
+        let n = mesh.vertices.len();
+        let Some((a, b)) = sample_deform(&tr.keys, t) else {
+            continue;
+        };
+        if a.len() != n || b.is_some_and(|(b, _)| b.len() != n) {
+            continue;
+        }
+        if pose.deform_attachment[si] != Some(tr.attachment) {
+            pose.deform[si].clear();
+            pose.deform[si].resize(n, Vec2::ZERO);
+            pose.deform_attachment[si] = Some(tr.attachment);
+        }
+        let additive = s.mode == SampleMode::Additive;
+        for (i, cur) in pose.deform[si].iter_mut().enumerate() {
+            let v = match b {
+                Some((b, f)) => a[i] + (b[i] - a[i]) * f,
+                None => a[i],
+            };
+            *cur = if additive {
+                *cur + v * w
+            } else {
+                *cur + (v - *cur) * w
+            };
         }
     }
     for tr in &clip.color_tracks {
@@ -746,6 +829,136 @@ fn finish(rig: &CompiledRig, pose: &mut PoseBuffer, ss: Vec2) {
             }
         }
     }
+}
+
+// ------------------------------------------------------------ skinning
+
+#[inline]
+fn bone_world_point(w: &crate::math::WorldBonePose, p: Vec2) -> Vec2 {
+    let a = &w.affine;
+    Vec2::new(
+        a.matrix3.x_axis.x * p.x + a.matrix3.y_axis.x * p.y + a.translation.x,
+        a.matrix3.x_axis.y * p.x + a.matrix3.y_axis.y * p.y + a.translation.y,
+    )
+}
+
+/// Skin one mesh into world space. Writes one position per vertex into `out` (cleared first;
+/// reserve `vertices.len()` beforehand to avoid allocating).
+///
+/// For vertex `v` with deform offset `d` (zero when `deform` is empty or mismatched), let
+/// `p = local_transform * (v + d)`. An unweighted mesh (and an empty-influence vertex) is
+/// `World_slotbone * p`. A weighted vertex is
+/// `sum_i w_i * World_i * InvBind_i * SlotBoneWorld_bind * p`, with `InvBind_i * SlotBoneWorld_bind`
+/// stored per bind entry in [`CompiledMesh::bind_mats`]. Deform offsets are therefore applied first,
+/// in attachment-local space. The weights sum to 1, so a mesh posed exactly as bound reproduces its
+/// setup vertices (through `local_transform` and the bind-time slot bone). The loop order and
+/// operations are fixed so every runtime gets bit-identical results.
+pub fn skin_mesh(
+    mesh: &CompiledMesh,
+    local_transform: &Transform2D,
+    slot_bone: usize,
+    deform: &[Vec2],
+    world: &[crate::math::WorldBonePose],
+    out: &mut Vec<Vec2>,
+) {
+    out.clear();
+    let n = mesh.vertices.len();
+    out.reserve(n);
+    let deform = if deform.len() == n { deform } else { &[] };
+    let lin = local_transform.linear();
+    let t = Vec2::new(local_transform.x, local_transform.y);
+    let local = |i: usize| -> Vec2 {
+        let v = match deform.get(i) {
+            Some(d) => mesh.vertices[i] + *d,
+            None => mesh.vertices[i],
+        };
+        lin * v + t
+    };
+    if !mesh.is_weighted() {
+        let Some(w) = world.get(slot_bone) else {
+            out.extend((0..n).map(local));
+            return;
+        };
+        out.extend((0..n).map(|i| bone_world_point(w, local(i))));
+        return;
+    }
+    for i in 0..n {
+        let p = local(i);
+        let mut acc = Vec2::ZERO;
+        for inf in mesh.influences(i) {
+            let b = inf.bind as usize;
+            let (Some(bone), Some(m)) = (mesh.bind_bones.get(b), mesh.bind_mats.get(b)) else {
+                continue;
+            };
+            let Some(w) = world.get(*bone as usize) else {
+                continue;
+            };
+            acc += bone_world_point(w, m.transform_point2(p)) * inf.weight;
+        }
+        out.push(acc);
+    }
+}
+
+/// World-space vertices of the mesh active on `slot`, from the evaluated `pose` (deform offsets
+/// included). Returns the attachment index, or `None` (and clears `out`) when the slot has no
+/// active mesh. See [`skin_mesh`].
+pub fn skin_slot_mesh(
+    rig: &CompiledRig,
+    pose: &PoseBuffer,
+    slot: u16,
+    out: &mut Vec<Vec2>,
+) -> Option<u16> {
+    let si = slot as usize;
+    let att = pose.attachments.get(si).copied().flatten();
+    let found = att.and_then(|a| match rig.attachments.get(a as usize) {
+        Some(ca) => match &ca.kind {
+            CompiledAttachmentKind::Mesh(m) => Some((a, ca, m)),
+            _ => None,
+        },
+        None => None,
+    });
+    let Some((a, ca, mesh)) = found else {
+        out.clear();
+        return None;
+    };
+    let deform: &[Vec2] = if pose.deform_attachment.get(si).copied().flatten() == Some(a) {
+        &pose.deform[si]
+    } else {
+        &[]
+    };
+    skin_mesh(
+        mesh,
+        &ca.local_transform,
+        rig.slots[si].bone as usize,
+        deform,
+        &pose.world,
+        out,
+    );
+    Some(a)
+}
+
+/// World-space points of the hitbox attachment `attachment` for the current pose: its polygon
+/// carried by the slot bone's world matrix. Returns `false` (and clears `out`) if it is not a hitbox.
+pub fn hitbox_world(
+    rig: &CompiledRig,
+    pose: &PoseBuffer,
+    attachment: u16,
+    out: &mut Vec<Vec2>,
+) -> bool {
+    out.clear();
+    let Some(ca) = rig.attachments.get(attachment as usize) else {
+        return false;
+    };
+    let CompiledAttachmentKind::Hitbox { points, .. } = &ca.kind else {
+        return false;
+    };
+    let bone = rig.slots[ca.slot as usize].bone as usize;
+    out.extend(
+        points
+            .iter()
+            .map(|p| bone_world_point(&pose.world[bone], *p)),
+    );
+    true
 }
 
 // ------------------------------------------------------------ API

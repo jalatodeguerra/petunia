@@ -3,7 +3,7 @@ use common::*;
 
 use petunia_bake::*;
 use petunia_core::runtime::CompiledAttachmentKind;
-use petunia_core::runtime_format::v1;
+use petunia_core::runtime_format::v2;
 
 /// Rebuild a region's original image from the exported page, as a runtime would.
 fn region_pixels(ex: &RuntimeExport, i: usize) -> Image {
@@ -40,7 +40,7 @@ fn runtime_json_round_trips_through_load_json() {
     assert_eq!(ex.pages[0].path, "hero.atlas.png");
     assert_eq!(ex.file.atlas.pages[0].image_path, "hero.atlas.png");
 
-    let (rig, clips) = v1::load_json(&ex.json).unwrap();
+    let (rig, clips) = v2::load_json(&ex.json).unwrap();
     assert_eq!(rig.name, "hero");
     assert_eq!(rig.bones.len(), 2);
     assert_eq!(rig.slots.len(), 3);
@@ -53,7 +53,7 @@ fn runtime_json_round_trips_through_load_json() {
     let scene = Scene::new(&f.doc, f.sk, &f.images).unwrap();
     assert_eq!(rig.bones, scene.rig.bones);
     assert_eq!(rig.draw_order, scene.rig.draw_order);
-    let again = v1::to_json(&v1::parse_json(&ex.json).unwrap());
+    let again = v2::to_json(&v2::parse_json(&ex.json).unwrap());
     assert_eq!(again, ex.json);
     assert_eq!(ex.file.bone_ids.as_ref().unwrap().len(), 2);
 }
@@ -69,7 +69,7 @@ fn every_region_can_be_recovered_from_the_atlas() {
         assert_eq!(region_pixels(&ex, i), r.image, "region {i}");
     }
     // Every attachment region exists in the atlas.
-    let (rig, _) = v1::load_json(&ex.json).unwrap();
+    let (rig, _) = v2::load_json(&ex.json).unwrap();
     for a in &rig.attachments {
         match &a.kind {
             CompiledAttachmentKind::Sprite { region, .. } => {
@@ -80,6 +80,10 @@ fn every_region_can_be_recovered_from_the_atlas() {
                     assert!((c.region as usize) < ex.file.atlas.regions.len())
                 }
             }
+            CompiledAttachmentKind::Mesh(m) => {
+                assert!((m.region as usize) < ex.file.atlas.regions.len())
+            }
+            CompiledAttachmentKind::Hitbox { .. } => {}
         }
     }
 }
@@ -181,7 +185,7 @@ fn identical_images_share_a_rect_and_pages_split_at_the_limit() {
     for (i, r) in scene.regions.iter().enumerate() {
         assert_eq!(region_pixels(&ex, i), r.image, "region {i}");
     }
-    v1::load_json(&ex.json).unwrap();
+    v2::load_json(&ex.json).unwrap();
     // An image larger than a page is an error.
     assert!(matches!(
         export_runtime(

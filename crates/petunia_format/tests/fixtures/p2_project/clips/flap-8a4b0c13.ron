@@ -1,0 +1,77 @@
+(
+    schema_version: 2,
+    id: "8a4b0c1300000001",
+    clip: (
+        name: "flap",
+        skeleton: "2b3c4d5e00000001",
+        duration: 600,
+        fps_hint: 24.0,
+        looping: true,
+        tracks: {
+            Events: Events([
+                (
+                    time: 120,
+                    value: (
+                        name: "footstep",
+                        int: 2,
+                        float_bits: 1069547520,
+                        string: "",
+                    ),
+                    interp: Stepped,
+                    in_handle: (
+                        dt: 0.0,
+                        dv: 0.0,
+                        kind: Auto,
+                    ),
+                    out_handle: (
+                        dt: 0.0,
+                        dv: 0.0,
+                        kind: Auto,
+                    ),
+                ),
+            ]),
+            Deform("0000000000000131", "0000000000000141"): Deform([
+                (
+                    time: 0,
+                    value: [
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                        (0.0, 0.0),
+                    ],
+                    interp: Bezier,
+                    in_handle: (
+                        dt: -100.0,
+                        dv: 0.0,
+                        kind: Free,
+                    ),
+                    out_handle: (
+                        dt: 100.0,
+                        dv: 0.0,
+                        kind: Free,
+                    ),
+                ),
+                (
+                    time: 300,
+                    value: [
+                        (2.0, 0.0),
+                        (0.0, 2.0),
+                        (0.0, 0.0),
+                        (2.0, 2.0),
+                    ],
+                    interp: Linear,
+                    in_handle: (
+                        dt: 0.0,
+                        dv: 0.0,
+                        kind: Auto,
+                    ),
+                    out_handle: (
+                        dt: 0.0,
+                        dv: 0.0,
+                        kind: Auto,
+                    ),
+                ),
+            ]),
+        },
+    ),
+)

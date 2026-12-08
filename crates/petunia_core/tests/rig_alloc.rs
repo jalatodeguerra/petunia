@@ -10,6 +10,7 @@ use petunia_core::clip::*;
 use petunia_core::eval::*;
 use petunia_core::id::*;
 use petunia_core::runtime::*;
+use petunia_core::skeleton::VertexWeights;
 use petunia_core::time::Ticks;
 
 mod common;
@@ -60,7 +61,25 @@ fn evaluate_performs_no_heap_allocation() {
     let (s1, a1) = b.sprite_slot("s1", lo);
     let (s2, _) = b.sprite_slot("s2", up);
     let ik = b.two_bone_ik(up, lo, tg, true);
+    // A weighted mesh with a deform track: skinning must not allocate either.
+    let quad = vec![
+        Vec2::new(0.0, 0.0),
+        Vec2::new(8.0, 0.0),
+        Vec2::new(8.0, -8.0),
+        Vec2::new(0.0, -8.0),
+    ];
+    let (up_id, lo_id) = (up, lo);
+    let w = |a: f32| VertexWeights(vec![(up_id, 1.0 - a), (lo_id, a)]).normalized();
+    let bind = b.sk.bind_at_rest(lo, [up, lo]);
+    let (s3, a3) = b.mesh_slot(
+        "m",
+        lo,
+        quad,
+        vec![w(0.0), w(0.5), w(1.0), w(0.25)],
+        Some(bind),
+    );
     let rig = compile_rig(&b.sk).unwrap();
+    let mesh_slot_index = rig.slot_index("m").unwrap();
 
     let mut clip = AnimationClip::new("all", b.ids.mint::<SkeletonId>(), Ticks(600), 60.0);
     let bez = |time, value| Keyframe {
@@ -101,6 +120,25 @@ fn evaluate_performs_no_heap_allocation() {
         Track::Color(vec![
             Keyframe::linear(Ticks(0), [1.0; 4]),
             Keyframe::linear(Ticks(600), [0.0; 4]),
+        ]),
+    );
+    let off = |x: f32| {
+        vec![
+            Vec2::new(x, 0.0),
+            Vec2::new(0.0, x),
+            Vec2::ZERO,
+            Vec2::splat(x),
+        ]
+    };
+    clip.tracks.insert(
+        TrackTarget::Deform(s3, a3),
+        Track::Deform(vec![
+            Keyframe::linear(Ticks(0), off(0.0)),
+            Keyframe {
+                interp: Interp::Bezier,
+                ..Keyframe::linear(Ticks(300), off(2.0))
+            },
+            Keyframe::linear(Ticks(600), off(0.0)),
         ]),
     );
     clip.tracks.insert(
@@ -144,6 +182,8 @@ fn evaluate_performs_no_heap_allocation() {
     let mut state = InstanceState::new(2);
     state.skeleton_scale = Vec2::new(-1.0, 1.0);
     let mut fired = 0usize;
+    let mut skinned: Vec<Vec2> = Vec::with_capacity(8);
+    let mut moved = 0usize;
 
     // Sanity: the counter sees allocations.
     ON.with(|o| o.set(true));
@@ -163,6 +203,9 @@ fn evaluate_performs_no_heap_allocation() {
         };
         evaluate(&rig, &s, &mut pose, &mut state, 1.0 / 60.0);
         fired += pose.events.len();
+        skin_slot_mesh(&rig, &pose, mesh_slot_index, &mut skinned);
+        moved += (skinned.len() == 4) as usize;
+        assert!(skinned.iter().all(|p| p.is_finite()));
     }
     seek(
         &rig,
@@ -176,5 +219,6 @@ fn evaluate_performs_no_heap_allocation() {
     ON.with(|o| o.set(false));
 
     assert!(fired > 100, "events were exercised ({fired})");
+    assert_eq!(moved, 2000, "the mesh was skinned every frame");
     assert_eq!(n, 0, "evaluate allocated {n} times");
 }

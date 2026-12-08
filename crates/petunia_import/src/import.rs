@@ -19,7 +19,10 @@ pub(crate) fn asset_in_use(doc: &Document, asset: AssetId) -> bool {
     doc.skeletons.values().any(|s| {
         s.skins.values().any(|k| {
             k.attachments.values().any(|a| match a {
-                Attachment::Sprite { import, .. } | Attachment::Sequence { import, .. } => {
+                Attachment::Sprite { import, .. }
+                | Attachment::Sequence { import, .. }
+                | Attachment::Mesh { import, .. }
+                | Attachment::Hitbox { import, .. } => {
                     import.as_ref().is_some_and(|i| i.file == asset)
                 }
             })

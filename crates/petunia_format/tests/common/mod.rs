@@ -361,3 +361,156 @@ pub fn save_fixture(doc: &Document, dir: &Path) {
     write_fixture_asset(dir);
     petunia_format::save_project(doc, dir).unwrap();
 }
+
+/// A small P2 document: a weighted mesh, a clipping layer, a hitbox, event definitions and a
+/// clip with a deform track and an event key. Everything is built directly (no commands).
+pub fn p2_doc() -> Document {
+    let mut doc = Document::new(ProjectSettings {
+        name: "P2 Fixture".into(),
+        project_type: ProjectType::TwoD,
+        pixel_mode: false,
+        default_fps: 24.0,
+    });
+    let asset = AssetId::from_u64(0xa0a0_0000_0000_0002);
+    doc.assets.insert(
+        asset,
+        AssetRef {
+            path: "assets/cloth.png".into(),
+        },
+    );
+    let sk_id = SkeletonId::from_u64(0x2b3c_4d5e_0000_0001);
+    let (root, arm) = (bid(0x110), bid(0x111));
+    let skin = SkinId::from_u64(0x120);
+    let mut sk = Skeleton::new_2d("Cloth", root, skin);
+    sk.bones.get_mut(&root).unwrap().length = 10.0;
+    sk.bones.insert(
+        arm,
+        Bone::new_2d("arm", Some(root), Transform2D::from_xy(10.0, 0.0), 10.0),
+    );
+    let (s_base, s_cloth, s_hit) = (
+        SlotId::from_u64(0x130),
+        SlotId::from_u64(0x131),
+        SlotId::from_u64(0x132),
+    );
+    let (a_base, a_cloth, a_hit) = (
+        AttachmentId::from_u64(0x140),
+        AttachmentId::from_u64(0x141),
+        AttachmentId::from_u64(0x142),
+    );
+    sk.slots.insert(s_base, Slot::new("base", root));
+    let mut cloth = Slot::new("cloth", root);
+    cloth.default_attachment = Some(a_cloth);
+    cloth.clip_to_below = true;
+    sk.slots.insert(s_cloth, cloth);
+    let mut hit = Slot::new("hitbox", arm);
+    hit.default_attachment = Some(a_hit);
+    sk.slots.insert(s_hit, Slot::new("unused", arm));
+    sk.slots.insert(SlotId::from_u64(0x133), hit);
+    sk.layers = vec![
+        LayerNode::Layer(s_base),
+        LayerNode::Layer(s_cloth),
+        LayerNode::Layer(s_hit),
+        LayerNode::Layer(SlotId::from_u64(0x133)),
+    ];
+    let bind = sk.bind_at_rest(root, [root, arm]);
+    let skin_obj = sk.skins.get_mut(&skin).unwrap();
+    skin_obj.attachments.insert(
+        (s_cloth, a_cloth),
+        Attachment::Mesh {
+            asset,
+            region: Some([0, 0, 16, 16]),
+            vertices: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(16.0, 0.0),
+                Vec2::new(16.0, -16.0),
+                Vec2::new(0.0, -16.0),
+            ],
+            uvs: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(0.0, 1.0),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            hull: 4,
+            weights: vec![
+                VertexWeights(vec![(root, 1.0)]),
+                VertexWeights(vec![(root, 0.25), (arm, 0.75)]),
+                VertexWeights(vec![(root, 0.5), (arm, 0.5)]),
+                VertexWeights(vec![]),
+            ],
+            bind: Some(bind),
+            local_transform: Transform2D::IDENTITY,
+            import: None,
+        },
+    );
+    skin_obj.attachments.insert(
+        (SlotId::from_u64(0x133), a_hit),
+        Attachment::Hitbox {
+            name: "hurtbox".into(),
+            points: vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(8.0, 0.0),
+                Vec2::new(4.0, 6.0),
+            ],
+            import: None,
+        },
+    );
+    let _ = a_base;
+    sk.events.insert(
+        EventId::from_u64(0x150),
+        EventDef {
+            name: "footstep".into(),
+            int: 1,
+            float: 0.5,
+            string: "left".into(),
+        },
+    );
+    doc.skeletons.insert(sk_id, sk);
+
+    let mut clip = AnimationClip::new("flap", sk_id, Ticks(600), 24.0);
+    let off = |x: f32| {
+        vec![
+            Vec2::new(x, 0.0),
+            Vec2::new(0.0, x),
+            Vec2::ZERO,
+            Vec2::new(x, x),
+        ]
+    };
+    let mut k1 = Keyframe::linear(Ticks(0), off(0.0));
+    k1.interp = Interp::Bezier;
+    k1.out_handle = Handle {
+        dt: 100.0,
+        dv: 0.0,
+        kind: HandleKind::Free,
+    };
+    k1.in_handle = Handle {
+        dt: -100.0,
+        dv: 0.0,
+        kind: HandleKind::Free,
+    };
+    clip.tracks.insert(
+        TrackTarget::Deform(s_cloth, a_cloth),
+        Track::Deform(vec![k1, Keyframe::linear(Ticks(300), off(2.0))]),
+    );
+    clip.tracks.insert(
+        TrackTarget::Events,
+        Track::Events(vec![Keyframe::stepped(
+            Ticks(120),
+            EventKey {
+                name: "footstep".into(),
+                int: 2,
+                float_bits: 1.5f32.to_bits(),
+                string: String::new(),
+            },
+        )]),
+    );
+    doc.clips
+        .insert(ClipId::from_u64(0x8a4b_0c13_0000_0001), clip);
+    doc
+}
+
+pub fn write_p2_asset(dir: &Path) {
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("assets/cloth.png"), b"not really a png either\n").unwrap();
+}

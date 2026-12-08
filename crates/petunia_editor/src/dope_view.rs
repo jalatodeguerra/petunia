@@ -121,7 +121,10 @@ fn thumb_of(ed: &Editor, frame: &PoseFrame, slot: SlotId) -> Option<ThumbView> {
     let sk = ed.skeleton()?;
     let att_id = frame.attachment.get(&slot).copied().flatten()?;
     let (asset, region) = match sk.attachment(sk.default_skin, slot, att_id)? {
-        Attachment::Sprite { asset, region, .. } => (*asset, *region),
+        Attachment::Sprite { asset, region, .. } | Attachment::Mesh { asset, region, .. } => {
+            (*asset, *region)
+        }
+        Attachment::Hitbox { .. } => return None,
         Attachment::Sequence { cels, .. } => {
             let cel = frame.cel.get(&slot).copied().flatten()?;
             match &cels.get(&cel)?.source {

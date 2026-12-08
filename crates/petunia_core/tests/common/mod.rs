@@ -86,6 +86,49 @@ impl Builder {
         (slot, att)
     }
 
+    /// A slot appended to the top level of the layer tree with a mesh attachment: `vertices`
+    /// triangulated as a fan, uvs spread over the unit square.
+    pub fn mesh_slot(
+        &mut self,
+        name: &str,
+        bone: BoneId,
+        vertices: Vec<Vec2>,
+        weights: Vec<VertexWeights>,
+        bind: Option<MeshBind>,
+    ) -> (SlotId, AttachmentId) {
+        let slot: SlotId = self.ids.mint();
+        let att: AttachmentId = self.ids.mint();
+        let mut s = Slot::new(name, bone);
+        s.default_attachment = Some(att);
+        self.sk.slots.insert(slot, s);
+        self.sk.layers.push(LayerNode::Layer(slot));
+        let asset: AssetId = self.ids.mint();
+        let n = vertices.len() as u32;
+        let uvs = (0..n)
+            .map(|i| Vec2::new(i as f32 / n as f32, (i % 2) as f32))
+            .collect();
+        let indices = (1..n.saturating_sub(1))
+            .flat_map(|i| [0, i, i + 1])
+            .collect();
+        let skin = self.sk.default_skin;
+        self.sk.skins.get_mut(&skin).unwrap().attachments.insert(
+            (slot, att),
+            Attachment::Mesh {
+                asset,
+                region: None,
+                vertices,
+                uvs,
+                indices,
+                hull: n,
+                weights,
+                bind,
+                local_transform: Transform2D::IDENTITY,
+                import: None,
+            },
+        );
+        (slot, att)
+    }
+
     pub fn two_bone_ik(
         &mut self,
         parent: BoneId,
@@ -169,6 +212,7 @@ pub fn mini_rig(bones: &[(&str, Option<u16>, Transform2D, f32)]) -> CompiledRig 
         constraints: vec![],
         bone_lookup: BTreeMap::new(),
         slot_lookup: BTreeMap::new(),
+        events: vec![],
         ids: None,
     };
     rig.rebuild_lookups();

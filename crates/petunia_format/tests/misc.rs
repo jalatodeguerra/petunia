@@ -375,6 +375,7 @@ fn rename_field(_k: FileKind, v: &mut ron::Value) -> Result<(), String> {
 fn migration_hook_framework() {
     let steps = [MigrationStep {
         from: 0,
+        lossless: false,
         apply: rename_field,
     }];
     let old = "(schema_version: 0, name: \"x\")";
@@ -405,6 +406,7 @@ fn migration_hook_framework() {
         steps[0],
         MigrationStep {
             from: 1,
+            lossless: false,
             apply: |_, _| Ok(()),
         },
     ];

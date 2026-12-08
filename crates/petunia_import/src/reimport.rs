@@ -494,6 +494,15 @@ fn asset_refs(doc: &Document, asset: AssetId) -> usize {
                             .count();
                         n += import.as_ref().is_some_and(|i| i.file == asset) as usize;
                     }
+                    Attachment::Mesh {
+                        asset: x, import, ..
+                    } => {
+                        n += (*x == asset) as usize;
+                        n += import.as_ref().is_some_and(|i| i.file == asset) as usize;
+                    }
+                    Attachment::Hitbox { import, .. } => {
+                        n += import.as_ref().is_some_and(|i| i.file == asset) as usize;
+                    }
                 }
             }
         }
