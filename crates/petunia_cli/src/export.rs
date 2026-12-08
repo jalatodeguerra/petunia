@@ -64,6 +64,7 @@ pub fn run(ctx: &mut Ctx, args: &ExportArgs) -> Result<u8> {
         return export_bin().map(|_| 0);
     }
     let loaded = project::open(&args.project)?;
+    project::check_out(&args.project, &args.out)?;
     if let Some(code) = project::gate(ctx, &loaded, &args.project) {
         return Ok(code);
     }

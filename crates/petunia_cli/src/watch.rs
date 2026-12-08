@@ -25,7 +25,7 @@ use petunia_format::{load_view_state, save_view_state};
 use crate::export::{ExportOpts, export_doc};
 use crate::project;
 use crate::sources::{self, Outcome};
-use crate::{CliError, Ctx, EXIT_OK, Result};
+use crate::{CliError, Ctx, EXIT_ERROR, EXIT_INVALID, EXIT_OK, Result};
 
 /// Quiet time after the last event before a run.
 pub const DEFAULT_DEBOUNCE_MS: u64 = 300;
@@ -42,9 +42,13 @@ pub struct WatchArgs {
     /// Milliseconds of quiet after the last change before re-exporting.
     #[arg(long, default_value_t = DEFAULT_DEBOUNCE_MS)]
     pub debounce: u64,
-    /// Run one refresh-and-export cycle and exit (no watching).
+    /// Run one refresh-and-export cycle and exit (no watching). Exits 1 when the project does not
+    /// validate and 2 when the cycle failed.
     #[arg(long)]
     pub once: bool,
+    /// Refresh linked sources (which saves the project) even when the editor has it open.
+    #[arg(long)]
+    pub force: bool,
 }
 
 /// What the watcher listens to.
@@ -127,14 +131,24 @@ impl ChangeTracker {
     /// really differs from the last run. `fingerprint` is only computed when the quiet time is
     /// over. A burst that changed nothing is dropped.
     pub fn poll(&mut self, now_ms: u64, fingerprint: impl FnOnce() -> u64) -> bool {
-        let Some(t) = self.last_event else {
-            return false;
-        };
+        self.due(now_ms, fingerprint).is_some()
+    }
+
+    /// Like [`poll`](Self::poll), but returns the fingerprint a due run starts from.
+    pub fn due(&mut self, now_ms: u64, fingerprint: impl FnOnce() -> u64) -> Option<u64> {
+        let t = self.last_event?;
         if now_ms < t.saturating_add(self.delay_ms) {
-            return false;
+            return None;
         }
         self.last_event = None;
-        Some(fingerprint()) != self.done
+        let fp = fingerprint();
+        (Some(fp) != self.done).then_some(fp)
+    }
+
+    /// The run failed: forget the recorded fingerprint so the next trigger runs again.
+    pub fn mark_failed(&mut self) {
+        self.done = None;
+        self.last_event = None;
     }
 }
 
@@ -180,20 +194,74 @@ pub fn fingerprint(dir: &Path, skip: &[&Path], extra: &BTreeSet<PathBuf>) -> u64
     h.finish()
 }
 
+/// How a cycle ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    /// Refreshed and exported.
+    Ok,
+    /// The project does not validate; nothing was exported.
+    Invalid,
+    /// Something failed (unreadable or half-written file, failed save or export): worth retrying.
+    Error,
+}
+
+impl Status {
+    /// The exit code `watch --once` reports.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Status::Ok => EXIT_OK,
+            Status::Invalid => EXIT_INVALID,
+            Status::Error => EXIT_ERROR,
+        }
+    }
+}
+
+/// What a cycle did.
+pub struct CycleResult {
+    /// The external sources the project is linked to (to watch them).
+    pub external: BTreeSet<PathBuf>,
+    pub status: Status,
+}
+
+/// State kept across cycles.
+#[derive(Default)]
+pub struct CycleState {
+    journal_warned: bool,
+}
+
 /// One refresh-and-export cycle. Problems are reported, never fatal: a half-saved file must not
-/// end the watch. Returns the external sources the project is linked to (to watch them).
-fn cycle(ctx: &mut Ctx, args: &WatchArgs, first: bool) -> BTreeSet<PathBuf> {
+/// end the watch.
+fn cycle(ctx: &mut Ctx, args: &WatchArgs, state: &mut CycleState, first: bool) -> CycleResult {
     let mut external = BTreeSet::new();
+    let mut status = Status::Ok;
     let mut loaded = match project::open(&args.project) {
         Ok(l) => l,
         Err(e) => {
             ctx.error(format!("error: {e}"));
-            return external;
+            return CycleResult {
+                external,
+                status: Status::Error,
+            };
         }
     };
     let (mut view, _) = load_view_state(&args.project);
     let rels = sources::linked_sources(&loaded.doc, &view);
-    if loaded.report.read_only.is_none() {
+    // A reimport saves the project, which would discard the editor's crash-recovery journal (and
+    // overwrite its work). While one exists, only export what is on disk.
+    let blocked = if args.force {
+        None
+    } else {
+        project::unsafe_to_save(&loaded, &args.project)
+    };
+    if let Some(why) = &blocked
+        && !state.journal_warned
+    {
+        state.journal_warned = true;
+        ctx.warn(format!(
+            "not refreshing linked sources, exporting the project as it is on disk: {why}"
+        ));
+    }
+    if loaded.report.read_only.is_none() && blocked.is_none() {
         let mut ids = IdGen::from_entropy();
         let mut changed = false;
         for rel in &rels {
@@ -210,7 +278,10 @@ fn cycle(ctx: &mut Ctx, args: &WatchArgs, first: bool) -> BTreeSet<PathBuf> {
                     ctx.info(format!("reimported {rel}: {d}"));
                 }
                 Ok(_) => {}
-                Err(e) => ctx.error(format!("error: {rel}: {e}")),
+                Err(e) => {
+                    status = Status::Error;
+                    ctx.error(format!("error: {rel}: {e}"));
+                }
             }
         }
         if changed {
@@ -218,7 +289,10 @@ fn cycle(ctx: &mut Ctx, args: &WatchArgs, first: bool) -> BTreeSet<PathBuf> {
                 Ok(_) => {
                     let _ = save_view_state(&args.project, &view);
                 }
-                Err(e) => ctx.error(format!("error: cannot save the project: {e}")),
+                Err(e) => {
+                    status = Status::Error;
+                    ctx.error(format!("error: cannot save the project: {e}"));
+                }
             }
         } else if first {
             // Remember hashes so later cycles can skip unchanged sources.
@@ -233,10 +307,14 @@ fn cycle(ctx: &mut Ctx, args: &WatchArgs, first: bool) -> BTreeSet<PathBuf> {
             external.insert(f.canonicalize().unwrap_or(f));
         }
     }
-    if let Some(code) = project::gate(ctx, &loaded, &args.project) {
-        let _ = code;
+    if project::gate(ctx, &loaded, &args.project).is_some() {
         ctx.error("export skipped until the project validates");
-        return external;
+        let status = if status == Status::Error {
+            Status::Error
+        } else {
+            Status::Invalid
+        };
+        return CycleResult { external, status };
     }
     match export_doc(&loaded.doc, &args.project, &args.out, &args.opts) {
         Ok(files) => ctx.info(format!(
@@ -244,9 +322,36 @@ fn cycle(ctx: &mut Ctx, args: &WatchArgs, first: bool) -> BTreeSet<PathBuf> {
             files.len(),
             args.out.display()
         )),
-        Err(e) => ctx.error(format!("error: export failed: {e}")),
+        Err(e) => {
+            status = Status::Error;
+            ctx.error(format!("error: export failed: {e}"));
+        }
     }
-    external
+    CycleResult { external, status }
+}
+
+/// Wait this long before retrying a failed cycle.
+const RETRY_MS: u64 = 2000;
+
+/// Bookkeeping after a cycle that started when the content fingerprint was `before`.
+///
+/// `before` is recorded as done, not a fingerprint taken afterwards: an edit that landed during
+/// the cycle (or our own save) then still differs from it, so one more cycle runs; that cycle
+/// writes nothing, so it settles. A failed cycle leaves nothing recorded and is retried.
+fn settle(tracker: &mut ChangeTracker, before: u64, status: Status, now_ms: u64) {
+    match status {
+        Status::Ok | Status::Invalid => tracker.mark_done(before),
+        Status::Error => {
+            tracker.mark_failed();
+            tracker.event(now_ms.saturating_add(RETRY_MS));
+        }
+    }
+}
+
+enum Msg {
+    Path(PathBuf),
+    /// The watcher failed or lost events: assume something changed.
+    Rescan,
 }
 
 pub fn run(ctx: &mut Ctx, args: &WatchArgs) -> Result<u8> {
@@ -261,31 +366,44 @@ pub fn run(ctx: &mut Ctx, args: &WatchArgs) -> Result<u8> {
             "--format bin is not yet supported; use --format json",
         ));
     }
+    project::check_out(&args.project, &args.out)?;
     std::fs::create_dir_all(&args.out)
         .map_err(|e| CliError::new(format!("cannot create {}: {e}", args.out.display())))?;
-    let external = cycle(ctx, args, true);
-    if args.once {
-        return Ok(EXIT_OK);
-    }
     let scope_base = Scope {
-        project: args.project.canonicalize()?,
-        out: args.out.canonicalize()?,
+        project: project::canonical(&args.project)?,
+        out: project::canonical(&args.out)?,
         external: BTreeSet::new(),
     };
     let skip = [scope_base.out.as_path()];
+    let mut state = CycleState::default();
+    if args.once {
+        return Ok(cycle(ctx, args, &mut state, true).status.exit_code());
+    }
+    let print_fp = |scope: &Scope| fingerprint(&scope.project, &skip, &scope.external);
+    let before = print_fp(&scope_base);
+    let first = cycle(ctx, args, &mut state, true);
     let mut scope = Scope {
-        external,
+        external: first.external,
         ..scope_base.clone()
     };
 
-    let (tx, rx) = channel::<PathBuf>();
+    let (tx, rx) = channel::<Msg>();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
-        let Ok(ev) = res else { return };
+        let ev = match res {
+            Ok(ev) => ev,
+            Err(_) => {
+                let _ = tx.send(Msg::Rescan);
+                return;
+            }
+        };
         if matches!(ev.kind, EventKind::Access(_)) {
             return;
         }
+        if ev.need_rescan() {
+            let _ = tx.send(Msg::Rescan);
+        }
         for p in ev.paths {
-            let _ = tx.send(p);
+            let _ = tx.send(Msg::Path(p));
         }
     })
     .map_err(|e| CliError::new(format!("cannot start the file watcher: {e}")))?;
@@ -313,34 +431,40 @@ pub fn run(ctx: &mut Ctx, args: &WatchArgs) -> Result<u8> {
     }
     let start = Instant::now();
     let now_ms = || start.elapsed().as_millis() as u64;
-    let print_fp = |scope: &Scope| fingerprint(&scope.project, &skip, &scope.external);
     let mut tracker = ChangeTracker::new(args.debounce);
-    tracker.mark_done(print_fp(&scope));
+    settle(&mut tracker, before, first.status, now_ms());
     ctx.info(format!(
         "watching {} (Ctrl+C to stop)",
         args.project.display()
     ));
     while !stop.load(Ordering::SeqCst) {
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(p) => {
-                if is_relevant(&p, &scope) {
+        let mut on_msg = |m: Msg, ctx: &mut Ctx, scope: &Scope| match m {
+            Msg::Path(p) => {
+                if is_relevant(&p, scope) {
                     ctx.detail(format!("changed: {}", p.display()));
                     tracker.event(now_ms());
                 }
-                while let Ok(p) = rx.try_recv() {
-                    if is_relevant(&p, &scope) {
-                        tracker.event(now_ms());
-                    }
+            }
+            Msg::Rescan => {
+                ctx.detail("the file watcher lost track of changes; rechecking");
+                tracker.event(now_ms());
+            }
+        };
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(m) => {
+                on_msg(m, ctx, &scope);
+                while let Ok(m) = rx.try_recv() {
+                    on_msg(m, ctx, &scope);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if tracker.poll(now_ms(), || print_fp(&scope)) {
-            scope.external = cycle(ctx, args, false);
+        if let Some(before) = tracker.due(now_ms(), || print_fp(&scope)) {
+            let res = cycle(ctx, args, &mut state, false);
+            scope.external = res.external;
             watch_externals(&scope, &mut watcher, ctx);
-            // Our own saves changed files; do not run again for them.
-            tracker.mark_done(print_fp(&scope));
+            settle(&mut tracker, before, res.status, now_ms());
         }
     }
     ctx.info("stopped");
@@ -414,6 +538,47 @@ mod tests {
         assert!(!t.poll(50, || panic!("too early")));
         assert!(!t.poll(10_000, || 1));
         assert!(!t.poll(20_000, || panic!("nothing pending")));
+    }
+
+    #[test]
+    fn an_edit_during_a_cycle_is_not_marked_done() {
+        let mut t = ChangeTracker::new(100);
+        t.mark_done(1);
+        t.event(0);
+        let before = t.due(100, || 2).expect("changed");
+        // The cycle runs; meanwhile the content moves on to 3 and an event arrives.
+        t.event(150);
+        settle(&mut t, before, Status::Ok, 160);
+        // `mark_done` clears events, but the next event finds 3 != 2.
+        t.event(170);
+        assert_eq!(t.due(300, || 3), Some(3), "runs again");
+    }
+
+    #[test]
+    fn a_failed_cycle_is_retried_even_without_a_new_change() {
+        let mut t = ChangeTracker::new(100);
+        t.mark_done(1);
+        t.event(0);
+        let before = t.due(100, || 2).unwrap();
+        settle(&mut t, before, Status::Error, 100);
+        assert!(t.pending(), "retry scheduled");
+        assert_eq!(t.due(100 + 100, || 2), None, "not before the retry delay");
+        assert_eq!(
+            t.due(100 + RETRY_MS + 100, || 2),
+            Some(2),
+            "same content, retried"
+        );
+        // A good run settles it.
+        settle(&mut t, 2, Status::Ok, 5000);
+        t.event(5000);
+        assert_eq!(t.due(6000, || 2), None);
+    }
+
+    #[test]
+    fn status_maps_to_exit_codes() {
+        assert_eq!(Status::Ok.exit_code(), 0);
+        assert_eq!(Status::Invalid.exit_code(), 1);
+        assert_eq!(Status::Error.exit_code(), 2);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::Args;
 use petunia_core::doc::repair_all;
 use petunia_core::id::IdGen;
+use petunia_format::LoadIssueKind;
 use serde_json::json;
 
 use crate::project::{self, Finding, Level, count, findings};
@@ -23,11 +24,15 @@ pub struct CheckArgs {
     /// Apply the safe repairs (the ones the editor offers as one click) and save the project.
     #[arg(long)]
     pub fix: bool,
+    /// Save even when the editor has the project open or some files failed to load.
+    #[arg(long, requires = "fix")]
+    pub force: bool,
 }
 
 pub fn run(ctx: &mut Ctx, args: &CheckArgs) -> Result<u8> {
     let mut loaded = project::open(&args.project)?;
     let mut fixed = 0usize;
+    let mut migrated = 0usize;
     if args.fix {
         if let Some(why) = &loaded.report.read_only {
             return Err(CliError::new(format!(
@@ -36,10 +41,18 @@ pub fn run(ctx: &mut Ctx, args: &CheckArgs) -> Result<u8> {
         }
         let mut ids = IdGen::from_entropy();
         if let Some(cmd) = repair_all(&loaded.doc, &mut ids) {
-            fixed = match &cmd {
-                petunia_core::doc::Command::Transaction { ops, .. } => ops.len(),
-                _ => 1,
-            };
+            project::guard_save(&loaded, &args.project, args.force)?;
+            fixed = findings(&loaded)
+                .iter()
+                .filter(|f| f.fixable)
+                .count()
+                .max(1);
+            migrated = loaded
+                .report
+                .issues
+                .iter()
+                .filter(|i| i.kind == LoadIssueKind::Migrated)
+                .count();
             loaded
                 .doc
                 .apply(cmd)
@@ -55,14 +68,20 @@ pub fn run(ctx: &mut Ctx, args: &CheckArgs) -> Result<u8> {
     let warnings = count(&all, Level::Warning);
     let failed = errors > 0 || (args.strict && warnings > 0);
     if args.json {
-        print_json(ctx, args, &all, fixed, failed);
+        print_json(ctx, args, &all, (fixed, migrated), failed);
     } else {
-        print_human(ctx, args, &all, fixed, errors, warnings);
+        print_human(ctx, args, &all, (fixed, migrated), errors, warnings);
     }
     Ok(if failed { EXIT_INVALID } else { EXIT_OK })
 }
 
-fn print_json(ctx: &mut Ctx, args: &CheckArgs, all: &[Finding], fixed: usize, failed: bool) {
+fn print_json(
+    ctx: &mut Ctx,
+    args: &CheckArgs,
+    all: &[Finding],
+    (fixed, migrated): (usize, usize),
+    failed: bool,
+) {
     let report = json!({
         "project": args.project.display().to_string(),
         "ok": !failed,
@@ -70,6 +89,7 @@ fn print_json(ctx: &mut Ctx, args: &CheckArgs, all: &[Finding], fixed: usize, fa
         "warnings": count(all, Level::Warning),
         "strict": args.strict,
         "fixed": fixed,
+        "migrated": migrated,
         "problems": all.iter().map(Finding::to_json).collect::<Vec<_>>(),
     });
     ctx.result(serde_json::to_string_pretty(&report).expect("json"));
@@ -79,12 +99,17 @@ fn print_human(
     ctx: &mut Ctx,
     args: &CheckArgs,
     all: &[Finding],
-    fixed: usize,
+    (fixed, migrated): (usize, usize),
     errors: usize,
     warnings: usize,
 ) {
     if fixed > 0 {
         ctx.info(format!("fixed {fixed} problem(s) and saved the project"));
+        if migrated > 0 {
+            ctx.info(format!(
+                "{migrated} file(s) were migrated to the current schema"
+            ));
+        }
     }
     for f in all {
         // Errors are always shown; warnings and notes yield to --quiet.

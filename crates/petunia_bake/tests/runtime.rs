@@ -224,6 +224,14 @@ fn export_is_deterministic_and_writes_files() {
     assert_eq!(json, a.json);
     let png = std::fs::read(dir.join("skeleton.atlas.png")).unwrap();
     assert_eq!(png, a.pages[0].bytes);
+    // Atomic writes leave no temporary files, and a second export replaces the first.
+    a.write_to_dir(&dir).unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(matches!(
         export_runtime(

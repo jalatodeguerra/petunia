@@ -67,6 +67,101 @@ pub fn open(dir: &Path) -> Result<LoadedProject> {
     Ok(load_project(dir)?)
 }
 
+/// Why saving `loaded` into `dir` would be unsafe, or `None` when it is fine.
+///
+/// A journal in `.petunia` means the editor has the project open (or crashed with unsaved work);
+/// every save discards it, which would destroy that recovery data. Load errors mean part of the
+/// project could not be read, so a save would write back a partial document.
+pub fn unsafe_to_save(loaded: &LoadedProject, dir: &Path) -> Option<String> {
+    match petunia_format::read_journal(dir) {
+        Ok(None) => {}
+        Ok(Some(_)) | Err(_) => return Some(JOURNAL_MSG.to_string()),
+    }
+    let bad: Vec<String> = findings(loaded)
+        .into_iter()
+        .filter(|f| f.origin == "load" && f.level == Level::Error)
+        .map(|f| f.human())
+        .collect();
+    if bad.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "some project files could not be loaded, so saving could lose data ({}); fix them or pass --force",
+            bad.join("; ")
+        ))
+    }
+}
+
+pub const JOURNAL_MSG: &str = "the project is open in the editor or has unsaved crash-recovery data; close the editor or pass --force";
+
+/// [`unsafe_to_save`] as an error, unless `force`.
+pub fn guard_save(loaded: &LoadedProject, dir: &Path, force: bool) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    match unsafe_to_save(loaded, dir) {
+        Some(why) => Err(CliError::new(format!("refusing to save: {why}"))),
+        None => Ok(()),
+    }
+}
+
+/// `canonicalize` without the Windows `\\?\` prefix, so stored paths stay readable and compare
+/// equal to what users type.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(|p| strip_verbatim(&p))
+}
+
+/// Remove a Windows verbatim prefix (`\\?\C:\x` -> `C:\x`, `\\?\UNC\h\s` -> `\\h\s`).
+pub fn strip_verbatim(p: &Path) -> PathBuf {
+    let Some(s) = p.to_str() else {
+        return p.to_path_buf();
+    };
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    p.to_path_buf()
+}
+
+/// Refuse an output folder that is the project or one of its ancestors (the export would write
+/// into, and watch would loop on, the project itself).
+pub fn check_out(project: &Path, out: &Path) -> Result<()> {
+    let proj = canonical(project)?;
+    // `out` may not exist yet: resolve its deepest existing ancestor.
+    let mut tail = Vec::new();
+    let mut base = out.to_path_buf();
+    let resolved = loop {
+        if let Ok(c) = canonical(&base) {
+            break c;
+        }
+        match (base.file_name().map(ToOwned::to_owned), base.parent()) {
+            (Some(n), Some(par)) => {
+                tail.push(n);
+                base = if par.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    par.to_path_buf()
+                };
+            }
+            _ => break base.clone(),
+        }
+    };
+    let mut full = resolved;
+    full.extend(tail.iter().rev());
+    if proj.starts_with(&full) {
+        return Err(CliError::new(format!(
+            "--out {} is the project folder or contains it; pick a separate output folder",
+            out.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Every load issue and validation problem of a loaded project.
 pub fn findings(loaded: &LoadedProject) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -198,5 +293,19 @@ pub fn with_ext(path: &Path, ext: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         path.with_extension(ext)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_prefixes_are_stripped() {
+        let f = |s: &str| strip_verbatim(Path::new(s));
+        assert_eq!(f(r"\\?\C:\art\a.png"), PathBuf::from(r"C:\art\a.png"));
+        assert_eq!(f(r"\\?\UNC\host\share\a"), PathBuf::from(r"\\host\share\a"));
+        assert_eq!(f(r"\\?\Volume{1}\a"), PathBuf::from(r"\\?\Volume{1}\a"));
+        assert_eq!(f("/home/a"), PathBuf::from("/home/a"));
     }
 }

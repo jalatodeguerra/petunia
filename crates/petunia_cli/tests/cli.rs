@@ -427,3 +427,158 @@ fn watch_once_exports_without_watching() {
         fs::read_dir(&out).unwrap().collect::<Vec<_>>()
     );
 }
+
+fn open_journal(dir: &Path) {
+    // The editor's crash-recovery journal; dropped, but the file stays.
+    petunia_format::Journal::create(dir).unwrap();
+    assert!(petunia_format::read_journal(dir).unwrap().is_some());
+}
+
+const JOURNAL_REFUSAL: &str = "close the editor or pass --force";
+
+#[test]
+fn check_fix_keeps_the_journal_and_force_overrides() {
+    let (_t, hero) = project("hero_project");
+    open_journal(&hero);
+    let r = cli(&["check", s(&hero), "--fix"]);
+    assert_eq!(r.code, 2, "{}{}", r.out, r.err);
+    assert!(r.err.contains(JOURNAL_REFUSAL), "{}", r.err);
+    assert!(
+        petunia_format::read_journal(&hero).unwrap().is_some(),
+        "journal survived"
+    );
+    assert_eq!(cli(&["check", s(&hero), "--strict"]).code, 1, "not fixed");
+    let r = cli(&["check", s(&hero), "--fix", "--force"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(r.out.contains("fixed 1 problem"), "{}", r.out);
+}
+
+#[test]
+fn import_and_reimport_refuse_while_a_journal_exists() {
+    let (t, p2) = project("p2_project");
+    let src = t.path().join("ext/badge.png");
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    fs::write(&src, art(8, 8)).unwrap();
+    open_journal(&p2);
+    let r = cli(&["import", s(&p2), s(&src)]);
+    assert_eq!(r.code, 2, "{}{}", r.out, r.err);
+    assert!(r.err.contains(JOURNAL_REFUSAL), "{}", r.err);
+    assert!(!p2.join("assets/source/badge.png").exists());
+    assert!(petunia_format::read_journal(&p2).unwrap().is_some());
+
+    let r = cli(&["import", s(&p2), s(&src), "--force"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    open_journal(&p2);
+    fs::write(&src, art(16, 16)).unwrap();
+    let r = cli(&["reimport", s(&p2)]);
+    assert_eq!(r.code, 2, "{}{}", r.out, r.err);
+    assert!(r.err.contains(JOURNAL_REFUSAL), "{}", r.err);
+    assert_eq!(
+        fs::read(p2.join("assets/source/badge.png")).unwrap(),
+        art(8, 8),
+        "nothing copied"
+    );
+    assert!(petunia_format::read_journal(&p2).unwrap().is_some());
+    assert_eq!(cli(&["reimport", s(&p2), "--force"]).code, 0);
+}
+
+#[test]
+fn watch_does_not_refresh_sources_while_a_journal_exists() {
+    let (t, p2) = project("p2_project");
+    let src = t.path().join("ext/badge.png");
+    fs::create_dir_all(src.parent().unwrap()).unwrap();
+    fs::write(&src, art(8, 8)).unwrap();
+    assert_eq!(cli(&["import", s(&p2), s(&src)]).code, 0);
+    fs::write(&src, art(16, 16)).unwrap();
+    open_journal(&p2);
+    let out = t.path().join("live");
+    let r = cli(&["watch", s(&p2), "--out", s(&out), "--once"]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+    assert!(r.err.contains("exporting the project as it is on disk"));
+    assert!(out.join("p2_fixture.json").is_file());
+    assert_eq!(
+        fs::read(p2.join("assets/source/badge.png")).unwrap(),
+        art(8, 8)
+    );
+    assert!(petunia_format::read_journal(&p2).unwrap().is_some());
+}
+
+#[test]
+fn saving_is_refused_when_a_file_failed_to_load() {
+    let (t, p2) = project("p2_project");
+    let clip = fs::read_dir(p2.join("clips"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    fs::write(clip.path(), "not ron at all {{{").unwrap();
+    let src = t.path().join("badge.png");
+    fs::write(&src, art(8, 8)).unwrap();
+    let r = cli(&["import", s(&p2), s(&src)]);
+    assert_eq!(r.code, 2, "{}{}", r.out, r.err);
+    assert!(r.err.contains("could not be loaded"), "{}", r.err);
+    assert!(!p2.join("assets/source/badge.png").exists());
+}
+
+#[test]
+fn watch_once_exit_codes_follow_the_cycle() {
+    let (t, p2) = project("p2_project");
+    let out = t.path().join("live");
+    let r = cli(&[
+        "watch",
+        s(&p2),
+        "--out",
+        s(&out),
+        "--once",
+        "--skeleton",
+        "nope",
+    ]);
+    assert_eq!(r.code, 2, "export failure: {}{}", r.out, r.err);
+    let clip = fs::read_dir(p2.join("clips"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    fs::write(clip.path(), "broken {{{").unwrap();
+    let r = cli(&["watch", s(&p2), "--out", s(&out), "--once"]);
+    assert_eq!(r.code, 1, "invalid project: {}{}", r.out, r.err);
+}
+
+#[test]
+fn out_may_not_contain_the_project() {
+    let (t, p2) = project("p2_project");
+    for out in [
+        p2.clone(),
+        t.path().to_path_buf(),
+        p2.join("..").join("p2_project"),
+    ] {
+        let r = cli(&["export", s(&p2), "--out", s(&out)]);
+        assert_eq!(r.code, 2, "{out:?}: {}{}", r.out, r.err);
+        assert!(r.err.contains("--out"), "{}", r.err);
+        let r = cli(&["watch", s(&p2), "--out", s(&out), "--once"]);
+        assert_eq!(r.code, 2, "{out:?}: {}{}", r.out, r.err);
+    }
+    // A new folder inside the project is fine.
+    let r = cli(&["export", s(&p2), "--out", s(&p2.join("build/new"))]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+}
+
+#[test]
+fn import_into_a_named_skeleton() {
+    let (t, p2) = project("p2_project");
+    let src = t.path().join("badge.png");
+    fs::write(&src, art(8, 8)).unwrap();
+    let r = cli(&["import", s(&p2), s(&src), "--skeleton", "nope"]);
+    assert_eq!(r.code, 2, "{}{}", r.out, r.err);
+    let name = load_project(&p2)
+        .unwrap()
+        .doc
+        .skeletons
+        .values()
+        .next()
+        .unwrap()
+        .name
+        .clone();
+    let r = cli(&["import", s(&p2), s(&src), "--skeleton", &name]);
+    assert_eq!(r.code, 0, "{}{}", r.out, r.err);
+}

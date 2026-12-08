@@ -79,12 +79,29 @@ pub fn write_rel(dir: &Path, rel: &str, bytes: &[u8]) -> Result<()> {
 }
 
 /// Write the files of an import and apply its command to `doc`.
+///
+/// The command is applied to a copy first and the image files are written only when that works;
+/// if writing fails, the files already written are put back as they were.
 pub fn commit(dir: &Path, doc: &mut Document, out: &ImportOutput) -> Result<()> {
+    let mut next = doc.clone();
+    out.apply(&mut next)
+        .map_err(|e| CliError::new(format!("cannot apply the import: {e:?}")))?;
+    let mut undo: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
     for f in &out.files {
-        write_rel(dir, &f.path, &f.bytes)?;
+        let before = std::fs::read(dir.join(&f.path)).ok();
+        if let Err(e) = write_rel(dir, &f.path, &f.bytes) {
+            for (path, old) in undo.into_iter().rev() {
+                let _ = match old {
+                    Some(b) => std::fs::write(&path, b),
+                    None => std::fs::remove_file(&path),
+                };
+            }
+            return Err(e);
+        }
+        undo.push((dir.join(&f.path), before));
     }
-    out.apply(doc)
-        .map_err(|e| CliError::new(format!("cannot apply the import: {e:?}")))
+    *doc = next;
+    Ok(())
 }
 
 /// Record that the document now matches `bytes` of the source at `rel`.

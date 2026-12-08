@@ -38,12 +38,21 @@ pub struct ImportArgs {
     /// project's setting, bottom-center unless changed).
     #[arg(long, value_enum)]
     pub origin: Option<OriginArg>,
+    /// Skeleton to import into, by name or hex ID (default: the first, or a new one).
+    #[arg(long)]
+    pub skeleton: Option<String>,
+    /// Save even when the editor has the project open or some files failed to load.
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Args, Debug)]
 pub struct ReimportArgs {
     /// Project folder.
     pub project: PathBuf,
+    /// Save even when the editor has the project open or some files failed to load.
+    #[arg(long)]
+    pub force: bool,
 }
 
 fn read_only_check(loaded: &petunia_format::LoadedProject) -> Result<()> {
@@ -59,6 +68,7 @@ pub fn run_import(ctx: &mut Ctx, args: &ImportArgs) -> Result<u8> {
     let dir = &args.project;
     let mut loaded = project::open(dir)?;
     read_only_check(&loaded)?;
+    project::guard_save(&loaded, dir, args.force)?;
     let (mut view, warn) = load_view_state(dir);
     if let Some(w) = warn {
         ctx.warn(w);
@@ -73,9 +83,11 @@ pub fn run_import(ctx: &mut Ctx, args: &ImportArgs) -> Result<u8> {
     let kind = Kind::from_path(&file_name).ok_or_else(|| {
         CliError::new(format!("{file_name}: expected an .aseprite, .ase or .png"))
     })?;
-    let canon = args
-        .file
-        .canonicalize()
+    let skeleton = match &args.skeleton {
+        Some(w) => Some(project::resolve_skeleton(&loaded.doc, Some(w))?),
+        None => None,
+    };
+    let canon = project::canonical(&args.file)
         .map_err(|e| CliError::new(format!("cannot open {}: {e}", args.file.display())))?;
     let bytes = std::fs::read(&canon)
         .map_err(|e| CliError::new(format!("cannot read {}: {e}", canon.display())))?;
@@ -92,9 +104,9 @@ pub fn run_import(ctx: &mut Ctx, args: &ImportArgs) -> Result<u8> {
         };
         warnings = Vec::new();
     } else {
-        let target = match loaded.doc.skeletons.keys().next() {
+        let target = match skeleton.or_else(|| loaded.doc.skeletons.keys().next().copied()) {
             Some(sk) => ImportTarget::Existing {
-                skeleton: *sk,
+                skeleton: sk,
                 bone: None,
             },
             None => ImportTarget::NewSkeleton {
@@ -151,7 +163,7 @@ fn allocate(
     canon: &Path,
 ) -> (String, Option<PathBuf>, bool) {
     let in_doc = |rel: &str| doc.assets.values().any(|a| a.path == rel);
-    if let Ok(root) = dir.canonicalize()
+    if let Ok(root) = project::canonical(dir)
         && let Ok(inside) = canon.strip_prefix(&root)
     {
         let rel = inside
@@ -175,10 +187,9 @@ fn allocate(
         } else {
             format!("{SOURCE_DIR}/{stem}-{n}{ext}")
         };
-        let same_origin = view
-            .sources
-            .get(&cand)
-            .is_some_and(|l| Path::new(&l.origin).canonicalize().ok().as_deref() == Some(canon));
+        let same_origin = view.sources.get(&cand).is_some_and(|l| {
+            project::canonical(Path::new(&l.origin)).ok().as_deref() == Some(canon)
+        });
         if in_doc(&cand) {
             if same_origin {
                 return (cand, Some(canon.to_path_buf()), true);
@@ -203,6 +214,8 @@ pub fn run_reimport(ctx: &mut Ctx, args: &ReimportArgs) -> Result<u8> {
         ctx.info("no linked sources to refresh");
         return Ok(0);
     }
+    // Before anything is copied into the project.
+    project::guard_save(&loaded, dir, args.force)?;
     let mut ids = IdGen::from_entropy();
     let (mut updated, mut failed) = (0usize, 0usize);
     for rel in &rels {
