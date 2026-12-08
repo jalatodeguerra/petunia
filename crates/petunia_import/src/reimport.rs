@@ -21,7 +21,9 @@ use petunia_core::id::*;
 use petunia_core::skeleton::*;
 
 use crate::ase::{AsepriteFile, parse_aseprite};
-use crate::import::{add_layer, find_asset, new_cel};
+use crate::import::{
+    add_layer, clip_warning, find_asset, has_clip_base, insert_node, layer_tree, new_cel,
+};
 use crate::plan::{CelGroup, Plan, PlanKind, plan, plan_psd};
 use crate::png_io::{decode_png, encode_png};
 use crate::psd::{PsdFile, parse_psd};
@@ -192,11 +194,7 @@ fn reimport_plan(
     let mut stale: Vec<(SlotId, AttachmentId, CelId, AssetId, String)> = Vec::new();
 
     // Layer tree as it will look while ops are applied, and group lookup by name path.
-    let mut tree: BTreeMap<Option<LayerGroupId>, Vec<LayerNode>> = BTreeMap::new();
-    tree.insert(None, sk.layers.clone());
-    for (g, grp) in &sk.layer_groups {
-        tree.insert(Some(*g), grp.children.clone());
-    }
+    let (mut tree, mut clipping) = layer_tree(sk);
     let mut group_by_path: BTreeMap<Vec<String>, LayerGroupId> = BTreeMap::new();
     fn walk(
         sk: &Skeleton,
@@ -275,6 +273,13 @@ fn reimport_plan(
             PlanKind::Layer(lp) => match existing.get(&node.path) {
                 None => {
                     let index = insert_at(&tree, last_sibling.get(&node.parent).copied());
+                    // Only new layers get the flag; existing slots keep theirs.
+                    let siblings = tree.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+                    let clip =
+                        lp.clip_to_below && has_clip_base(siblings, index as usize, &clipping);
+                    if lp.clip_to_below && !clip {
+                        report.warnings.push(clip_warning(&node.path));
+                    }
                     let (slot, att, cel_ids) = add_layer(
                         &mut ops,
                         &mut files,
@@ -288,9 +293,12 @@ fn reimport_plan(
                         parent,
                         index,
                         crate::origin_transform(origin, width, height),
+                        clip,
                     );
-                    let list = tree.entry(parent).or_default();
-                    list.insert((index as usize).min(list.len()), LayerNode::Layer(slot));
+                    insert_node(&mut tree, parent, index, LayerNode::Layer(slot));
+                    if clip {
+                        clipping.insert(slot);
+                    }
                     last_sibling.insert(node.parent, LayerNode::Layer(slot));
                     report.slots.push((node.path.clone(), slot));
                     report.added_layers.push(node.path.clone());

@@ -9,8 +9,9 @@
 //! groups as `LayerGroup`s, opacity as slot alpha, hidden layers imported and reported, one
 //! clip with one frame). Blend modes: normal, multiply, screen and linear dodge (add, ->
 //! `Additive`); others import as normal with a warning. The clipping flag is recorded in
-//! `ImportReport::clipped_layers` only (TODO until core has `Slot::clip_to_below`); layer
-//! masks are ignored. Reimport matches layers by path.
+//! `Slot::clip_to_below` where core allows it (a non-clipping layer below in the same group);
+//! otherwise the flag stays off and a warning is added. Layer masks are ignored. Reimport
+//! matches layers by path and sets the clip flag on new layers only.
 //!
 //! Mapping of an Aseprite file:
 //! - each image layer becomes a slot with an `Attachment::Sequence` (default skin);
@@ -96,9 +97,8 @@ pub struct ImportReport {
     /// Layers and groups that were hidden in the file. Visibility is per-user view state,
     /// so the caller applies it to its own state.
     pub hidden_layers: Vec<Vec<String>>,
-    /// Layers the file clips to the layer below (PSD clipping masks), by layer path.
-    /// TODO: core has no `Slot::clip_to_below` yet; once it does, the importer sets it and this
-    /// stays as information.
+    /// Layers the file clips to the layer below (PSD clipping masks), by layer path. Each one
+    /// that could not be clipped (no base below it) also has a warning and no clip flag.
     pub clipped_layers: Vec<Vec<String>>,
     /// Things skipped or approximated (tilemap layers, unsupported blend modes, ...).
     pub warnings: Vec<String>,

@@ -425,3 +425,94 @@ fn reimport_before_import_fails() {
     .unwrap_err();
     assert!(matches!(err, ImportError::NotImported(_)));
 }
+
+#[test]
+fn clipped_layer_gets_the_clip_flag() {
+    let p = setup(&base());
+    no_errors(&p.doc);
+    let sk = p.sk();
+    assert!(sk.slots[&p.slot("\u{8155} arm")].clip_to_below);
+    assert!(!sk.slots[&p.slot("body")].clip_to_below);
+    assert!(!sk.slots[&p.slot("bg")].clip_to_below);
+    assert_eq!(
+        p.report.clipped_layers,
+        vec![path(&["chars", "\u{8155} arm"])]
+    );
+    assert!(
+        !p.report
+            .warnings
+            .iter()
+            .any(|w| w.contains("clipped to the layer below")),
+        "{:?}",
+        p.report.warnings
+    );
+}
+
+#[test]
+fn clipping_layer_without_a_base_is_not_set_and_warns() {
+    // Bottom of group "g" clips, and a top-level layer clips above a group (a group breaks
+    // the chain). Neither has a base.
+    let mut e = PsdEnc::new(4, 4);
+    let mut low = pixel("low", 0, 0, 2, 2, RED);
+    low.clip = true;
+    let top = pixel("top", 0, 0, 2, 2, BLUE);
+    let mut over = pixel("over", 0, 0, 2, 2, GREEN);
+    over.clip = true;
+    e.recs = vec![group_begin(), low, top, group_end("g"), over];
+    let p = setup(&e);
+    no_errors(&p.doc);
+    let sk = p.sk();
+    assert!(!sk.slots[&p.slot("low")].clip_to_below);
+    assert!(!sk.slots[&p.slot("over")].clip_to_below);
+    assert!(!sk.slots[&p.slot("top")].clip_to_below);
+    assert_eq!(
+        p.report.clipped_layers,
+        vec![path(&["g", "low"]), path(&["over"])]
+    );
+    let warned: Vec<_> = p
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("clipped to the layer below"))
+        .collect();
+    assert_eq!(warned.len(), 2, "{:?}", p.report.warnings);
+    assert!(warned.iter().any(|w| w.contains("g/low")));
+    assert!(warned.iter().any(|w| w.contains("over")));
+}
+
+#[test]
+fn reimport_sets_the_clip_flag_on_new_layers_only() {
+    let e = base();
+    let mut p = setup(&e);
+    let arm = p.slot("\u{8155} arm");
+    let body = p.slot("body");
+    let mut e2 = e.clone();
+    // New clipping layer above arm, inside the group: its base is body (arm clips too).
+    let mut new = pixel("new", 0, 0, 2, 2, BLUE);
+    new.clip = true;
+    e2.recs.insert(4, new);
+    let out = p.reimport(&e2);
+    assert!(
+        !out.report
+            .warnings
+            .iter()
+            .any(|w| w.contains("clipped to the layer below")),
+        "{:?}",
+        out.report.warnings
+    );
+    p.commit(&out);
+    no_errors(&p.doc);
+    let sk = p.sk();
+    let new_slot = out
+        .report
+        .slots
+        .iter()
+        .find(|(p, _)| p.last().unwrap() == "new")
+        .unwrap()
+        .1;
+    assert!(sk.slots[&new_slot].clip_to_below);
+    assert!(sk.slots[&arm].clip_to_below);
+    assert!(!sk.slots[&body].clip_to_below);
+    // Reimporting the same file again changes nothing.
+    assert!(p.reimport(&e2).is_noop());
+}

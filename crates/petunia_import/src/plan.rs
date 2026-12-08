@@ -38,8 +38,8 @@ pub(crate) enum PlanKind {
 pub(crate) struct LayerPlan {
     pub opacity: f32,
     pub blend: BlendMode,
-    /// The file clips this layer to the layer below. Informational until the core has
-    /// `Slot::clip_to_below`; see the TODO in `import::add_layer`.
+    /// The file clips this layer to the layer below. The importer sets `Slot::clip_to_below`
+    /// only where core allows it (see `import::has_clip_base`).
     pub clip_to_below: bool,
     /// Distinct drawings, ordered by first frame.
     pub cels: Vec<CelGroup>,
