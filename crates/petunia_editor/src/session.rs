@@ -351,7 +351,6 @@ impl EditorSession {
         }
     }
 
-    /// Commit an open Properties transaction (so a later command does not join it).
     /// Before an action that edits the document outside the running operator: end the gesture,
     /// confirm a running vertex operator, and report whether it is now safe to edit. `false`
     /// while a weight stroke, drag or other transaction is still open (the action must be
@@ -371,6 +370,7 @@ impl EditorSession {
         true
     }
 
+    /// Commit an open Properties transaction (so a later command does not join it).
     pub fn end_gesture(&mut self) {
         if self.gesture.force_end() {
             self.editor.end_edit();

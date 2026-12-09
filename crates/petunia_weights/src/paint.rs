@@ -143,6 +143,11 @@ impl WeightBrushTarget {
         &self.weights
     }
 
+    /// Weights of vertex `v` as the stroke started (`None` for an index past the mesh).
+    pub fn original(&self, v: u32) -> Option<&VertexWeights> {
+        self.original.get(v as usize)
+    }
+
     /// Vertices that differ from the weights the stroke started with, ascending.
     pub fn changed(&self) -> Vec<(u32, VertexWeights)> {
         self.weights

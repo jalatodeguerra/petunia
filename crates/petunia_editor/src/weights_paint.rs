@@ -263,12 +263,9 @@ impl Editor {
             target,
             StrokePoint::with_pressure(world, pressure.clamp(0.0, 1.0)),
         );
-        let delta: Vec<(u32, VertexWeights)> = stroke
-            .target
-            .changed()
-            .into_iter()
-            .filter(|(v, w)| stroke.sent.get(v) != Some(w))
-            .collect();
+        let delta = stroke_delta(&stroke.target.changed(), &stroke.sent, |v| {
+            stroke.target.original(v)
+        });
         if !delta.is_empty() {
             let cmd = if stroke.started {
                 Ok(Some(Command::SetWeights {
@@ -323,11 +320,68 @@ impl Editor {
     }
 }
 
+/// What a dab must send: vertices whose weights differ from what was already sent, plus the
+/// original weights of vertices sent earlier that have since been painted back to how they
+/// started (they no longer appear in `changed`). Ascending by vertex.
+fn stroke_delta<'a>(
+    changed: &[(u32, VertexWeights)],
+    sent: &std::collections::BTreeMap<u32, VertexWeights>,
+    original: impl Fn(u32) -> Option<&'a VertexWeights>,
+) -> Vec<(u32, VertexWeights)> {
+    let mut delta: Vec<(u32, VertexWeights)> = changed
+        .iter()
+        .filter(|(v, w)| sent.get(v) != Some(w))
+        .cloned()
+        .collect();
+    for (v, was) in sent {
+        if changed.binary_search_by_key(v, |(c, _)| *c).is_ok() {
+            continue;
+        }
+        if let Some(orig) = original(*v)
+            && orig != was
+        {
+            delta.push((*v, orig.clone()));
+        }
+    }
+    delta.sort_by_key(|(v, _)| *v);
+    delta
+}
+
 fn preview(v: &[u32]) -> String {
     let head: Vec<String> = v.iter().take(6).map(|i| i.to_string()).collect();
     if v.len() > 6 {
         format!("vertices {}, ...", head.join(", "))
     } else {
         format!("vertices {}", head.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use petunia_core::id::{BoneId, Id};
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU64;
+
+    fn w(bone: u64, x: f32) -> VertexWeights {
+        VertexWeights(vec![(BoneId::from_raw(NonZeroU64::new(bone).unwrap()), x)])
+    }
+
+    #[test]
+    fn a_vertex_painted_back_to_its_original_is_reverted_once() {
+        let originals = [w(1, 1.0), w(1, 1.0), w(1, 1.0)];
+        // Vertex 0 was sent as painted; vertex 1 is still painted; vertex 2 was never touched.
+        let sent = BTreeMap::from([(0, w(2, 0.5)), (1, w(2, 0.4))]);
+        let changed = vec![(1, w(2, 0.4))];
+        let delta = stroke_delta(&changed, &sent, |v| originals.get(v as usize));
+        assert_eq!(delta, vec![(0, w(1, 1.0))]);
+        // Once the revert is recorded as sent, nothing repeats.
+        let mut sent = sent;
+        sent.extend(delta);
+        assert!(stroke_delta(&changed, &sent, |v| originals.get(v as usize)).is_empty());
+        // Painting it again afterwards is sent normally.
+        let changed = vec![(0, w(2, 0.3)), (1, w(2, 0.4))];
+        let delta = stroke_delta(&changed, &sent, |v| originals.get(v as usize));
+        assert_eq!(delta, vec![(0, w(2, 0.3))]);
     }
 }

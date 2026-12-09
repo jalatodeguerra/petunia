@@ -649,63 +649,112 @@ impl Editor {
         self.run_transaction("Delete keyframe", cmds);
     }
 
-    /// Run several commands as one undo step.
     /// Run commands as one undo step. `false` (with a message) when one failed (everything is
     /// rolled back); nothing to do counts as success. Auto, auto-clamped and vector handles of
     /// scalar keys next to a changed key are recomputed in the same step.
+    ///
+    /// Inside an outer transaction (a Properties drag) the commands join it, only their own ops
+    /// are rolled back on failure, and the handle refresh waits for the outermost commit
+    /// ([`Self::end_edit`]) so a long drag does not pile up refresh ops.
     pub(crate) fn run_transaction(&mut self, label: &str, cmds: Vec<Command>) -> bool {
         if cmds.is_empty() {
             return true;
         }
         let touched = touched_scalar_keys(&cmds);
+        let nested = self.history.in_transaction();
+        // A single command either applies or changes nothing, so only a batch needs a mark that
+        // later ops cannot merge into (which would also keep drags coalescing).
+        let mark = if cmds.len() > 1 {
+            self.history.transaction_mark()
+        } else {
+            self.history.transaction_len()
+        };
         self.history.begin_transaction(label);
         for c in cmds {
             if let Err(e) = self.history.push_to_transaction(&mut self.doc, c) {
                 self.message = format!("{label} failed: {e}");
-                let _ = self.history.cancel_transaction(&mut self.doc);
+                self.abort_transaction(nested, mark);
                 return false;
             }
         }
-        if let Err(e) = self.refresh_auto_handles(&touched) {
+        if nested {
+            self.anim.pending_refresh.extend(touched);
+        } else if let Err(e) = self.refresh_auto_handles(&touched) {
             self.message = format!("{label} failed: {e}");
-            let _ = self.history.cancel_transaction(&mut self.doc);
+            self.abort_transaction(nested, mark);
             return false;
         }
         self.history.commit_transaction();
         true
     }
 
+    /// Undo what a failed [`Self::run_transaction`] did: the whole transaction when it opened
+    /// it, otherwise only the ops after `mark` (the outer transaction stays open).
+    fn abort_transaction(&mut self, nested: bool, mark: usize) {
+        if nested {
+            let _ = self.history.rollback_transaction_to(&mut self.doc, mark);
+            self.history.commit_transaction();
+        } else {
+            let _ = self.history.cancel_transaction(&mut self.doc);
+        }
+    }
+
+    /// Recompute the handles of the scalar keys adjacent to edits made while an outer
+    /// transaction was open. Called by [`Self::end_edit`] just before the commit.
+    pub(crate) fn flush_pending_refresh(&mut self) {
+        if self.anim.pending_refresh.is_empty() {
+            return;
+        }
+        let touched: Vec<_> = std::mem::take(&mut self.anim.pending_refresh)
+            .into_iter()
+            .collect();
+        let mark = self.history.transaction_mark();
+        if let Err(e) = self.refresh_auto_handles(&touched) {
+            self.message = format!("Edit failed: {e}");
+            let _ = self.history.rollback_transaction_to(&mut self.doc, mark);
+        }
+    }
+
     /// Recompute the derived handles around the given `(clip, track, key time)` edits, as extra
-    /// commands of the open transaction.
+    /// commands of the open transaction. Work is proportional to the number of edits: only the
+    /// keys next to an edit are looked at. A key that now sits at an edited time and both its
+    /// neighbours are refreshed; after a removal only the two keys that became adjacent are.
     fn refresh_auto_handles(
         &mut self,
         touched: &[(ClipId, TrackTarget, Ticks)],
     ) -> Result<(), petunia_core::doc::CommandError> {
-        for (clip, target, _) in touched {
+        let mut by_track: BTreeMap<(ClipId, &TrackTarget), BTreeSet<Ticks>> = BTreeMap::new();
+        for (clip, target, time) in touched {
+            by_track.entry((*clip, target)).or_default().insert(*time);
+        }
+        for ((clip, target), times) in by_track {
             let Some(Track::Scalar(keys)) =
-                self.doc.clips.get(clip).and_then(|c| c.tracks.get(target))
+                self.doc.clips.get(&clip).and_then(|c| c.tracks.get(target))
             else {
                 continue;
             };
-            let mut fixed = keys.clone();
-            crate::graph::auto_handles(&mut fixed);
-            crate::graph::clamp_handles(&mut fixed);
-            let mut cmds = Vec::new();
-            for (i, (old, new)) in keys.iter().zip(&fixed).enumerate() {
-                let near = touched.iter().any(|(c, t, time)| {
-                    c == clip && t == target && {
-                        let at = keys.partition_point(|k| k.time < *time);
-                        i + 1 >= at && i <= at + 1
+            let mut idx: BTreeSet<usize> = BTreeSet::new();
+            for time in times {
+                let at = keys.partition_point(|k| k.time < time);
+                let present = keys.get(at).is_some_and(|k| k.time == time);
+                let end = if present { at + 1 } else { at };
+                for i in at.saturating_sub(1)..=end {
+                    if i < keys.len() {
+                        idx.insert(i);
                     }
-                });
-                if near && old != new {
-                    cmds.push(Command::SetKeyframe {
-                        clip: *clip,
-                        target: target.clone(),
-                        key: KeyValue::Scalar(new.clone()),
-                    });
                 }
             }
+            let cmds: Vec<Command> = idx
+                .into_iter()
+                .filter_map(|i| {
+                    let new = crate::graph::auto_handle_at(keys, i);
+                    (new != keys[i]).then(|| Command::SetKeyframe {
+                        clip,
+                        target: target.clone(),
+                        key: KeyValue::Scalar(new),
+                    })
+                })
+                .collect();
             for c in cmds {
                 self.history.push_to_transaction(&mut self.doc, c)?;
             }
@@ -1734,5 +1783,184 @@ mod tests {
             .png(&opened.doc, opened.path.as_deref(), first_asset)
             .unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    fn bez(t: i64, v: f32, kind: petunia_core::clip::HandleKind) -> Keyframe<f32> {
+        let mut k = Keyframe::linear(Ticks(t), v);
+        k.interp = petunia_core::clip::Interp::Bezier;
+        k.in_handle.kind = kind;
+        k.out_handle.kind = kind;
+        k
+    }
+
+    fn scalar_keys(e: &Editor, clip: ClipId, target: &TrackTarget) -> Vec<Keyframe<f32>> {
+        let Some(Track::Scalar(ks)) = e.doc.clips[&clip].tracks.get(target) else {
+            panic!("track")
+        };
+        ks.clone()
+    }
+
+    #[test]
+    fn deleting_half_of_a_long_auto_track_is_fast_and_consistent() {
+        use petunia_core::clip::{HandleKind, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        let sets: Vec<Command> = (0..2000)
+            .map(|i| Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(bez(i * 10, ((i * 7) % 13) as f32, HandleKind::Auto)),
+            })
+            .collect();
+        assert!(e.run_transaction("keys", sets));
+        let removes: Vec<Command> = (0..1000)
+            .map(|i| Command::RemoveKeyframe {
+                clip,
+                target: target.clone(),
+                time: Ticks(i * 20 + 10),
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        assert!(e.run_transaction("delete", removes));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        let ks = scalar_keys(&e, clip, &target);
+        assert_eq!(ks.len(), 1000);
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        assert_eq!(again, ks, "every auto handle matches its neighbours");
+    }
+
+    #[test]
+    fn inserting_between_free_handle_keys_leaves_their_handles_alone() {
+        use petunia_core::clip::{Handle, HandleKind, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        let free = |t: i64, v: f32| {
+            let mut k = bez(t, v, HandleKind::Free);
+            // Deliberately longer than the segment: the evaluator clamps at runtime.
+            k.out_handle = Handle {
+                dt: 5000.0,
+                dv: 3.0,
+                kind: HandleKind::Free,
+            };
+            k.in_handle = Handle {
+                dt: -4000.0,
+                dv: -2.0,
+                kind: HandleKind::Free,
+            };
+            k
+        };
+        for k in [free(0, 0.0), free(1000, 1.0)] {
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(k),
+            });
+        }
+        let before = scalar_keys(&e, clip, &target);
+        e.run_cmd(Command::SetKeyframe {
+            clip,
+            target: target.clone(),
+            key: KeyValue::Scalar(bez(500, 5.0, HandleKind::Auto)),
+        });
+        let after = scalar_keys(&e, clip, &target);
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[2], before[1]);
+        // An Auto key on both sides of the insertion is refreshed.
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        for (t, v) in [(0, 0.0), (1000, 1.0)] {
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(bez(t, v, HandleKind::Auto)),
+            });
+        }
+        e.run_cmd(Command::SetKeyframe {
+            clip,
+            target: target.clone(),
+            key: KeyValue::Scalar(bez(500, 5.0, HandleKind::Auto)),
+        });
+        let ks = scalar_keys(&e, clip, &target);
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        assert_eq!(again, ks);
+        assert!((ks[0].out_handle.dt - 500.0 / 3.0).abs() < 1e-3);
+        assert!((ks[2].in_handle.dt + 500.0 / 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn auto_key_slider_drag_is_one_step_with_bounded_transaction() {
+        use petunia_core::clip::{HandleKind, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        for (t, v) in [(0, 0.0), (1000, 1.0), (2000, 0.0)] {
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(bez(t, v, HandleKind::Auto)),
+            });
+        }
+        let before = e.doc.clone();
+        let steps = e.history.undo_len();
+        e.begin_edit("Drag");
+        let mut max_len = 0;
+        for i in 0..50 {
+            let ok = e.run_transaction(
+                "Edit",
+                vec![Command::SetKeyframe {
+                    clip,
+                    target: target.clone(),
+                    key: KeyValue::Scalar(bez(1000, 1.0 + i as f32 * 0.1, HandleKind::Auto)),
+                }],
+            );
+            assert!(ok);
+            assert!(e.history.in_transaction(), "outer transaction still open");
+            max_len = max_len.max(e.history.transaction_len());
+        }
+        assert!(max_len <= 2, "{max_len}");
+        // A failing command inside the drag rolls back only itself.
+        let len = e.history.transaction_len();
+        let ok = e.run_transaction(
+            "Edit",
+            vec![
+                Command::SetKeyframe {
+                    clip,
+                    target: target.clone(),
+                    key: KeyValue::Scalar(bez(1500, 9.0, HandleKind::Auto)),
+                },
+                Command::RemoveKeyframe {
+                    clip,
+                    target: target.clone(),
+                    time: Ticks(777),
+                },
+            ],
+        );
+        assert!(!ok);
+        assert!(e.history.in_transaction());
+        assert_eq!(e.history.transaction_len(), len);
+        assert_eq!(scalar_keys(&e, clip, &target).len(), 3);
+        e.end_edit();
+        assert!(!e.history.in_transaction());
+        assert_eq!(e.history.undo_len(), steps + 1);
+        let ks = scalar_keys(&e, clip, &target);
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        assert_eq!(again, ks, "handles refreshed once at the end");
+        assert!(e.undo());
+        assert_eq!(e.doc, before);
     }
 }

@@ -26,27 +26,30 @@ pub const KEY_PACKED: &str = "petunia.packed";
 pub const KEY_TILES: &str = "petunia.tiles";
 
 const TS: usize = TILE_SIZE as usize;
-/// Most tiles one image PNG may hold (a corrupt header must not allocate GBs).
-pub const MAX_TILES: i64 = 16384;
-/// Most decoded pixel bytes one image PNG may hold.
-pub const MAX_BYTES: i64 = 256 * 1024 * 1024;
+/// Most tiles one image may hold when saving: a full 16384x16384 px canvas, the largest the
+/// painting tools allow per side.
+pub const MAX_TILES: i64 = 65536;
+/// Most decoded pixel bytes one image PNG may hold (a corrupt header must not allocate more).
+/// This, not a tile count, bounds decoding so older dense files keep loading.
+pub const MAX_BYTES: i64 = 1024 * 1024 * 1024;
+/// Largest tile coordinate magnitude accepted from a file: keeps pixel math in `i32`.
+pub const MAX_COORD: i64 = i32::MAX as i64 / TILE_SIZE as i64;
+/// Most tile columns or rows a header may claim (bounds the arithmetic before the byte check).
+const MAX_SIDE_TILES: i64 = 1 << 20;
 
 fn is_zero(t: &TileData) -> bool {
     t.0.iter().all(|&b| b == 0)
 }
 
 fn check_grid(cols: i64, rows: i64) -> Result<(usize, usize), String> {
-    if cols < 0 || rows < 0 || cols > MAX_TILES || rows > MAX_TILES {
+    if cols < 0 || rows < 0 || cols > MAX_SIDE_TILES || rows > MAX_SIDE_TILES {
         return Err("tile grid out of range".into());
-    }
-    if cols * rows > MAX_TILES {
-        return Err(format!(
-            "image has {cols}x{rows} tiles, more than the {MAX_TILES} allowed"
-        ));
     }
     let (w, h) = (cols * TS as i64, rows * TS as i64);
     if w * h * 4 > MAX_BYTES {
-        return Err("image is too large to decode".into());
+        return Err(format!(
+            "image has {cols}x{rows} tiles, too large to decode (over {MAX_BYTES} bytes)"
+        ));
     }
     Ok((w as usize, h as usize))
 }
@@ -71,6 +74,14 @@ pub fn encode_image_png(id: ImageId, img: &RasterImage) -> Result<Vec<u8>, Strin
         ));
     }
     let n = valid.len();
+    if valid
+        .iter()
+        .any(|(c, _)| (c.x as i64).abs() > MAX_COORD || (c.y as i64).abs() > MAX_COORD)
+    {
+        return Err(format!(
+            "image {id} has tiles too far from the origin to save"
+        ));
+    }
     let dense = tw * th <= MAX_TILES && tw * th <= 2 * n as i64 + 4;
     let mut texts: Vec<(&str, String)> = vec![(
         KEY_IMAGE,
@@ -206,6 +217,9 @@ pub fn decode_image_png(bytes: &[u8]) -> Result<Decoded, String> {
             let Some((x, y)) = parsed else {
                 return Err("bad petunia.tiles".into());
             };
+            if (x as i64).abs() > MAX_COORD || (y as i64).abs() > MAX_COORD {
+                return Err("petunia.tiles coordinate out of range".into());
+            }
             coords.push(TileCoord { x, y });
         }
         if coords.len() as i64 > c * r {
@@ -213,10 +227,12 @@ pub fn decode_image_png(bytes: &[u8]) -> Result<Decoded, String> {
         }
         (c as usize, r as usize, coords)
     } else {
-        if !(0..=MAX_TILES).contains(&tw)
-            || !(0..=MAX_TILES).contains(&th)
-            || x0.abs() > i32::MAX as i64 / 2
-            || y0.abs() > i32::MAX as i64 / 2
+        if !(0..=MAX_SIDE_TILES).contains(&tw)
+            || !(0..=MAX_SIDE_TILES).contains(&th)
+            || x0.abs() > MAX_COORD
+            || y0.abs() > MAX_COORD
+            || (x0 + tw).abs() > MAX_COORD
+            || (y0 + th).abs() > MAX_COORD
         {
             return Err("tile box out of range".into());
         }
@@ -361,6 +377,70 @@ mod tests {
             w.write_image_data(&vec![0u8; TS * TS * 4]).unwrap();
         }
         assert!(decode_image_png(&out).is_err());
+    }
+
+    fn png_with(head: &str, packed: Option<(&str, &str)>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, TS as u32, TS as u32);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.add_text_chunk(KEY_IMAGE.into(), head.into()).unwrap();
+        if let Some((g, t)) = packed {
+            e.add_text_chunk(KEY_PACKED.into(), g.into()).unwrap();
+            e.add_text_chunk(KEY_TILES.into(), t.into()).unwrap();
+        }
+        let mut w = e.write_header().unwrap();
+        w.write_image_data(&vec![1u8; TS * TS * 4]).unwrap();
+        w.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn huge_tile_coordinates_are_rejected() {
+        let big = i32::MAX / 2;
+        let id = "0000000000000005";
+        let packed = png_with(&format!("{id} 0 0 1 1"), Some(("1 1", &format!("{big},0"))));
+        assert!(decode_image_png(&packed).is_err());
+        let dense = png_with(&format!("{id} {big} 0 1 1"), None);
+        assert!(decode_image_png(&dense).is_err());
+        let ok = png_with(&format!("{id} {MAX_COORD} 0 1 1"), None);
+        assert!(decode_image_png(&ok).is_err(), "x0 + width past the limit");
+        let ok = png_with(&format!("{id} {} 0 1 1", MAX_COORD - 1), None);
+        assert!(decode_image_png(&ok).is_ok());
+        let mut img = RasterImage::default();
+        img.tiles.insert(TileCoord { x: big, y: 0 }, tile(1));
+        assert!(
+            encode_image_png(
+                ImageId::from_raw(std::num::NonZeroU64::new(5).unwrap()),
+                &img
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dense_file_over_the_old_tile_cap_still_decodes() {
+        // 129x129 tiles = 16641 > the old 16384-tile cap, well under the byte budget.
+        let id = ImageId::from_raw(std::num::NonZeroU64::new(11).unwrap());
+        let mut img = RasterImage::default();
+        for y in 0..129 {
+            for x in 0..129 {
+                let t = if x == 3 && y == 5 {
+                    tile(1)
+                } else {
+                    TileData::transparent()
+                };
+                img.tiles.insert(TileCoord { x, y }, t);
+            }
+        }
+        let bytes = encode_image_png(id, &img).unwrap();
+        let Decoded::Image(_, back) = decode_image_png(&bytes).unwrap() else {
+            panic!()
+        };
+        assert_eq!(back.tiles.len(), 129 * 129);
+        // Over the byte budget is still refused before allocating.
+        assert!(check_grid(257, 257).is_err());
+        assert!(check_grid(256, 256).is_ok());
     }
 
     #[test]

@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
 use crate::hash::Fnv64;
-use crate::image_png::{Decoded, decode_image_png, encode_image_png, peek_image_png_id};
+use crate::image_png::{Decoded, decode_image_png, encode_image_png};
 use crate::migrate::{FileKind, MIGRATIONS, Versioned, parse_versioned};
 use crate::ron_io::to_canonical_string;
 
@@ -634,6 +634,9 @@ pub struct SaveReport {
     pub removed: Vec<String>,
     /// Fingerprint of the saved files; the journal header stores it.
     pub project_hash: u64,
+    /// Drawn images that could not be saved (the rest of the project was); their files on disk
+    /// are left as they are.
+    pub problems: Vec<String>,
 }
 
 /// Render the full set of project files, `(relative path, bytes)`, sorted by path.
@@ -719,18 +722,31 @@ fn image_folders(doc: &Document) -> BTreeMap<ImageId, String> {
 
 /// The PNG files of every drawn image, `(relative path, bytes)`, sorted by path.
 pub fn render_images(doc: &Document) -> Result<Vec<(String, Vec<u8>)>, FormatError> {
+    let (out, failed) = render_images_lenient(doc);
+    match failed.into_iter().next() {
+        Some((_, why)) => Err(FormatError::Serialize(why)),
+        None => Ok(out),
+    }
+}
+
+/// Like [`render_images`], but an image that cannot be encoded is reported in the second list
+/// (`(id, why)`) instead of failing the rest.
+type RenderedImages = (Vec<(String, Vec<u8>)>, Vec<(ImageId, String)>);
+
+fn render_images_lenient(doc: &Document) -> RenderedImages {
     let folders = image_folders(doc);
     let mut out = Vec::new();
+    let mut failed = Vec::new();
     for (id, img) in &doc.images {
         let folder = folders.get(id).map(String::as_str).unwrap_or("unassigned");
         let rel = format!("{IMAGE_DIR}/{folder}/{}.png", full_hex(*id));
-        out.push((
-            rel,
-            encode_image_png(*id, img).map_err(FormatError::Serialize)?,
-        ));
+        match encode_image_png(*id, img) {
+            Ok(bytes) => out.push((rel, bytes)),
+            Err(why) => failed.push((*id, why)),
+        }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    (out, failed)
 }
 
 /// Every `.png` under `assets/images` (at most two folder levels), project-relative, sorted.
@@ -834,15 +850,16 @@ fn scan_entity_files(dir: &Path) -> Vec<(String, DiskFile)> {
     out
 }
 
-/// Probe every PNG under the image folder: ours (`Usable(id)`), damaged (`Unusable`); a PNG that
-/// is not ours is left out entirely.
+/// Probe every PNG under the image folder: ours and fully decodable (`Usable(id)`), damaged in
+/// any way, header or pixels (`Unusable`, never deleted); a PNG that is not ours is left out
+/// entirely.
 fn scan_image_pngs(dir: &Path) -> Vec<(String, DiskFile)> {
     let mut out = Vec::new();
     for rel in list_image_pngs(dir) {
         match fs::read(dir.join(&rel)) {
-            Ok(bytes) => match peek_image_png_id(&bytes) {
-                Ok(Some(id)) => out.push((rel, DiskFile::Usable(id.raw().get()))),
-                Ok(None) => {}
+            Ok(bytes) => match decode_image_png(&bytes) {
+                Ok(Decoded::Image(id, _)) => out.push((rel, DiskFile::Usable(id.raw().get()))),
+                Ok(Decoded::Foreign) => {}
                 Err(e) => out.push((rel, DiskFile::Unusable(format!("damaged PNG: {e}")))),
             },
             Err(_) => out.push((rel, DiskFile::Unusable("unreadable".into()))),
@@ -962,7 +979,7 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
             list.join("; ")
         )));
     }
-    let image_files = render_images(doc)?;
+    let (image_files, failed_images) = render_images_lenient(doc);
     for (rel, d) in &scan {
         if let DiskFile::Unusable(why) = d
             && (files.iter().any(|(r, _)| r == rel) || image_files.iter().any(|(r, _)| r == rel))
@@ -975,6 +992,12 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
 
     fs::create_dir_all(dir).map_err(|e| FormatError::io(dir, e))?;
     let mut report = SaveReport::default();
+    for (id, why) in &failed_images {
+        report
+            .problems
+            .push(format!("drawn image {id} was not saved: {why}"));
+    }
+    let failed_ids: BTreeSet<u64> = failed_images.iter().map(|(id, _)| id.raw().get()).collect();
     for (rel, text) in &files {
         let path = dir.join(rel);
         if fs::read(&path)
@@ -1007,7 +1030,8 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
         // Only our own image PNGs at their canonical path (`<IMAGE_DIR>/<slug>/<16hex>.png`
         // whose embedded id matches the file name) that no asset refers to are ever removed.
         let DiskFile::Usable(id) = d else { continue };
-        if !is_canonical_image_path(rel, *id) || referenced.contains(rel) {
+        if !is_canonical_image_path(rel, *id) || referenced.contains(rel) || failed_ids.contains(id)
+        {
             continue;
         }
         let path = dir.join(rel);
@@ -1016,6 +1040,33 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir(parent); // only succeeds when empty
         }
+    }
+    // An image just written to its standard path leaves any earlier copy of the same id at a
+    // non-standard path as a duplicate; set that copy aside so the next save is not refused.
+    let saved_ids: BTreeSet<u64> = doc
+        .images
+        .keys()
+        .map(|i| i.raw().get())
+        .filter(|i| !failed_ids.contains(i))
+        .collect();
+    for (rel, d) in &scan {
+        let DiskFile::Usable(id) = d else { continue };
+        if !rel.ends_with(".png")
+            || images.iter().any(|(r, _)| r == rel)
+            || is_canonical_image_path(rel, *id)
+            || !saved_ids.contains(id)
+        {
+            continue;
+        }
+        let mut target = format!("{rel}.discarded");
+        let mut n = 1;
+        while dir.join(&target).exists() {
+            n += 1;
+            target = format!("{rel}.discarded{n}");
+        }
+        let (from, to) = (dir.join(rel), dir.join(&target));
+        fs::rename(&from, &to).map_err(|e| FormatError::io(&from, e))?;
+        report.removed.push(rel.clone());
     }
     for (rel, d) in &scan {
         if rel.ends_with(".ron")
@@ -1059,13 +1110,9 @@ pub fn hash_project_files(dir: &Path) -> Result<u64, FormatError> {
                 .map(|n| format!("{sub}/{n}")),
         );
     }
-    // Only Petunia's own image PNGs: other PNGs under the folder are user art.
-    rels.extend(
-        scan_image_pngs(dir)
-            .into_iter()
-            .filter(|(_, d)| matches!(d, DiskFile::Usable(_)))
-            .map(|(rel, _)| rel),
-    );
+    // Petunia's own image PNGs, damaged ones included (by raw bytes): other PNGs under the
+    // folder are user art.
+    rels.extend(scan_image_pngs(dir).into_iter().map(|(rel, _)| rel));
     rels.sort();
     let mut h = Fnv64::new();
     for rel in rels {

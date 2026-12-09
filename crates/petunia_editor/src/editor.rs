@@ -451,12 +451,18 @@ impl Editor {
     /// Open a drag-edit transaction (Properties drag values). Pair with [`Self::end_edit`].
     pub fn begin_edit(&mut self, label: &str) {
         if self.modal.is_none() {
+            if !self.history.in_transaction() {
+                self.anim.pending_refresh.clear();
+            }
             self.history.begin_transaction(label);
         }
     }
 
     pub fn end_edit(&mut self) {
         if self.modal.is_none() {
+            if self.history.transaction_depth() == 1 {
+                self.flush_pending_refresh();
+            }
             self.history.commit_transaction();
         }
     }

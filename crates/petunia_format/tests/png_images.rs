@@ -221,3 +221,73 @@ fn png_wins_over_legacy_ron_and_hash_ignores_foreign_pngs() {
     assert_eq!(h1, petunia_format::hash_project_files(td.path()).unwrap());
     let _ = png;
 }
+
+fn corrupt_pixels(path: &std::path::Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    // The header and text chunks stay intact; damage the compressed pixel stream.
+    let at = bytes.len() - 40;
+    for b in &mut bytes[at..at + 12] {
+        *b ^= 0xA5;
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn png_with_bad_pixels_is_reported_on_load_and_kept_on_save() {
+    let (_doc, png, td) = project_with_image();
+    corrupt_pixels(&png);
+    let l = load_project_raw(td.path()).unwrap();
+    assert!(
+        l.report
+            .issues
+            .iter()
+            .any(|i| i.kind == petunia_format::LoadIssueKind::BadTile),
+        "{:?}",
+        l.report.issues
+    );
+    assert!(l.doc.images.is_empty() || l.doc.images.len() < _doc.images.len());
+    let before = std::fs::read(&png).unwrap();
+    let report = save_project(&l.doc, td.path()).unwrap();
+    assert!(png.exists(), "damaged PNG kept: {:?}", report.removed);
+    assert_eq!(std::fs::read(&png).unwrap(), before);
+    // Its bytes are part of the project hash.
+    let h1 = petunia_format::hash_project_files(td.path()).unwrap();
+    corrupt_pixels(&png);
+    assert_ne!(h1, petunia_format::hash_project_files(td.path()).unwrap());
+}
+
+#[test]
+fn an_image_that_cannot_be_encoded_fails_alone_and_keeps_its_file() {
+    let (mut doc, png, td) = project_with_image();
+    let id = *doc.images.keys().next().unwrap();
+    let before = std::fs::read(&png).unwrap();
+    doc.images.get_mut(&id).unwrap().tiles.insert(
+        TileCoord {
+            x: i32::MAX / 2,
+            y: 0,
+        },
+        TileData::transparent(),
+    );
+    let report = save_project(&doc, td.path()).unwrap();
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    assert!(report.problems[0].contains("not saved"));
+    assert_eq!(std::fs::read(&png).unwrap(), before, "old file untouched");
+}
+
+#[test]
+fn saving_sets_aside_a_non_standard_copy_of_the_same_image() {
+    let (doc, png, td) = project_with_image();
+    let odd = td.path().join("assets/images/arm/renamed.png");
+    std::fs::rename(&png, &odd).unwrap();
+    let l = load_project_raw(td.path()).unwrap();
+    assert_eq!(l.doc.images, doc.images);
+    save_project(&l.doc, td.path()).unwrap();
+    assert!(png.exists() && !odd.exists());
+    assert!(
+        td.path()
+            .join("assets/images/arm/renamed.png.discarded")
+            .exists()
+    );
+    // A second save is not refused as a duplicate.
+    save_project(&l.doc, td.path()).unwrap();
+}

@@ -255,6 +255,55 @@ impl CommandHistory {
         self.undo.push(Entry { forward, inverse });
     }
 
+    /// How many calls to `commit_transaction` are still needed to close the open transaction
+    /// (0 when none is open).
+    pub fn transaction_depth(&self) -> u32 {
+        self.tx.as_ref().map_or(0, |t| t.depth as u32)
+    }
+
+    /// Number of ops recorded in the open transaction so far (0 when none is open).
+    pub fn transaction_len(&self) -> usize {
+        self.tx.as_ref().map_or(0, |t| t.ops.len())
+    }
+
+    /// Remember where the open transaction stands, for [`Self::rollback_transaction_to`]. The
+    /// next op never merges with an earlier one, so the mark stays exact.
+    pub fn transaction_mark(&mut self) -> usize {
+        match &mut self.tx {
+            Some(tx) => {
+                tx.last_key = None;
+                tx.ops.len()
+            }
+            None => 0,
+        }
+    }
+
+    /// Revert only the ops pushed after `mark` and keep the transaction open.
+    pub fn rollback_transaction_to(
+        &mut self,
+        doc: &mut Document,
+        mark: usize,
+    ) -> Result<DirtySet, CommandError> {
+        let mut dirty = DirtySet::default();
+        let Some(tx) = self.tx.as_mut() else {
+            return Ok(dirty);
+        };
+        tx.last_key = None;
+        while tx.ops.len() > mark {
+            let op = tx.ops.pop().expect("longer than mark");
+            match doc.apply(op.inverse.clone()) {
+                Ok(a) => {
+                    dirty.merge(a.dirty);
+                    if self.record_events {
+                        self.events.push(HistoryEvent::Undo(op.inverse));
+                    }
+                }
+                Err(e) => return Err(CommandError::RollbackFailed(format!("rollback: {e}"))),
+            }
+        }
+        Ok(dirty)
+    }
+
     /// Revert the open transaction's ops without touching the undo history.
     ///
     /// Inverses are raw restores, so this cannot fail on a state produced by the

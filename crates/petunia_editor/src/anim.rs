@@ -184,6 +184,9 @@ pub struct AnimState {
     pub temp: TempPose,
     /// `temp` as it was when a modal operator started (restored on cancel).
     pub temp_backup: Option<TempPose>,
+    /// Scalar-key edits made inside an open transaction whose derived handles are refreshed when
+    /// it commits.
+    pub pending_refresh: std::collections::BTreeSet<(ClipId, TrackTarget, Ticks)>,
 }
 
 impl Default for AnimState {
@@ -195,6 +198,7 @@ impl Default for AnimState {
             auto_key: true,
             temp: TempPose::new(),
             temp_backup: None,
+            pending_refresh: Default::default(),
         }
     }
 }

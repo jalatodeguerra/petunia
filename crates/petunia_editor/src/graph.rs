@@ -264,17 +264,26 @@ fn channel_scale(t: &TrackTarget) -> f32 {
 /// vector), on keys that touch a Bezier segment. Keys whose handles are free or aligned keep
 /// them. The handle length is a third of the segment, like Blender.
 pub fn auto_handles(keys: &mut [Keyframe<f32>]) {
+    for i in 0..keys.len() {
+        keys[i] = auto_handle_at(keys, i);
+    }
+}
+
+/// Key `i` with its derived handles recomputed from its neighbours (unchanged when it touches
+/// no Bezier segment). Handles of other kinds are kept; the evaluator clamps them at runtime.
+pub(crate) fn auto_handle_at(keys: &[Keyframe<f32>], i: usize) -> Keyframe<f32> {
     let n = keys.len();
-    for i in 0..n {
+    let mut out = keys[i].clone();
+    {
         let prev = (i > 0).then(|| (keys[i - 1].time.0 as f64, keys[i - 1].value as f64));
         let next = (i + 1 < n).then(|| (keys[i + 1].time.0 as f64, keys[i + 1].value as f64));
         let prev_bez = i > 0 && keys[i - 1].interp == Interp::Bezier;
         let touches = keys[i].interp == Interp::Bezier || prev_bez;
         if !touches {
-            continue;
+            return out;
         }
         let (t, v) = (keys[i].time.0 as f64, keys[i].value as f64);
-        let k = &mut keys[i];
+        let k = &mut out;
         let slope_auto = |clamped: bool| -> f64 {
             match (prev, next) {
                 (Some(p), Some(nx)) => {
@@ -322,6 +331,7 @@ pub fn auto_handles(keys: &mut [Keyframe<f32>]) {
             HandleKind::Aligned | HandleKind::Free => {}
         }
     }
+    out
 }
 
 /// Keep handles inside their segments (the evaluator clamps them the same way), so what is
