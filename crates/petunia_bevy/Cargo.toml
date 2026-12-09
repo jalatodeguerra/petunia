@@ -1,0 +1,58 @@
+[package]
+name = "petunia_bevy"
+description = "Bevy runtime for Petunia: loads exported rigs, plays clips and renders them in 2D"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# Bevy 0.20 needs a newer compiler than the rest of the workspace.
+rust-version = "1.97"
+
+[features]
+default = ["render"]
+# Rendering: materials, the per-slot meshes, clipping, blend modes and the pixel-perfect target.
+# Without it the crate is just the asset loader, playback and pose systems (headless-safe).
+render = [
+    "bevy/bevy_render",
+    "bevy/bevy_core_pipeline",
+    "bevy/bevy_sprite_render",
+    "bevy/bevy_shader",
+    "bevy/bevy_material",
+]
+# Window and input backend for the example.
+windowed = ["render", "bevy/bevy_window", "bevy/bevy_winit", "bevy/x11"]
+
+[dependencies]
+petunia_core = { workspace = true, features = ["runtime-json", "runtime-bin"] }
+glam.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+# Pinned to the 0.20 minor; only what 2D rendering, assets and PNG need.
+bevy = { version = "~0.20.1", default-features = false, features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_color",
+    "bevy_camera",
+    "bevy_image",
+    "bevy_log",
+    "bevy_mesh",
+    "bevy_sprite",
+    "png",
+] }
+
+[dev-dependencies]
+petunia_core = { workspace = true, features = ["authoring", "runtime-json", "runtime-bin", "conformance"] }
+petunia_bake = { path = "../petunia_bake" }
+# Validates petunia.wgsl in a test (the version Bevy's wgpu uses).
+uuid = "1"
+naga = { version = "30", default-features = false, features = ["wgsl-in"] }
+
+[[example]]
+name = "hero"
+required-features = ["windowed"]
+
+[[example]]
+name = "clip_blend"
+required-features = ["windowed"]
