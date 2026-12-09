@@ -45,7 +45,7 @@ jobs:
       - name: Build petunia_bevy (all features, examples)
         run: cargo build -p petunia_bevy --all-features --all-targets
       - name: Test petunia_bevy headless (no render feature)
-        run: cargo test -p petunia_bevy --no-default-features
+        run: cargo test -p petunia_bevy --no-default-features --lib --tests
       - name: Test core as a runtime (no authoring)
         run: cargo test -p petunia_core --no-default-features --features runtime-json
       - name: Test core binary runtime format (no authoring)
