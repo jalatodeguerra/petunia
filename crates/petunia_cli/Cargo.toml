@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 # Let chains need 1.88.
-rust-version = "1.89"
+rust-version = "1.91"
 
 [[bin]]
 name = "petunia-cli"
@@ -19,7 +19,7 @@ petunia_import = { path = "../petunia_import" }
 petunia_paint = { path = "../petunia_paint" }
 petunia_bake = { path = "../petunia_bake", features = ["paint"] }
 clap = { version = "4", features = ["derive"] }
-notify = "8"
+notify = "9"
 png = "0.18"
 ctrlc = "3"
 serde_json.workspace = true

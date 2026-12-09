@@ -302,7 +302,10 @@ fn reload_is_deferred_while_a_gesture_is_open_and_paused_sources_are_ignored() {
     assert_eq!(ed.doc, before);
     // Resumed: the change comes in.
     ed.set_source_paused(rel, false).unwrap();
-    assert!(ed.poll_background(ed.io.now_ms() + 10_000));
+    // A late watcher event for the RED write can land in this poll and push the debounce
+    // deadline back to `t`; the next poll, a debounce period later, must then reload.
+    let t = ed.io.now_ms() + 10_000;
+    assert!(ed.poll_background(t) || ed.poll_background(t + 1_000));
     assert!(ed.doc != before);
 }
 
