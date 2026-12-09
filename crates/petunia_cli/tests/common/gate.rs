@@ -766,7 +766,7 @@ fn foot_path(phase: f32) -> (f32, f32, f32) {
         let u = (phase - 0.5) / 0.5;
         (
             -STRIDE + 2.0 * STRIDE * u,
-            LIFT * (PI * u).sin(),
+            LIFT * libm::sinf(PI * u),
             -0.45 + 0.67 * u,
         )
     }
@@ -835,7 +835,7 @@ fn deform_keys(
             .iter()
             .map(|&(_, r)| {
                 let amp = [0.0, 0.3, 0.7, 1.1, 1.5, 1.9][r as usize] * strength;
-                Vec2::new(amp * (theta - 0.9 * r as f32).sin(), 0.0)
+                Vec2::new(amp * libm::sinf(theta - 0.9 * r as f32), 0.0)
             })
             .collect::<Vec<_>>();
         a.run(Command::SetKeyframe {
@@ -876,45 +876,49 @@ fn walk_clip(a: &mut Author, b: &Bones, rig: &ClipRig) {
         a,
         clip,
         TrackTarget::BoneY(b.hip),
-        &sample(WALK_MS, 50, |p| -0.5 - 0.5 * (2.0 * tau * front(p)).cos()),
+        &sample(WALK_MS, 50, |p| {
+            -0.5 - 0.5 * libm::cosf(2.0 * tau * front(p))
+        }),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneRotation(b.spine1),
-        &sample(WALK_MS, 50, |p| -0.07 + 0.02 * (2.0 * tau * front(p)).sin()),
+        &sample(WALK_MS, 50, |p| {
+            -0.07 + 0.02 * libm::sinf(2.0 * tau * front(p))
+        }),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneRotation(b.spine2),
-        &sample(WALK_MS, 50, |p| 0.05 * (tau * front(p)).cos()),
+        &sample(WALK_MS, 50, |p| 0.05 * libm::cosf(tau * front(p))),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneRotation(b.spine3),
-        &sample(WALK_MS, 50, |p| -0.05 * (tau * front(p)).cos()),
+        &sample(WALK_MS, 50, |p| -0.05 * libm::cosf(tau * front(p))),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneRotation(b.head),
         &sample(WALK_MS, 50, |p| {
-            0.06 + 0.03 * (2.0 * tau * front(p) + 1.0).cos()
+            0.06 + 0.03 * libm::cosf(2.0 * tau * front(p) + 1.0)
         }),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneRotation(b.arm_front),
-        &sample(WALK_MS, 50, |p| -0.6 * (tau * front(p)).cos()),
+        &sample(WALK_MS, 50, |p| -0.6 * libm::cosf(tau * front(p))),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneRotation(b.arm_back),
-        &sample(WALK_MS, 50, |p| 0.6 * (tau * front(p)).cos()),
+        &sample(WALK_MS, 50, |p| 0.6 * libm::cosf(tau * front(p))),
     );
     // The cape target trails the body.
     scalar(
@@ -922,14 +926,16 @@ fn walk_clip(a: &mut Author, b: &Bones, rig: &ClipRig) {
         clip,
         TrackTarget::BoneX(b.cape_target),
         &sample(WALK_MS, 50, |p| {
-            -2.2 - 0.9 * (2.0 * tau * front(p) - 0.6).cos()
+            -2.2 - 0.9 * libm::cosf(2.0 * tau * front(p) - 0.6)
         }),
     );
     scalar(
         a,
         clip,
         TrackTarget::BoneY(b.cape_target),
-        &sample(WALK_MS, 50, |p| 1.2 + 0.9 * (2.0 * tau * front(p)).sin()),
+        &sample(WALK_MS, 50, |p| {
+            1.2 + 0.9 * libm::sinf(2.0 * tau * front(p))
+        }),
     );
     let times: Vec<i64> = (0..=WALK_MS / 100).map(|i| i * 100).collect();
     deform_keys(
@@ -937,7 +943,7 @@ fn walk_clip(a: &mut Author, b: &Bones, rig: &ClipRig) {
         clip,
         rig,
         &times,
-        |ms| 0.5 - 0.5 * (2.0 * tau * front(ms as f32 / WALK_MS as f32)).cos(),
+        |ms| 0.5 - 0.5 * libm::cosf(2.0 * tau * front(ms as f32 / WALK_MS as f32)),
         |ms| 2.0 * tau * ms as f32 / WALK_MS as f32,
         1.0,
     );
@@ -966,7 +972,7 @@ fn walk_clip(a: &mut Author, b: &Bones, rig: &ClipRig) {
 fn idle_clip(a: &mut Author, b: &Bones, rig: &ClipRig) {
     let clip = new_clip(a, "idle", IDLE_MS);
     let tau = TAU;
-    let breath = |p: f32| 0.5 - 0.5 * (tau * p).cos();
+    let breath = |p: f32| 0.5 - 0.5 * libm::cosf(tau * p);
     scalar(
         a,
         clip,
@@ -1013,7 +1019,7 @@ fn idle_clip(a: &mut Author, b: &Bones, rig: &ClipRig) {
         a,
         clip,
         TrackTarget::BoneY(b.cape_target),
-        &sample(IDLE_MS, 100, |p| 0.6 * (tau * p).sin()),
+        &sample(IDLE_MS, 100, |p| 0.6 * libm::sinf(tau * p)),
     );
     let times: Vec<i64> = (0..=IDLE_MS / 100).map(|i| i * 100).collect();
     deform_keys(

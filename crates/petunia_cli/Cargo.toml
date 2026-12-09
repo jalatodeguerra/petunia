@@ -31,3 +31,4 @@ gif = "0.14"
 # The gate demo character (tests/common/gate.rs) is authored with commands and automatic weights.
 petunia_weights = { path = "../petunia_weights" }
 glam.workspace = true
+libm.workspace = true
