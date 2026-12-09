@@ -56,3 +56,7 @@ required-features = ["windowed"]
 [[example]]
 name = "clip_blend"
 required-features = ["windowed"]
+
+[[example]]
+name = "gate"
+required-features = ["windowed"]

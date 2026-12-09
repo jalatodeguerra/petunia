@@ -33,6 +33,8 @@ struct Fixture {
     clips: Vec<CompiledClip>,
     clip_ids: Vec<u64>,
     scenarios: Vec<Scenario>,
+    /// A rig file made elsewhere (the gate demo's export) instead of one built from `rig`.
+    json: Option<String>,
 }
 
 fn tr(x: f32, y: f32, rot: f32) -> Transform2D {
@@ -181,6 +183,7 @@ fn finish(
         clips,
         clip_ids,
         scenarios,
+        json: None,
     }
 }
 
@@ -793,6 +796,55 @@ fn constraints_masks() -> Fixture {
     finish("constraints_masks", &mut b, vec![wave, idle], scenarios)
 }
 
+// ------------------------------------------------------------------ rig 4
+
+/// The P2 gate character (`examples/p2-gate`, exported to `examples/godot-demo/assets/gate.json`
+/// by `cargo run -p petunia_cli --example gen_gate`): a mesh-deformed character with two
+/// outfits, IK legs, a FABRIK cape, clipping, cels, events, a walk and an idle clip. The fixture
+/// is the real export, so the same file is what the demos play.
+fn gate() -> Fixture {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/godot-demo/assets/gate.json");
+    let json = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}; run the gen_gate example", path.display()));
+    let (rig, clips) = v2::load_json(&json).unwrap();
+    // Event times are 100 ms and 500 ms into the walk: no sample time lands on one.
+    let times: Vec<f64> = (0..10).map(|i| i as f64 * 0.11).collect();
+    let idle_times: Vec<f64> = (0..8).map(|i| i as f64 * 0.17).collect();
+    let walk = [track("walk")];
+    let idle = [track("idle")];
+    let scenarios = vec![
+        scenario("casual_walk", &["casual"], [1.0, 1.0], &walk, &times),
+        scenario("armor_walk", &["armor"], [1.0, 1.0], &walk, &times),
+        scenario("casual_idle", &["casual"], [1.0, 1.0], &idle, &idle_times),
+        scenario("armor_idle", &["armor"], [1.0, 1.0], &idle, &idle_times),
+        // Legs walk while the upper body (spine, head, arms, cape) idles at half weight.
+        scenario(
+            "armor_walk_idle_upper",
+            &["armor"],
+            [1.0, 1.0],
+            &[track("walk"), masked("idle", "upper", 0.5)],
+            &times,
+        ),
+        scenario(
+            "casual_idle_legs_walk",
+            &["casual"],
+            [1.0, 1.0],
+            &[track("idle"), masked("walk", "legs", 1.0)],
+            &times,
+        ),
+        scenario("armor_walk_flipped", &["armor"], [-1.0, 1.0], &walk, &times),
+    ];
+    Fixture {
+        name: "gate",
+        rig,
+        clips,
+        clip_ids: Vec::new(),
+        scenarios,
+        json: Some(json),
+    }
+}
+
 // ------------------------------------------------------------------ files
 
 fn atlas_for(rig: &CompiledRig) -> Atlas {
@@ -840,6 +892,9 @@ fn region_sizes(atlas: &Atlas) -> Vec<[f32; 2]> {
 }
 
 fn rig_json(f: &Fixture) -> String {
+    if let Some(json) = &f.json {
+        return json.clone();
+    }
     let file =
         v2::to_runtime_file_with_clip_ids(&f.rig, &f.clips, &f.clip_ids, atlas_for(&f.rig), true);
     let mut s = v2::to_json(&file);
@@ -874,7 +929,7 @@ fn generate(f: &Fixture) -> GoldenSet {
     let mut scenarios = f.scenarios.clone();
     // The goldens come from the file's rig (what runtimes will load), not the in-memory one.
     let loaded = v2::load_json(&rig_json(f)).unwrap();
-    let sizes = region_sizes(&atlas_for(&f.rig));
+    let sizes = region_sizes(&v2::parse_json(&rig_json(f)).unwrap().atlas);
     for sc in &mut scenarios {
         sc.frames = run_scenario(&loaded.0, &loaded.1, sc, &sizes).unwrap();
     }
@@ -887,7 +942,12 @@ fn generate(f: &Fixture) -> GoldenSet {
 }
 
 fn fixtures() -> Vec<Fixture> {
-    vec![mesh_skins(), clip_groups_events(), constraints_masks()]
+    vec![
+        mesh_skins(),
+        clip_groups_events(),
+        constraints_masks(),
+        gate(),
+    ]
 }
 
 #[test]
@@ -964,6 +1024,27 @@ fn fixtures_exercise_the_advertised_features() {
     let cm = rig("constraints_masks");
     assert_eq!(cm.constraints.len(), 3);
     assert_eq!(cm.masks.len(), 2);
+    let gate = rig("gate");
+    assert_eq!(gate.skins.len(), 2);
+    assert_eq!(gate.masks.len(), 2);
+    assert_eq!(gate.constraints.len(), 3);
+    assert!(
+        gate.skins
+            .iter()
+            .flat_map(|s| s.attachments.iter().map(|e| &e.payload))
+            .filter(|a| matches!(&a.kind, CompiledAttachmentKind::Mesh(m) if m.is_weighted()))
+            .count()
+            >= 4
+    );
+    assert!(gate.slots.iter().any(|s| s.clip_to_below));
+    assert!(all[3].clips.iter().any(|c| !c.deform_tracks.is_empty()));
+    let gate_events: usize = generate(&all[3])
+        .scenarios
+        .iter()
+        .flat_map(|s| &s.frames)
+        .map(|f| f.events.len())
+        .sum();
+    assert!(gate_events >= 3, "gate events fired: {gate_events}");
     // Every scenario has events or poses to compare, and the ones with events do fire them.
     let fired: usize = generate(&all[1])
         .scenarios

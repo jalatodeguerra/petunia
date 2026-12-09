@@ -1,0 +1,151 @@
+(
+    schema_version: 2,
+    settings: (
+        name: "p2 gate",
+        project_type: TwoD,
+        pixel_mode: true,
+        default_fps: 12.0,
+        palettes: [
+            (
+                name: "Pip",
+                entries: [
+                    (
+                        color: (31, 24, 40, 255),
+                        name: Some("outline"),
+                    ),
+                    (
+                        color: (244, 200, 160, 255),
+                        name: Some("skin"),
+                    ),
+                    (
+                        color: (214, 156, 122, 255),
+                        name: Some("skin shade"),
+                    ),
+                    (
+                        color: (128, 58, 48, 255),
+                        name: Some("hair"),
+                    ),
+                    (
+                        color: (236, 176, 62, 255),
+                        name: Some("mustard"),
+                    ),
+                    (
+                        color: (58, 118, 132, 255),
+                        name: Some("teal"),
+                    ),
+                    (
+                        color: (124, 74, 54, 255),
+                        name: Some("leather"),
+                    ),
+                    (
+                        color: (222, 84, 90, 255),
+                        name: Some("coral"),
+                    ),
+                    (
+                        color: (156, 176, 196, 255),
+                        name: Some("steel"),
+                    ),
+                    (
+                        color: (214, 228, 240, 255),
+                        name: Some("steel light"),
+                    ),
+                    (
+                        color: (96, 114, 144, 255),
+                        name: Some("steel dark"),
+                    ),
+                    (
+                        color: (240, 200, 84, 255),
+                        name: Some("gold"),
+                    ),
+                    (
+                        color: (62, 78, 168, 255),
+                        name: Some("cape"),
+                    ),
+                ],
+            ),
+        ],
+    ),
+    assets: {
+        "07c2574ec72145d0": (
+            path: "assets/face1.png",
+        ),
+        "19a46d90b5b2fd3f": (
+            path: "assets/armor_shin_back.png",
+        ),
+        "2bfaa183132e9434": (
+            path: "assets/armor_thigh_back.png",
+        ),
+        "520120404bc50f71": (
+            path: "assets/casual_cape.png",
+        ),
+        "5c7edcd8dc671123": (
+            path: "assets/face0.png",
+        ),
+        "5cd3286cbcd7e461": (
+            path: "assets/armor_arm_back.png",
+        ),
+        "778475045ae62e45": (
+            path: "assets/casual_torso.png",
+        ),
+        "8103c3ec3a7de301": (
+            path: "assets/casual_thigh_back.png",
+        ),
+        "84cd56383721da3c": (
+            path: "assets/armor_arm_front.png",
+        ),
+        "850ad8a95c9d6d06": (
+            path: "assets/armor_cape.png",
+        ),
+        "9e56b55db3116a54": (
+            path: "assets/armor_shin_front.png",
+        ),
+        "ab29bccffd001d57": (
+            path: "assets/casual_thigh_front.png",
+        ),
+        "b0538996760f5541": (
+            path: "assets/head.png",
+        ),
+        "b49d7a3a89a8d161": (
+            path: "assets/casual_foot_front.png",
+        ),
+        "b7110cbc86e478a2": (
+            path: "assets/armor_foot_front.png",
+        ),
+        "bc011c4915f99b40": (
+            path: "assets/armor_foot_back.png",
+        ),
+        "d007e826bdbc1645": (
+            path: "assets/casual_shin_back.png",
+        ),
+        "d3af489324dbb559": (
+            path: "assets/armor_torso.png",
+        ),
+        "d547fdd623c68674": (
+            path: "assets/armor_head_gear.png",
+        ),
+        "d7b598dbda18999a": (
+            path: "assets/casual_foot_back.png",
+        ),
+        "d86720264ad5519e": (
+            path: "assets/torso_shade.png",
+        ),
+        "e7f65a415d2c98dd": (
+            path: "assets/armor_thigh_front.png",
+        ),
+        "ec5a62765802850f": (
+            path: "assets/casual_head_gear.png",
+        ),
+        "f55694851a759ed4": (
+            path: "assets/face2.png",
+        ),
+        "f76e1c91563660ee": (
+            path: "assets/casual_arm_back.png",
+        ),
+        "fa0efaa59f9be609": (
+            path: "assets/casual_shin_front.png",
+        ),
+        "fd24e59791245084": (
+            path: "assets/casual_arm_front.png",
+        ),
+    },
+)

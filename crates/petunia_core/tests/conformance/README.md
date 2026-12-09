@@ -9,7 +9,7 @@ event timing) shows up as a diff against core.
 
 | File | What it is |
 |------|------------|
-| `<rig>.json` | Runtime file (format v2.2, with the hot-reload `ids` table). The atlas page `conformance.atlas.png` is a placeholder: no image ships, only poses are compared. |
+| `<rig>.json` | Runtime file (format v2.2, with the hot-reload `ids` table). The atlas page `conformance.atlas.png` is a placeholder: no image ships, only poses are compared. (`gate.json` is the exception: it is the demo's real export, with its real atlas.) |
 | `<rig>.golden.json` | A `petunia_core::conformance::GoldenSet`: scenarios (inputs) and the expected `frames` per scenario time. |
 | `../conformance_gen.rs` | Builds the rigs from authoring data, writes the files and checks them. |
 
@@ -24,6 +24,12 @@ Rigs:
   tracks, a mirrored instance.
 - `constraints_masks`: two-bone IK, FABRIK and transform constraints with keyed mix channels, a
   skinned mesh on the IK chain, bone masks `arm` and `tail`, masked and additive mix tracks.
+- `gate`: the P2 gate character (`examples/p2-gate`): skins `casual` and `armor` swapping weighted
+  torso and cape meshes (with a deform track) and the limb sprites, a cel sequence, a clipping
+  layer, two-bone IK legs and a FABRIK cape, `footstep` events, bone masks `upper` and `legs`,
+  walk and idle clips. It is a byte copy of `examples/godot-demo/assets/gate.json`, so its
+  regions are trimmed like a real export (runtimes compare quads at the original size, see the
+  Godot test). Regenerate it with `cargo run -p petunia_cli --example gen_gate`, then bless.
 
 ## Golden schema (`schema: 1`)
 

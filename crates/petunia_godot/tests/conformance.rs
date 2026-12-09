@@ -11,7 +11,12 @@ use petunia_godot::convert::{from_godot_2d_point, to_core_mat6};
 use petunia_godot::draw::{DrawPlan, DrawPrim, DrawUnit, bone_transform, build_draw_plan};
 use petunia_godot::player::Player;
 
-const RIGS: [&str; 3] = ["mesh_skins", "clip_groups_events", "constraints_masks"];
+const RIGS: [&str; 4] = [
+    "mesh_skins",
+    "clip_groups_events",
+    "constraints_masks",
+    "gate",
+];
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../petunia_core/tests/conformance")
@@ -67,7 +72,12 @@ fn run(p: &mut Player, sc: &Scenario) -> Vec<Frame> {
         f.mesh_vertices.sort_by_key(|m| m.slot);
         for prim in plan.prims() {
             if let DrawPrim::Quad(q) = prim {
-                let [x, y, w, h] = q.dst;
+                // The quad is the stored (trimmed) rect; the golden has the original image's
+                // corners, so undo the trim.
+                let r = p.atlas.region(q.region).expect("drawn region exists");
+                let [x, y, _, _] = q.dst;
+                let (x, y) = (x - r.trim[0] as f32, y - r.trim[1] as f32);
+                let (w, h) = (r.original[0] as f32, r.original[1] as f32);
                 let pt = |px: f32, py: f32| from_godot_2d_point(q.xf.apply([px, py]));
                 f.sprites.push(SpriteOut {
                     slot: q.slot,
