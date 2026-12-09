@@ -83,6 +83,7 @@ fn apply_revert_round_trip_every_command() {
                     project_type: ProjectType::Mixed,
                     pixel_mode: true,
                     default_fps: 30.0,
+                    palettes: Vec::new(),
                 },
             },
         ),
@@ -722,6 +723,7 @@ fn rejects_non_finite() {
         Command::SetProjectSettings {
             settings: ProjectSettings {
                 default_fps: nan,
+                palettes: Vec::new(),
                 ..Default::default()
             },
         },

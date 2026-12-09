@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { MeshViewModel } from "./mesh-api";
+import type { PanelAction, PanelsView } from "./panel-types";
+import type { PaintView } from "./paint-api";
 
 export interface Mods {
   ctrl: boolean;
@@ -27,7 +30,9 @@ export type WireEvent =
   | { type: "button"; button: MouseButton; pressed: boolean; x: number; y: number; mods: Mods }
   | { type: "wheel"; amount: number; x: number; y: number }
   | { type: "pointer_gone" }
-  | { type: "focus_lost" };
+  | { type: "focus_lost" }
+  /** Pen pressure (0..1) of the pointer events that follow; a mouse is 1. */
+  | { type: "pressure"; value: number };
 
 export type InheritName =
   | "normal"
@@ -149,6 +154,10 @@ export interface SpriteView {
   opacity: number;
   color: [number, number, number];
   blend: "normal" | "additive" | "multiply" | "screen";
+  /** Slot ID of the layer this one is clipped to (drawn only where that layer has alpha). */
+  clipBase?: string | null;
+  /** Drawn cels: `image` is `raster:<id>` and the pixels come from paint tile payloads. */
+  raster?: { id: string; epoch: number; origin: [number, number] } | null;
 }
 export interface ThumbView {
   /** Asset ID; the pixels come from the `petunia` URI scheme. */
@@ -157,6 +166,8 @@ export interface ThumbView {
   uv: [number, number, number, number];
   w: number;
   h: number;
+  /** Drawn cels: top-left of the region in cel pixels (`uv` is unused). */
+  raster?: [number, number] | null;
 }
 export interface DopeKeyView {
   /** Exact time in ticks. */
@@ -170,7 +181,7 @@ export interface DopeKeyView {
   /** Implied first cel of a layer with no cel keys; not selectable. */
   synthetic: boolean;
 }
-export type DopeRowKind = "summary" | "group" | "layer" | "section" | "bone" | "channel";
+export type DopeRowKind = "summary" | "group" | "layer" | "section" | "bone" | "channel" | "events" | "draworder";
 export interface DopeRowView {
   /** "sum", "g:<id>", "l:<id>", "b:<id>" or "c:<bone>:<channel>". */
   id: string;
@@ -213,7 +224,7 @@ export interface OnionFrame {
   offset: number;
   sprites: SpriteView[];
 }
-export type EditorMode = "setup" | "animate";
+export type EditorMode = "setup" | "animate" | "paint";
 export type JumpTarget = "start" | "end" | "prev_key" | "next_key";
 export interface ModalView {
   op: "grab" | "rotate" | "scale";
@@ -260,6 +271,12 @@ export interface ViewModel {
   sources: SourceView[];
   /** Which canvas point imports put on the bone origin. */
   importOrigin: ImportOrigin;
+  /** Skinned meshes, mesh edit and weight overlays, hitboxes and the mesh panel. */
+  mesh: MeshViewModel;
+  /** Graph editor, skins, events, constraints, masks, mix tracks, bone collections. */
+  panels: PanelsView;
+  /** Paint tool, colours, palettes, stroke target and selection. */
+  paint: PaintView;
 }
 
 export interface RecoveryView {
@@ -338,7 +355,7 @@ export function inTauri(): boolean {
 
 // All commands go through one chain so they reach Rust (and resolve) in call order.
 let chain: Promise<unknown> = Promise.resolve();
-function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+export function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const p = chain.then(() => invoke<T>(cmd, args));
   chain = p.catch(() => undefined);
   return p;
@@ -421,6 +438,8 @@ export const api = {
   setSourceLive: (path: string, live: boolean) => call<ViewModel>("set_source_live", { path, live }),
   reloadSource: (path: string) => call<ViewModel>("reload_source", { path }),
   rescanSources: () => call<ViewModel>("rescan_sources"),
+  /** One P2 panel action (graph editor, skins, events, constraints, masks, mix, collections). */
+  panelAction: (action: PanelAction) => call<ViewModel>("panel_action", { action }),
   resolveRecovery: (accept: boolean, keep: boolean) => call<ViewModel>("resolve_recovery", { accept, keep }),
   /** The shell pushes a new view when a live reload, autosave or other background work changed it. */
   onViewUpdated: (handler: (v: ViewModel) => void) => listen<ViewModel>("view-updated", (e) => handler(e.payload)),

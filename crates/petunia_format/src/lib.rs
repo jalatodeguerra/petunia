@@ -9,6 +9,7 @@
 
 pub mod error;
 pub mod hash;
+pub mod image_png;
 pub mod journal;
 pub mod migrate;
 pub mod project;
@@ -23,7 +24,7 @@ pub use journal::{
 pub use project::{
     LoadIssue, LoadIssueKind, LoadOptions, LoadReport, LoadedProject, SaveReport,
     discard_duplicate_file, hash_project_files, load_project, load_project_raw, load_project_with,
-    normalize_asset_path, save_project, slugify,
+    normalize_asset_path, render_images, save_project, slugify,
 };
 pub use view_state::{
     ExportSettings, ImportOrigin, Selection, SourceLink, ViewState, load_view_state,

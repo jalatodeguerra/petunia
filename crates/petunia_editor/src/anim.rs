@@ -25,6 +25,8 @@ pub enum EditorMode {
     Setup,
     /// Edits the pose at the playhead of the active clip.
     Animate,
+    /// Draws on the selected layer's cel at the playhead (see `paint_mode`).
+    Paint,
 }
 
 impl EditorMode {
@@ -32,8 +34,14 @@ impl EditorMode {
         match s {
             "setup" => Some(Self::Setup),
             "animate" => Some(Self::Animate),
+            "paint" => Some(Self::Paint),
             _ => None,
         }
+    }
+
+    /// Modes with a timeline: the playhead moves and the evaluated clip is shown.
+    pub fn has_playhead(self) -> bool {
+        matches!(self, Self::Animate | Self::Paint)
     }
 }
 

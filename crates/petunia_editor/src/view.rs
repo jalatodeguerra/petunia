@@ -322,6 +322,12 @@ pub struct ViewModel {
     pub sources: Vec<crate::io::SourceView>,
     /// Where imports put the bone origin (a per-user preference).
     pub import_origin: petunia_import::ImportOrigin,
+    /// Skinned meshes, the mesh edit and weight overlays, hitboxes and the mesh panel.
+    pub mesh: crate::mesh_view::MeshViewModel,
+    /// Graph editor, skins, events, constraints, masks, mix tracks and bone collections.
+    pub panels: crate::panels::PanelsView,
+    /// Paint tool, colours, palettes, the stroke target and the selection.
+    pub paint: crate::paint_mode::PaintView,
 }
 
 fn arr(v: Vec2) -> [f32; 2] {
@@ -549,6 +555,9 @@ pub fn build_view(editor: &Editor) -> ViewModel {
         sprites = build_sprites(editor, &frame);
         constraints = constraint_views(sk, editor);
         for (&id, pose) in &frame.world {
+            if crate::rigging::bone_hidden(sk, id) {
+                continue;
+            }
             let Some((head, tail)) = bone_segment(sk, pose, id) else {
                 continue;
             };
@@ -620,6 +629,9 @@ pub fn build_view(editor: &Editor) -> ViewModel {
         recovery: editor.recovery_view(),
         sources: editor.sources_view(),
         import_origin: editor.io.import_origin,
+        mesh: crate::mesh_view::build_mesh_view(editor, &frame),
+        panels: crate::panels::panels_view(editor),
+        paint: crate::paint_mode::paint_view(editor),
     }
 }
 

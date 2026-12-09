@@ -3,6 +3,7 @@
 // ImageBitmap, so each image is fetched and decoded once. Editor-side cache only, never saved.
 import { convertFileSrc } from "@tauri-apps/api/core";
 import * as THREE from "three";
+import { rasterStore, type RasterCanvas } from "./raster-store";
 
 interface Entry {
   bitmap: ImageBitmap | null;
@@ -11,10 +12,20 @@ interface Entry {
   failed: boolean;
 }
 
+/** Something a thumbnail can be drawn from: a decoded PNG or the canvas copy of a drawn cel. */
+export type Bitmap = ImageBitmap | RasterCanvas;
+
 export class ImageCache {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
   private epoch = -1;
+
+  constructor() {
+    // Drawn cels settle (a stroke ends, undo): thumbnails drawn from them refresh like a loaded image.
+    rasterStore.onChange(() => {
+      for (const l of this.listeners) l();
+    });
+  }
 
   /** The webview drops everything when the set of image files may have changed. */
   setEpoch(epoch: number): void {
@@ -57,7 +68,8 @@ export class ImageCache {
   }
 
   /** The decoded image, or null while it loads (or if it failed). */
-  bitmap(image: string): ImageBitmap | null {
+  bitmap(image: string): Bitmap | null {
+    if (image.startsWith("raster:")) return rasterStore.canvas(image.slice(7));
     return this.entry(image).bitmap;
   }
 

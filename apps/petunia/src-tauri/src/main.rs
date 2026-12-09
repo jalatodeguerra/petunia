@@ -8,6 +8,9 @@
 
 mod commands;
 mod dope_commands;
+mod mesh_commands;
+mod paint_commands;
+mod panel_commands;
 
 use std::sync::Mutex;
 
@@ -113,6 +116,7 @@ fn main() {
             dope_commands::new_group,
             dope_commands::ungroup,
             dope_commands::set_onion,
+            panel_commands::panel_action,
             commands::import_file,
             commands::export_settings,
             commands::set_import_origin,
@@ -121,6 +125,45 @@ fn main() {
             commands::reload_source,
             commands::rescan_sources,
             commands::resolve_recovery,
+            mesh_commands::mesh_set_mode,
+            mesh_commands::mesh_convert,
+            mesh_commands::mesh_set_generate,
+            mesh_commands::mesh_retriangulate,
+            mesh_commands::mesh_delete_vertices,
+            mesh_commands::mesh_select,
+            mesh_commands::mesh_bind,
+            mesh_commands::mesh_auto_weights,
+            mesh_commands::mesh_set_auto_options,
+            mesh_commands::mesh_reset_weights,
+            mesh_commands::mesh_set_brush,
+            mesh_commands::mesh_toggle_lock,
+            mesh_commands::mesh_hitbox_start,
+            mesh_commands::mesh_hitbox_finish,
+            mesh_commands::mesh_hitbox_cancel,
+            mesh_commands::mesh_hitbox_select,
+            mesh_commands::mesh_hitbox_delete,
+            mesh_commands::mesh_show_hitboxes,
+            paint_commands::paint_begin,
+            paint_commands::paint_points,
+            paint_commands::paint_end,
+            paint_commands::paint_cancel,
+            paint_commands::paint_image,
+            paint_commands::paint_convert,
+            paint_commands::paint_set_tool,
+            paint_commands::paint_set_option,
+            paint_commands::paint_set_color,
+            paint_commands::paint_swap_colors,
+            paint_commands::paint_default_colors,
+            paint_commands::paint_deselect,
+            paint_commands::palette_select,
+            paint_commands::palette_new,
+            paint_commands::palette_remove,
+            paint_commands::palette_rename,
+            paint_commands::palette_add_color,
+            paint_commands::palette_remove_color,
+            paint_commands::palette_pick,
+            paint_commands::palette_import,
+            paint_commands::palette_export,
         ])
         .setup(|app| {
             use tauri::Manager;

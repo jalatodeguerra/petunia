@@ -6,11 +6,14 @@
 import * as THREE from "three";
 import type { SpriteView } from "../api";
 import { imageCache } from "./imagecache";
+import { rasterStore } from "./raster-store";
 import { snapMatrix } from "./pixel";
 
 interface Item {
   mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   geomSig: string;
+  /** Stencil mask of the clip base, drawn right before this (clipped) layer. */
+  mask?: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
 }
 
 /** Sprites sit above the grid (z 0) and below the bones (z >= 0.1). */
@@ -56,8 +59,13 @@ export class SpriteLayer {
     const seen = new Set<string>();
     const base = style.renderBase ?? 0;
     sprites.forEach((s, i) => {
-      const tex = imageCache.texture(s.image);
+      // Drawn cels come from the raster store (pixels patched by tile payloads), other sprites from PNGs.
+      const raster = s.raster ?? null;
+      if (raster) rasterStore.ensure(raster.id, raster.epoch);
+      const tex = raster ? rasterStore.texture(raster.id) : imageCache.texture(s.image);
       if (!tex) return;
+      const rect = (raster && rasterStore.rect(raster.id, raster.origin)) || s.rect;
+      const uv = raster ? ([0, 0, 1, 1] as SpriteView["uv"]) : s.uv;
       seen.add(s.slot);
       let item = this.items.get(s.slot);
       if (!item) {
@@ -70,11 +78,11 @@ export class SpriteLayer {
         this.group.add(item.mesh);
       }
       const { mesh } = item;
-      const sig = `${s.rect.join(",")}|${s.uv.join(",")}`;
+      const sig = `${rect.join(",")}|${uv.join(",")}`;
       if (sig !== item.geomSig) {
         item.geomSig = sig;
         mesh.geometry.dispose();
-        mesh.geometry = quad(s.rect, s.uv);
+        mesh.geometry = quad(rect, uv);
       }
       const m = mesh.material;
       if (m.map !== tex) {
@@ -103,13 +111,71 @@ export class SpriteLayer {
       mesh.matrixWorldNeedsUpdate = true;
       mesh.renderOrder = base + i;
     });
+    this.applyClipping(sprites);
     for (const [slot, item] of this.items) {
       if (seen.has(slot)) continue;
       this.group.remove(item.mesh);
       item.mesh.geometry.dispose();
       item.mesh.material.dispose();
+      this.removeMask(item);
       this.items.delete(slot);
     }
+  }
+
+  /**
+   * Clipping layers draw only where their base layer has alpha: a stencil mask of the base (its
+   * alpha-tested silhouette) is written right before the clipped layer, which then tests for it.
+   * A clipped layer whose base is not drawn (hidden, empty) is not drawn either.
+   */
+  private applyClipping(sprites: SpriteView[]): void {
+    const index = new Map(sprites.map((s, i) => [s.slot, i] as const));
+    sprites.forEach((s) => {
+      const item = this.items.get(s.slot);
+      if (!item) return;
+      const m = item.mesh.material;
+      const baseIdx = s.clipBase ? index.get(s.clipBase) : undefined;
+      const base = baseIdx === undefined || !s.clipBase ? undefined : this.items.get(s.clipBase);
+      if (!s.clipBase || !base || baseIdx === undefined) {
+        item.mesh.visible = !s.clipBase;
+        m.stencilWrite = false;
+        this.removeMask(item);
+        return;
+      }
+      item.mesh.visible = true;
+      const ref = (baseIdx % 254) + 1;
+      if (!item.mask) {
+        const mat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false, alphaTest: 0.01, side: THREE.DoubleSide });
+        mat.stencilWrite = true;
+        mat.stencilFunc = THREE.AlwaysStencilFunc;
+        mat.stencilZPass = THREE.ReplaceStencilOp;
+        item.mask = new THREE.Mesh(base.mesh.geometry, mat);
+        item.mask.matrixAutoUpdate = false;
+        item.mask.frustumCulled = false;
+        this.group.add(item.mask);
+      }
+      const mask = item.mask;
+      mask.geometry = base.mesh.geometry;
+      if (mask.material.map !== base.mesh.material.map) {
+        mask.material.map = base.mesh.material.map;
+        mask.material.needsUpdate = true;
+      }
+      mask.material.stencilRef = ref;
+      mask.matrix.copy(base.mesh.matrix);
+      mask.matrixWorldNeedsUpdate = true;
+      mask.renderOrder = item.mesh.renderOrder - 0.5;
+      m.stencilWrite = true;
+      m.stencilWriteMask = 0x00;
+      m.stencilFunc = THREE.EqualStencilFunc;
+      m.stencilRef = ref;
+      m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp;
+    });
+  }
+
+  private removeMask(item: Item): void {
+    if (!item.mask) return;
+    this.group.remove(item.mask);
+    item.mask.material.dispose();
+    item.mask = undefined;
   }
 
   private makeGhost(mat: THREE.MeshBasicMaterial): void {
@@ -127,6 +193,7 @@ export class SpriteLayer {
     for (const item of this.items.values()) {
       item.mesh.geometry.dispose();
       item.mesh.material.dispose();
+      this.removeMask(item);
     }
     this.items.clear();
   }

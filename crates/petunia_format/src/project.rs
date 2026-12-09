@@ -6,21 +6,21 @@
 //! ├── skeletons/<slug>-<8hex>.ron    (schema_version, id, skeleton)
 //! ├── clips/<slug>-<8hex>.ron        (schema_version, id, clip)
 //! ├── assets/...                     user art; not touched by save
-//! │   └── images/<16hex>.ron         drawn raster images (P0 storage, see below)
+//! │   └── images/<layer>/<16hex>.png drawn cels, one PNG each (see [`crate::image_png`])
 //! └── .petunia/                      per-user state, journal, blobs
 //! ```
 //!
-//! **Raster images (P0).** One RON file per `ImageId` at
-//! `assets/images/<16-hex-id>.ron` holding `(schema_version, id, tiles)`; each
-//! tile is `(x, y, data)` with `data` the RGBA8 bytes as lowercase hex (an
-//! empty string means a fully transparent tile). Tiles are in `TileCoord`
-//! order, so the output is deterministic. PNG storage can replace this later
-//! behind a schema bump.
+//! **Raster images.** Each drawn cel is one PNG at `assets/images/<layer>/<16-hex-id>.png`, where
+//! `<layer>` is the slug of the name of the layer whose cel shows it (`unassigned` when no
+//! cel does). The PNG covers the image's tile box and carries its ID and tile origin in `tEXt`
+//! chunks (see [`crate::image_png`]). Older projects stored images as
+//! `assets/images/<16-hex-id>.ron` (tiles as hex); those still load and are replaced by PNGs
+//! on the next save.
 //!
 //! File names are never authoritative: the loader scans the directories and
 //! reads IDs from inside each file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
 use crate::hash::Fnv64;
+use crate::image_png::{Decoded, decode_image_png, encode_image_png, peek_image_png_id};
 use crate::migrate::{FileKind, MIGRATIONS, Versioned, parse_versioned};
 use crate::ron_io::to_canonical_string;
 
@@ -471,6 +472,41 @@ pub fn load_project_with(dir: &Path, opts: LoadOptions) -> Result<LoadedProject,
         doc.images.insert(f.id, image);
     }
 
+    for rel in list_image_pngs(dir) {
+        let path = dir.join(&rel);
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                cx.issue(LoadIssueKind::Io, Some(&rel), format!("cannot read: {e}"));
+                continue;
+            }
+        };
+        match decode_image_png(&bytes) {
+            Ok(Decoded::Foreign) => {}
+            Ok(Decoded::Image(id, image)) => {
+                if let Some(first) = img_files.get(&id) {
+                    if first.ends_with(".ron") {
+                        // A PNG is the current format and wins over a legacy RON file with the
+                        // same id; the stale RON is removed on the next save.
+                    } else {
+                        let msg = format!(
+                            "duplicate image id {id}: already defined in {first}; this file was skipped"
+                        );
+                        cx.issue(LoadIssueKind::DuplicateId, Some(&rel), msg);
+                        continue;
+                    }
+                }
+                img_files.insert(id, rel);
+                doc.images.insert(id, image);
+            }
+            Err(e) => cx.issue(
+                LoadIssueKind::BadTile,
+                Some(&rel),
+                format!("drawn image PNG is damaged ({e}); skipped"),
+            ),
+        }
+    }
+
     // asset paths
     let ids: Vec<AssetId> = doc.assets.keys().copied().collect();
     for id in ids {
@@ -571,16 +607,6 @@ fn decode_image(cx: &mut Ctx<'_>, rel: &str, tiles: Vec<TileEntry>) -> RasterIma
     image
 }
 
-pub(crate) fn encode_hex(bytes: &[u8]) -> String {
-    const H: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(H[(b >> 4) as usize] as char);
-        s.push(H[(b & 15) as usize] as char);
-    }
-    s
-}
-
 pub(crate) fn decode_hex(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
     if b.len() % 2 != 0 {
@@ -664,30 +690,87 @@ pub fn render_project(doc: &Document) -> Result<Vec<(String, String)>, FormatErr
         };
         files.push((rel, ser(to_canonical_string(&f))?));
     }
-    for (id, img) in &doc.images {
-        let rel = format!("{IMAGE_DIR}/{}.ron", full_hex(*id));
-        let tiles = img
-            .tiles
-            .iter()
-            .map(|(c, d)| TileEntry {
-                x: c.x,
-                y: c.y,
-                data: if d.0.iter().all(|&b| b == 0) {
-                    String::new()
-                } else {
-                    encode_hex(&d.0)
-                },
-            })
-            .collect();
-        let f = ImageFile {
-            schema_version: doc.schema_version,
-            id: *id,
-            tiles,
-        };
-        files.push((rel, ser(to_canonical_string(&f))?));
-    }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
+}
+
+/// Project-relative folder (under [`IMAGE_DIR`]) of every drawn image: the slug of the name of the
+/// first layer (in ID order) whose cel shows it.
+fn image_folders(doc: &Document) -> BTreeMap<ImageId, String> {
+    use petunia_core::skeleton::{Attachment, CelSource};
+    let mut out = BTreeMap::new();
+    for sk in doc.skeletons.values() {
+        for skin in sk.skins.values() {
+            for ((slot, _), att) in &skin.attachments {
+                let Attachment::Sequence { cels, .. } = att else {
+                    continue;
+                };
+                let name = sk.slots.get(slot).map(|s| s.name.as_str()).unwrap_or("");
+                for cel in cels.values() {
+                    if let CelSource::Raster(img) = cel.source {
+                        out.entry(img).or_insert_with(|| slugify(name));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The PNG files of every drawn image, `(relative path, bytes)`, sorted by path.
+pub fn render_images(doc: &Document) -> Result<Vec<(String, Vec<u8>)>, FormatError> {
+    let folders = image_folders(doc);
+    let mut out = Vec::new();
+    for (id, img) in &doc.images {
+        let folder = folders.get(id).map(String::as_str).unwrap_or("unassigned");
+        let rel = format!("{IMAGE_DIR}/{folder}/{}.png", full_hex(*id));
+        out.push((
+            rel,
+            encode_image_png(*id, img).map_err(FormatError::Serialize)?,
+        ));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Every `.png` under `assets/images` (at most two folder levels), project-relative, sorted.
+fn list_image_pngs(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, rel: &str, depth: u32, out: &mut Vec<String>) {
+        let Ok(rd) = fs::read_dir(base.join(rel)) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
+            let Ok(t) = e.file_type() else { continue };
+            let child = format!("{rel}/{name}");
+            if t.is_file() && name.ends_with(".png") {
+                out.push(child);
+            } else if t.is_dir() && depth < 2 {
+                walk(base, &child, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, IMAGE_DIR, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// `<IMAGE_DIR>/<slug>/<16hex>.png` where the name is the embedded id.
+fn is_canonical_image_path(rel: &str, id: u64) -> bool {
+    let Some(rest) = rel
+        .strip_prefix(IMAGE_DIR)
+        .and_then(|r| r.strip_prefix('/'))
+    else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let (Some(folder), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !folder.is_empty() && name == format!("{id:016x}.png")
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FormatError> {
@@ -747,6 +830,24 @@ fn scan_entity_files(dir: &Path) -> Vec<(String, DiskFile)> {
             out.push((rel, d));
         }
     }
+    out.extend(scan_image_pngs(dir));
+    out
+}
+
+/// Probe every PNG under the image folder: ours (`Usable(id)`), damaged (`Unusable`); a PNG that
+/// is not ours is left out entirely.
+fn scan_image_pngs(dir: &Path) -> Vec<(String, DiskFile)> {
+    let mut out = Vec::new();
+    for rel in list_image_pngs(dir) {
+        match fs::read(dir.join(&rel)) {
+            Ok(bytes) => match peek_image_png_id(&bytes) {
+                Ok(Some(id)) => out.push((rel, DiskFile::Usable(id.raw().get()))),
+                Ok(None) => {}
+                Err(e) => out.push((rel, DiskFile::Unusable(format!("damaged PNG: {e}")))),
+            },
+            Err(_) => out.push((rel, DiskFile::Unusable("unreadable".into()))),
+        }
+    }
     out
 }
 
@@ -755,7 +856,13 @@ fn duplicate_groups(scan: &[(String, DiskFile)]) -> Vec<Vec<String>> {
     let mut by_id: BTreeMap<(String, u64), Vec<String>> = BTreeMap::new();
     for (rel, d) in scan {
         if let DiskFile::Usable(id) = d {
-            let sub = rel.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string();
+            // PNGs of one image id clash wherever they sit; a PNG and a legacy RON do not (the
+            // PNG wins on load and the RON is stale).
+            let sub = if rel.ends_with(".png") {
+                "png".to_string()
+            } else {
+                rel.rsplit_once('/').map(|x| x.0).unwrap_or("").to_string()
+            };
             by_id.entry((sub, *id)).or_default().push(rel.clone());
         }
     }
@@ -765,12 +872,15 @@ fn duplicate_groups(scan: &[(String, DiskFile)]) -> Vec<Vec<String>> {
 /// Resolve a duplicate-ID conflict by setting one of the files aside. The
 /// file `rel` (project-relative, e.g. `skeletons/hero-1a2b3c4d.ron`) must
 /// currently share its ID with at least one other file; it is renamed to
-/// `<name>.ron.discarded` (never deleted, so nothing is lost; the user can
+/// `<name>.ron.discarded` (or `.png.discarded` for a drawn-image PNG; never deleted, so nothing is lost; the user can
 /// merge it by hand or delete it) and the remaining file keeps the ID.
 /// Returns the new project-relative path. Call this for every file the user
 /// does not want to keep, then `save_project` works again.
 pub fn discard_duplicate_file(dir: &Path, rel: &str) -> Result<String, FormatError> {
-    if rel.contains("..") || rel.contains('\\') || !rel.ends_with(".ron") {
+    if rel.contains("..")
+        || rel.contains('\\')
+        || !(rel.ends_with(".ron") || (rel.ends_with(".png") && rel.starts_with(IMAGE_DIR)))
+    {
         return Err(FormatError::Refused(format!(
             "{rel}: not a project entity file"
         )));
@@ -852,9 +962,10 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
             list.join("; ")
         )));
     }
+    let image_files = render_images(doc)?;
     for (rel, d) in &scan {
         if let DiskFile::Unusable(why) = d
-            && files.iter().any(|(r, _)| r == rel)
+            && (files.iter().any(|(r, _)| r == rel) || image_files.iter().any(|(r, _)| r == rel))
         {
             return Err(FormatError::Refused(format!(
                 "{rel} ({why}) would be overwritten; not overwriting"
@@ -875,8 +986,42 @@ pub fn save_project(doc: &Document, dir: &Path) -> Result<SaveReport, FormatErro
         write_atomic(&path, text.as_bytes())?;
         report.written.push(rel.clone());
     }
+    let images = image_files;
+    for (rel, bytes) in &images {
+        let path = dir.join(rel);
+        if fs::read(&path).map(|old| &old == bytes).unwrap_or(false) {
+            continue;
+        }
+        write_atomic(&path, bytes)?;
+        report.written.push(rel.clone());
+    }
+    let referenced: BTreeSet<String> = doc
+        .assets
+        .values()
+        .map(|a| normalize_asset_path(&a.path))
+        .collect();
     for (rel, d) in &scan {
-        if matches!(d, DiskFile::Usable(_)) && !files.iter().any(|(r, _)| r == rel) {
+        if !rel.ends_with(".png") || images.iter().any(|(r, _)| r == rel) {
+            continue;
+        }
+        // Only our own image PNGs at their canonical path (`<IMAGE_DIR>/<slug>/<16hex>.png`
+        // whose embedded id matches the file name) that no asset refers to are ever removed.
+        let DiskFile::Usable(id) = d else { continue };
+        if !is_canonical_image_path(rel, *id) || referenced.contains(rel) {
+            continue;
+        }
+        let path = dir.join(rel);
+        fs::remove_file(&path).map_err(|e| FormatError::io(&path, e))?;
+        report.removed.push(rel.clone());
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir(parent); // only succeeds when empty
+        }
+    }
+    for (rel, d) in &scan {
+        if rel.ends_with(".ron")
+            && matches!(d, DiskFile::Usable(_))
+            && !files.iter().any(|(r, _)| r == rel)
+        {
             let path = dir.join(rel);
             fs::remove_file(&path).map_err(|e| FormatError::io(&path, e))?;
             report.removed.push(rel.clone());
@@ -901,7 +1046,7 @@ impl LoadedProject {
 
 /// Fingerprint of the saved project files: FNV-1a 64 over the sorted
 /// relative paths and bytes of `project.ron`, `skeletons/*.ron`,
-/// `clips/*.ron` and `assets/images/*.ron`.
+/// `clips/*.ron`, `assets/images/*.ron` and the drawn-image PNGs under `assets/images/`.
 pub fn hash_project_files(dir: &Path) -> Result<u64, FormatError> {
     let mut rels: Vec<String> = Vec::new();
     if dir.join(PROJECT_FILE).is_file() {
@@ -914,6 +1059,13 @@ pub fn hash_project_files(dir: &Path) -> Result<u64, FormatError> {
                 .map(|n| format!("{sub}/{n}")),
         );
     }
+    // Only Petunia's own image PNGs: other PNGs under the folder are user art.
+    rels.extend(
+        scan_image_pngs(dir)
+            .into_iter()
+            .filter(|(_, d)| matches!(d, DiskFile::Usable(_)))
+            .map(|(rel, _)| rel),
+    );
     rels.sort();
     let mut h = Fnv64::new();
     for rel in rels {

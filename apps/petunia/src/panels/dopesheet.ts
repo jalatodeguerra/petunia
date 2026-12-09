@@ -5,7 +5,10 @@
 import type { DopeRowView, ThumbView, ViewModel } from "../api";
 import { button, el } from "../dom";
 import { icon } from "../icons";
-import { imageCache } from "../viewport/imagecache";
+import { panel } from "./bus";
+import { popup } from "./popup";
+import { imageCache, type Bitmap } from "../viewport/imagecache";
+import { rasterStore } from "../viewport/raster-store";
 import {
   RULER_H,
   ROW_H,
@@ -296,7 +299,8 @@ export class DopeSheet {
   // ----- left list -----
 
   private rowSig(r: DopeRowView): string {
-    return [r.id, r.kind, r.depth, r.name, r.detail, r.expandable, r.expanded, r.hidden, r.hiddenInherited, r.locked, r.lockedInherited, r.selected, r.opacity, r.blend, r.id === this.activeRow].join("|");
+    const x = this.v?.panels.layers[r.id];
+    return [x ? `${x.clip}${x.clipBlocked ?? ""}${x.canUp}${x.canDown}` : "", this.v?.mode ?? "", this.v?.panels.events.defs.length ?? 0,r.id, r.kind, r.depth, r.name, r.detail, r.expandable, r.expanded, r.hidden, r.hiddenInherited, r.locked, r.lockedInherited, r.selected, r.opacity, r.blend, r.id === this.activeRow].join("|");
   }
 
   private buildLeft(v: ViewModel): void {
@@ -367,8 +371,10 @@ export class DopeSheet {
     } else if (r.kind === "bone") {
       row.append(icon("bone", 13, "bonei"));
     }
-    const name = el("span", `lbl${r.kind === "group" || r.kind === "bone" ? " strong" : ""}`, r.name);
+    const name = el("span", `lbl${r.kind === "group" || r.kind === "bone" || r.kind === "events" || r.kind === "draworder" ? " strong" : ""}`, r.name);
     row.append(name);
+    if (r.kind === "events") this.eventsRowTools(row);
+    if (r.kind === "draworder") name.title = "Keys of the layer order. In Animate mode with auto-key, the up and down arrows of a layer key it here.";
     if (layerish) {
       name.title = "Double-click to rename. Drag the row to reorder.";
       name.addEventListener("dblclick", (e) => {
@@ -390,6 +396,7 @@ export class DopeSheet {
         });
         sel.addEventListener("pointerdown", (e) => e.stopPropagation());
         row.append(sel);
+        this.layerTools(row, r);
       }
       const op = el("input", "ds-op");
       op.type = "number";
@@ -411,6 +418,61 @@ export class DopeSheet {
     }
     row.addEventListener("pointerdown", (e) => this.rowDown(e, r, index));
     return row;
+  }
+
+  /** Events row: the + adds an event key at the playhead (choose which event). */
+  private eventsRowTools(row: HTMLElement): void {
+    const add = button("ibtn", "", { title: "Add an event key at the playhead (Animate mode)" });
+    add.append(icon("plus", 12));
+    add.disabled = this.v?.mode !== "animate";
+    add.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const defs = this.v?.panels.events.defs ?? [];
+      const r = add.getBoundingClientRect();
+      popup(
+        r.left,
+        r.bottom + 2,
+        "Add event key",
+        defs.length > 0
+          ? defs.map((d) => ({ label: d.name, hint: `${d.int} · ${Number(d.float.toFixed(2))}`, run: () => void panel({ type: "event_key_add", name: d.name }) }))
+          : [{ label: "No events defined (Properties, Skeleton tab)", disabled: true }],
+      );
+    });
+    row.append(add);
+  }
+
+  /** Layer rows: clip to the layer below, and move the layer up or down. */
+  private layerTools(row: HTMLElement, r: DopeRowView): void {
+    const x = this.v?.panels.layers[r.id];
+    if (!x) return;
+    const slot = r.id.slice(2);
+    const animate = this.v?.mode === "animate";
+    const clip = button(`ds-clip${x.clip ? " on" : ""}`, "", {
+      title: x.clipBlocked ?? (x.clip ? "Clipped to the layer below (click to release)" : "Clip to the layer below: drawn only where it has alpha"),
+      disabled: !x.clip && x.clipBlocked !== null,
+    });
+    clip.append(icon("clip", 12));
+    clip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void panel({ type: "layer_clip", slot, on: !x.clip });
+    });
+    // A disabled button shows no tooltip in some webviews: the wrapper carries it too.
+    const wrap = el("span", "ds-clipwrap");
+    wrap.title = clip.title;
+    wrap.append(clip);
+    const move = (name: "up" | "down", delta: number, ok: boolean) => {
+      const b = button("ds-mv", "", {
+        title: animate ? `Key the layer ${name === "up" ? "forward" : "back"} in the draw order at the playhead (auto-key)` : `Move the layer ${name === "up" ? "forward" : "back"} in its group`,
+        disabled: !ok,
+      });
+      b.append(icon(name, 11));
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void panel({ type: "layer_reorder", slot, delta });
+      });
+      return b;
+    };
+    row.append(wrap, move("up", 1, x.canUp), move("down", -1, x.canDown));
   }
 
   private startRename(r: DopeRowView, label: HTMLElement): void {
@@ -492,7 +554,8 @@ export class DopeSheet {
     for (const r of v.dope.rows) {
       const t = this.thumbs.get(r.id);
       if (!t) continue;
-      const sig = r.thumb ? `${r.thumb.image}|${r.thumb.uv.join(",")}` : "";
+      if (r.thumb?.raster) rasterStore.ensure(r.thumb.image.replace("raster:", ""), v.paint.epoch);
+      const sig = r.thumb ? `${r.thumb.image}|${r.thumb.uv.join(",")}|${r.thumb.raster ?? ""}|${rasterStore.rev(r.thumb.image.replace("raster:", ""))}` : "";
       if (sig === t.sig) continue;
       const bmp = r.thumb ? imageCache.bitmap(r.thumb.image) : null;
       if (r.thumb && !bmp) continue; // retried when the image arrives
@@ -901,8 +964,9 @@ export class DopeSheet {
       const f = keyFrame(k.t, ft);
       const x = frameCenterX(f, s);
       if (x < -10 || x > s.width + 10) continue;
-      diamond(ctx, x, y + ROW_H / 2, size, k.sel, grab !== 0 && k.sel && !copying ? 0.35 : 1);
-      if (grab !== 0 && k.sel) diamond(ctx, frameCenterX(f + grab, s), y + ROW_H / 2, size, true, 0.8);
+      const shape = r.kind === "events" ? marker : diamond;
+      shape(ctx, x, y + ROW_H / 2, size, k.sel, grab !== 0 && k.sel && !copying ? 0.35 : 1);
+      if (grab !== 0 && k.sel) shape(ctx, frameCenterX(f + grab, s), y + ROW_H / 2, size, true, 0.8);
     }
   }
 
@@ -1007,8 +1071,29 @@ function diamond(ctx: CanvasRenderingContext2D, x: number, y: number, r: number,
   ctx.globalAlpha = 1;
 }
 
+/** An event key: a flag on a pole, so events read differently from pose keys. */
+function marker(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, selected: boolean, alpha: number): void {
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = selected ? "#ffe9a8" : "#e0566a";
+  ctx.strokeStyle = selected ? "#a0701a" : "#4a1a22";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x - r, y - r - 3);
+  ctx.lineTo(x + r + 2, y - 1);
+  ctx.lineTo(x - r, y + 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x - r + 0.5, y - r - 3);
+  ctx.lineTo(x - r + 0.5, y + r + 3);
+  ctx.strokeStyle = selected ? "#ffe9a8" : "#c8c8c8";
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
 /** Draw a layer's current cel into its small canvas, scaled to fit with nearest filtering. */
-export function drawThumb(c: HTMLCanvasElement, t: ThumbView | null, bmp: ImageBitmap | null): void {
+export function drawThumb(c: HTMLCanvasElement, t: ThumbView | null, bmp: Bitmap | null): void {
   const g = c.getContext("2d");
   if (!g) return;
   g.clearRect(0, 0, c.width, c.height);
@@ -1020,8 +1105,10 @@ export function drawThumb(c: HTMLCanvasElement, t: ThumbView | null, bmp: ImageB
     }
   }
   if (!t || !bmp) return;
-  const sx = t.uv[0] * bmp.width;
-  const sy = t.uv[1] * bmp.height;
+  // Drawn cels give the region in cel pixels; the canvas copy knows which cel pixel is its top-left.
+  const origin = "origin" in bmp ? bmp.origin : undefined;
+  const sx = t.raster && origin ? t.raster[0] - origin[0] : t.uv[0] * bmp.width;
+  const sy = t.raster && origin ? t.raster[1] - origin[1] : t.uv[1] * bmp.height;
   const k = Math.min(c.width / t.w, c.height / t.h);
   const scale = k >= 1 ? Math.floor(k) : k;
   const dw = t.w * scale;

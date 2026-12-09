@@ -153,6 +153,11 @@ impl CommandHistory {
         self.tx.is_some()
     }
 
+    /// Number of undo steps available (an open transaction does not count yet).
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.tx.is_none() && !self.undo.is_empty()
     }

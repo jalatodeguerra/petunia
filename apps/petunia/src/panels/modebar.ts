@@ -18,16 +18,11 @@ function stub(cls: string, label: string, phase: string, ic?: Parameters<typeof 
   return b;
 }
 
-function readout(label: string, value: string, phase: string, cls = ""): HTMLElement {
-  const w = el("span", "readout");
-  w.title = `${label} arrives in ${phase}`;
-  w.append(el("span", "dim", label), el("span", `mono ${cls}`.trim(), value));
-  return w;
-}
-
 export class Modebar {
   private readonly tabs = new Map<Mode, HTMLButtonElement>();
   private readonly modeSpecific = el("div", "mode-controls");
+  /** Paint mode's tool options live here (panels/paint-options.ts). */
+  readonly paintHost = el("div", "paint-host");
   private readonly viewSeg = el("div", "seg");
   private readonly btn3d = button("seg-btn", "3D view", { disabled: true });
   private shown: Mode | null = null;
@@ -104,15 +99,9 @@ export class Modebar {
         auto,
       );
     } else if (mode === "paint") {
-      c.append(
-        readout("Brush", "1 px", "P2"),
-        readout("Pixel-perfect", "On", "P2", "ok"),
-        readout("Symmetry", "Off", "P2"),
-      );
+      c.append(this.paintHost);
     } else if (mode === "weights") {
-      const auto = button("tgl primary", "", { title: "Auto weights arrives in P2", disabled: true });
-      auto.append(el("span", "", "Auto weights"), el("span", "kbd-in", "Ctrl P"));
-      c.append(readout("Weight", "1.000", "P2"), readout("Radius", "24 px", "P2"), auto);
+      c.append(el("span", "dim", "Weight brush and Auto weights are in the Mesh panel"));
     }
   }
 }

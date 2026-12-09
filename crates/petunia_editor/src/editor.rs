@@ -85,6 +85,12 @@ pub struct Editor {
     pub dope: crate::dopesheet::DopeState,
     /// Import, live reload, journal and snapshot state (see `io.rs`).
     pub io: IoState,
+    /// Mesh editing, weight painting and hitbox state (see `mesh_edit.rs`).
+    pub mesh: crate::mesh_edit::MeshState,
+    /// View state of the P2 panels: graph editor, skins, mix tracks (see `panels.rs`).
+    pub panels: crate::panels::PanelState,
+    /// Paint mode: tool, options, colours, selection, running stroke (see `paint_mode`).
+    pub paint: crate::paint_mode::PaintState,
 }
 
 /// Where a running G / R / S writes its result.
@@ -145,6 +151,9 @@ impl Editor {
             view_state: petunia_format::ViewState::default(),
             dope: crate::dopesheet::DopeState::default(),
             io: IoState::default(),
+            mesh: crate::mesh_edit::MeshState::default(),
+            panels: crate::panels::PanelState::default(),
+            paint: crate::paint_mode::PaintState::default(),
         };
         let root = ed.skeleton().map(|s| s.root_bone);
         if let Some(r) = root {
@@ -214,9 +223,10 @@ impl Editor {
 
     /// Status bar text: the modal operator state, else the last message.
     pub fn status_text(&self) -> String {
-        match &self.modal {
-            Some(m) => m.status(),
-            None => self.message.clone(),
+        match (&self.modal, &self.mesh.modal) {
+            (Some(m), _) => m.status(),
+            (None, Some(m)) => m.status(),
+            _ => self.message.clone(),
         }
     }
 
@@ -331,18 +341,26 @@ impl Editor {
     // ----- undo / redo -----
 
     pub fn undo(&mut self) -> bool {
+        if self.paint.stroking() {
+            return false; // a running paint stroke owns the pixels; finish or cancel it first
+        }
         let ok = self.history.undo(&mut self.doc).is_some();
         self.after_history_change();
         ok
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.paint.stroking() {
+            return false;
+        }
         let ok = self.history.redo(&mut self.doc).is_some();
         self.after_history_change();
         ok
     }
 
     pub(crate) fn after_history_change(&mut self) {
+        // Undo and redo change pixels the webview did not draw itself.
+        self.paint.bump_epoch();
         // The playhead stays, but a deleted clip or removed track must not linger.
         self.anim.temp.clear();
         self.anim.clip = self.active_clip_id();
@@ -352,6 +370,7 @@ impl Editor {
             .map(|s| s.bones.keys().copied().collect())
             .unwrap_or_default();
         self.selection.retain_existing(|b| exists.contains(&b));
+        self.mesh_after_history();
     }
 
     // ----- editing through commands -----
@@ -490,7 +509,12 @@ impl Editor {
 
     pub fn select_all(&mut self) {
         if let Some(sk) = self.skeleton() {
-            let all: Vec<_> = sk.bones.keys().copied().collect();
+            let all: Vec<_> = sk
+                .bones
+                .keys()
+                .copied()
+                .filter(|b| !crate::rigging::bone_hidden(sk, *b))
+                .collect();
             self.selection.select_all(all);
         }
     }
@@ -502,9 +526,12 @@ impl Editor {
     pub fn click(&mut self, screen: Vec2, shift: bool) {
         let world = self.cursor_world(screen);
         let tol = PICK_TOLERANCE_PX / self.camera.scale;
-        let picked = self
-            .skeleton()
-            .and_then(|sk| pick_bone(sk, &self.poses(), world, tol));
+        let picked = self.skeleton().and_then(|sk| {
+            // Bones of hidden collections cannot be picked.
+            let mut poses = self.poses();
+            poses.retain(|b, _| !crate::rigging::bone_hidden(sk, *b));
+            pick_bone(sk, &poses, world, tol)
+        });
         match (picked, shift) {
             (Some(b), false) => self.selection.set_only(b),
             (Some(b), true) => self.selection.toggle(b),
@@ -585,7 +612,7 @@ impl Editor {
             return false;
         };
         self.modal_kind = match (self.mode, self.anim.auto_key) {
-            (EditorMode::Setup, _) => ModalKind::Rest,
+            (EditorMode::Setup | EditorMode::Paint, _) => ModalKind::Rest,
             (EditorMode::Animate, true) => ModalKind::Keys,
             (EditorMode::Animate, false) => ModalKind::Pending,
         };

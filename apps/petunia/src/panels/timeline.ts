@@ -92,6 +92,13 @@ export class Timeline {
 
   /** Build the transport into `head` (after the caller's tabs) and the strip into `body`. */
   mount(head: HTMLElement, body: HTMLElement): void {
+    this.mountHead(head);
+    this.sheet.mount(body);
+    if (this.view) this.update(this.view);
+  }
+
+  /** Only the transport (the graph editor shares it). */
+  mountHead(head: HTMLElement): void {
     const rename = ib("pencil", "Rename clip", () => this.startRename());
     head.append(
       el("span", "vdiv"),
@@ -117,8 +124,7 @@ export class Timeline {
     );
 
     this.clipSig = "";
-    this.sheet.mount(body);
-    if (this.view) this.update(this.view);
+    if (this.view) this.updateHead(this.view);
   }
 
   dispose(): void {
@@ -137,6 +143,12 @@ export class Timeline {
   }
 
   update(v: ViewModel): void {
+    this.updateHead(v);
+    this.sheet.update(v);
+  }
+
+  /** Update the transport only. */
+  updateHead(v: ViewModel): void {
     this.view = v;
     const an = v.animation;
 
@@ -165,7 +177,5 @@ export class Timeline {
       }
       this.clipSelect.value = an.clip ?? "";
     }
-
-    this.sheet.update(v);
   }
 }

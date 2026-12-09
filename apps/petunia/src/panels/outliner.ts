@@ -2,6 +2,7 @@ import type { LayerNodeView, TreeNode, ViewModel } from "../api";
 import { Memo, el } from "../dom";
 import { icon, type IconName } from "../icons";
 import { filterTree } from "../logic";
+import { CollectionsSection } from "./collections";
 
 export interface OutlinerActions {
   select(id: string, shift: boolean): void;
@@ -102,6 +103,7 @@ export function outlinerRows(v: ViewModel, query: string, collapsed: ReadonlySet
 export class Outliner {
   private readonly list = el("div", "ol-list");
   private readonly search = el("input", "ol-search-in");
+  private readonly collections = new CollectionsSection();
   // Slots start collapsed like the mockup.
   private readonly collapsed = new Set<string>(["slots"]);
   private readonly memo = new Memo();
@@ -124,12 +126,13 @@ export class Outliner {
     filter.append(icon("filter", 13));
     head.append(kind, box, filter);
     this.list.classList.add("scroll");
-    root.append(head, this.list);
+    root.append(head, this.list, this.collections.root);
     this.search.addEventListener("input", () => this.render());
   }
 
   update(v: ViewModel): void {
     this.view = v;
+    this.collections.update(v);
     this.render();
   }
 

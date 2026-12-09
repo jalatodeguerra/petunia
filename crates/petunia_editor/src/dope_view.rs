@@ -27,6 +27,8 @@ pub struct ThumbView {
     /// Size of the region in pixels.
     pub w: u32,
     pub h: u32,
+    /// Drawn cels: top-left of the region in cel pixels (`uv` is unused).
+    pub raster: Option<[i32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -120,7 +122,7 @@ fn blend_name(b: petunia_core::skeleton::BlendMode) -> &'static str {
 fn thumb_of(ed: &Editor, frame: &PoseFrame, slot: SlotId) -> Option<ThumbView> {
     let sk = ed.skeleton()?;
     let att_id = frame.attachment.get(&slot).copied().flatten()?;
-    let (asset, region) = match sk.attachment(sk.default_skin, slot, att_id)? {
+    let (asset, region) = match sk.attachment(ed.view_skin(sk), slot, att_id)? {
         Attachment::Sprite { asset, region, .. } | Attachment::Mesh { asset, region, .. } => {
             (*asset, *region)
         }
@@ -129,7 +131,16 @@ fn thumb_of(ed: &Editor, frame: &PoseFrame, slot: SlotId) -> Option<ThumbView> {
             let cel = frame.cel.get(&slot).copied().flatten()?;
             match &cels.get(&cel)?.source {
                 CelSource::Asset { asset, region, .. } => (*asset, *region),
-                CelSource::Raster(_) => return None,
+                CelSource::Raster(img) => {
+                    let (id, at, w, h) = crate::paint_mode::raster_thumb(ed, *img)?;
+                    return Some(ThumbView {
+                        image: format!("raster:{id}"),
+                        uv: [0.0, 0.0, 1.0, 1.0],
+                        w,
+                        h,
+                        raster: Some(at),
+                    });
+                }
             }
         }
     };
@@ -148,6 +159,7 @@ fn thumb_of(ed: &Editor, frame: &PoseFrame, slot: SlotId) -> Option<ThumbView> {
         ],
         w: rw,
         h: rh,
+        raster: None,
     })
 }
 
@@ -471,6 +483,20 @@ fn section(id: &str, name: &str) -> DopeRowView {
     }
 }
 
+/// The Events and Draw order rows: always listed, with the keys of their track.
+fn special_row(
+    ctx: &Ctx,
+    id: &str,
+    kind: &'static str,
+    name: &str,
+    target: TrackTarget,
+) -> DopeRowView {
+    let mut row = section(id, name);
+    row.kind = kind;
+    row.keys = ctx.summary_keys(std::slice::from_ref(&target));
+    row
+}
+
 pub fn dope_view(ed: &Editor, frame: &PoseFrame) -> DopeSheetView {
     let mut view = DopeSheetView {
         has_clip: false,
@@ -500,6 +526,20 @@ pub fn dope_view(ed: &Editor, frame: &PoseFrame) -> DopeSheetView {
     summary.kind = "summary";
     summary.keys = ctx.summary_keys(&all);
     ctx.rows.push(summary);
+    ctx.rows.push(special_row(
+        &ctx,
+        "ev",
+        "events",
+        "Events",
+        TrackTarget::Events,
+    ));
+    ctx.rows.push(special_row(
+        &ctx,
+        "do",
+        "draworder",
+        "Draw order",
+        TrackTarget::DrawOrder,
+    ));
     ctx.push_layers(&sk.layers, 0, 0);
     ctx.rows.push(section("bones", "Bones"));
     ctx.push_bones();
@@ -553,12 +593,16 @@ mod tests {
         let (e, _, _) = cel_editor();
         let v = dope_view(&e, &e.pose_frame());
         assert_eq!(v.rows[0].kind, "summary");
-        assert_eq!(v.rows[1].kind, "group");
-        assert_eq!(v.rows[1].name, "Character");
+        // The Events and Draw order rows come right after the summary.
+        assert_eq!(v.rows[1].kind, "events");
+        assert_eq!(v.rows[1].id, "ev");
+        assert_eq!(v.rows[2].kind, "draworder");
+        assert_eq!(v.rows[3].kind, "group");
+        assert_eq!(v.rows[3].name, "Character");
         // Front-most layer first: the mouth layer was added last, on top.
-        assert_eq!(v.rows[2].name, "mouth");
-        assert_eq!(v.rows[3].name, "eyes");
-        assert_eq!(v.rows[2].depth, 1);
+        assert_eq!(v.rows[4].name, "mouth");
+        assert_eq!(v.rows[5].name, "eyes");
+        assert_eq!(v.rows[4].depth, 1);
         let bones_at = v.rows.iter().position(|r| r.kind == "section").unwrap();
         assert!(
             v.rows[bones_at + 1..]

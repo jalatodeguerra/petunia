@@ -312,7 +312,7 @@ fn seg_index<T>(keys: &[Keyframe<T>], t: f64) -> usize {
     keys.partition_point(|k| k.time.0 as f64 <= t)
 }
 
-fn sample_scalar(keys: &[Keyframe<f32>], t: f64) -> Option<f32> {
+pub fn sample_scalar(keys: &[Keyframe<f32>], t: f64) -> Option<f32> {
     let i = seg_index(keys, t);
     if keys.is_empty() {
         return None;
