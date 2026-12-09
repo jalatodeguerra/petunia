@@ -1,0 +1,30 @@
+[package]
+name = "petunia_cli"
+description = "Headless batch tools for Petunia: check, export, sheet, gif, flatten, import, watch (for CI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# Let chains need 1.88.
+rust-version = "1.89"
+
+[[bin]]
+name = "petunia-cli"
+path = "src/main.rs"
+
+[dependencies]
+petunia_core = { workspace = true, features = ["authoring", "runtime-json"] }
+petunia_format = { path = "../petunia_format" }
+petunia_import = { path = "../petunia_import" }
+petunia_paint = { path = "../petunia_paint" }
+petunia_bake = { path = "../petunia_bake", features = ["paint"] }
+clap = { version = "4", features = ["derive"] }
+notify = "8"
+png = "0.18"
+ctrlc = "3"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+petunia_core = { workspace = true, features = ["runtime-bin"] }
+gif = "0.14"

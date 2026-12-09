@@ -145,12 +145,24 @@ impl RuntimeExport {
         v
     }
 
+    /// Write every file into `dir`. Each file is written to a temporary name and renamed into
+    /// place, and the JSON goes last, so a reader that finds the new JSON also finds its pages
+    /// and never sees a half-written file.
     pub fn write_to_dir(&self, dir: &Path) -> Result<(), BakeError> {
         std::fs::create_dir_all(dir)?;
-        for f in self.files() {
+        let files = self.files();
+        // `files()` lists the JSON first; write the pages, then the JSON.
+        for f in files.iter().skip(1).chain(files.first()) {
             let mut p = dir.to_path_buf();
             p.extend(f.path.split('/'));
-            std::fs::write(p, &f.bytes)?;
+            let mut tmp = p.clone().into_os_string();
+            tmp.push(".tmp");
+            let tmp = std::path::PathBuf::from(tmp);
+            if let Err(e) = std::fs::write(&tmp, &f.bytes).and_then(|()| std::fs::rename(&tmp, &p))
+            {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
         }
         Ok(())
     }
