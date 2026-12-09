@@ -31,6 +31,34 @@ paths are listed in `petunia.gdextension`.)
 
 In the editor the node previews the first pose of its `animation`.
 
+## The P2 gate scene: `gate.tscn`
+
+A mesh-deformed character ("Pip") with two swappable outfits, walking and idling, played from
+`assets/gate.json` (the binary `assets/gate.bin` holds the same rig). The same export is played
+by the Bevy example `crates/petunia_bevy/examples/gate.rs` and is part of the shared
+conformance set (`crates/petunia_core/tests/conformance/gate.json`), so both runtimes are
+checked against the same goldens.
+
+To run it, build the library as above, open `project.godot`, open `gate.tscn` and press F6 (or
+set it as the main scene). Keys:
+
+| Key | |
+| --- | --- |
+| `1` / `2` | casual / armor outfit (`skin`: swaps the torso and cape meshes and every limb sprite) |
+| `Space` | walk / idle |
+| `F` | flip (mirror the character, also reverses the walk direction) |
+| `H` | draw the `body` hitbox outline |
+
+Events (`footstep`, twice per step) are printed to the Output panel. What to look for: the torso
+and the cape are skinned meshes that bend with the spine and flutter (a deform track); the cape
+trails behind through a FABRIK chain; the legs bend through two-bone IK with planted feet; the
+shading on the torso is a clipping layer masked to the (deformed) torso; the eyes blink through a
+cel track.
+
+The Petunia project that the export came from is `examples/p2-gate/project` (open it in the
+editor); `cargo run -p petunia_cli --example gen_gate` regenerates both the project and the
+export, and `cargo test -p petunia_cli --test gate_demo` fails if they are stale.
+
 ## Use it in your project
 
 1. Copy `petunia.gdextension` and the built library into your project (adjust the paths).
@@ -61,7 +89,8 @@ export non-resource files". Texture filtering defaults to nearest for the node. 
 Meshes (skinned and deformed on the CPU by `petunia_core`) draw as triangle arrays with the
 atlas texture; clip groups draw the base on a canvas item with `CLIP_AND_DRAW` group mode and the
 clipping layers on child items, so layers are masked to the base's alpha. The demo rig has no
-meshes or clipping: see `crates/petunia_core/tests/conformance/` for rigs that do.
+meshes or clipping: `gate.tscn` (above) has both, and `crates/petunia_core/tests/conformance/`
+holds more rigs that do.
 
 ## Regenerate the demo assets
 
