@@ -1,5 +1,8 @@
 import { INHERIT_NAMES, type BoneField, type InheritName, type KeyState, type ProjectKind, type PropertiesView, type ViewModel } from "../api";
 import { ConstraintsPanel, type IkActions } from "./constraints";
+import { EventsPanel } from "./events";
+import { MixPanel } from "./mix";
+import { SkinsPanel } from "./skins";
 import { button, el } from "../dom";
 import { icon, type IconName } from "../icons";
 import { PROJECT_LABEL, formatField, formatNumber, type FieldKind } from "../logic";
@@ -21,13 +24,13 @@ const TABS: Array<{ id: TabId; icon: IconName; title: string; phase?: string } |
   { id: "tool", icon: "tool", title: "Active tool", phase: "P1" },
   { id: "project", icon: "project", title: "Project" },
   "gap",
-  { id: "skeleton", icon: "skeleton", title: "Skeleton", phase: "P1" },
+  { id: "skeleton", icon: "skeleton", title: "Skeleton: events, masks and mix tracks" },
   { id: "bone", icon: "bone", title: "Bone" },
   { id: "constraint", icon: "constraint", title: "Bone constraints" },
-  { id: "image", icon: "image", title: "Slot and attachment", phase: "P2" },
+  { id: "image", icon: "image", title: "Skins and attachments" },
   "gap",
   { id: "physics", icon: "physics", title: "Physics", phase: "P3" },
-  { id: "paint", icon: "paint", title: "Paint", phase: "P2" },
+  { id: "paint", icon: "paint", title: "Paint" },
 ];
 
 /** Blender-style number field: drag to scrub, click to type. One undo step per drag (edit_begin / edit_end). */
@@ -228,6 +231,10 @@ export class Properties {
   private readonly note = el("div", "note");
   private readonly relNote = el("div", "note", "Animate: offsets from the setup pose (scale is a factor)");
   private readonly constraints: ConstraintsPanel;
+  private readonly skins = new SkinsPanel();
+  private readonly events = new EventsPanel();
+  private readonly mix = new MixPanel();
+  private readonly skeletonRoot = el("div");
   private readonly name = el("input", "pname-in");
   private readonly inherit = el("select", "select-input");
   private readonly nums = new Map<BoneField, NumberField>();
@@ -274,8 +281,12 @@ export class Properties {
     this.projectTitle = titleRow("project", "");
     this.buildBone();
     this.buildProject();
+    this.skeletonRoot.append(this.events.root, this.mix.root);
     this.setTab("bone");
   }
+
+  /** Paint mode's colour and palette panels (panels/paint-panel.ts) fill the Paint tab. */
+  paintContent: HTMLElement | null = null;
 
   /** Paint mode jumps to the Paint tab (like the mockup); leaving it returns to Bone. */
   setMode(mode: string): void {
@@ -295,6 +306,9 @@ export class Properties {
     if (t === "bone") this.content.append(this.boneRoot);
     else if (t === "project") this.content.append(this.projectRoot);
     else if (t === "constraint") this.content.append(this.constraints.root);
+    else if (t === "skeleton") this.content.append(this.skeletonRoot);
+    else if (t === "image") this.content.append(this.skins.root);
+    else if (t === "paint" && this.paintContent) this.content.append(this.paintContent);
     else {
       const d = def && def !== "gap" ? def : undefined;
       const box = el("div", "tab-empty");
@@ -410,6 +424,10 @@ export class Properties {
     }
     this.fps.textContent = `${Number(v.fps.toFixed(2))} fps`;
     this.constraints.update(v);
+    if (this.tab === "skeleton") {
+      this.events.update(v);
+      this.mix.update(v);
+    } else if (this.tab === "image") this.skins.update(v);
 
     const p: PropertiesView | null = v.properties;
     this.boneEmpty.hidden = p !== null;

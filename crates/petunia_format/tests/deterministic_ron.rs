@@ -54,7 +54,7 @@ fn save_load_save_is_byte_identical_and_lossless() {
     assert!(names.contains(&"clips/idle_walk-7f3a9c12.ron"), "{names:?}");
     assert!(names.contains(&"clips/unnamed-7f3a9c12.ron"), "{names:?}");
     assert!(
-        names.contains(&"assets/images/1111222233334444.ron"),
+        names.contains(&"assets/images/arm/1111222233334444.png"),
         "{names:?}"
     );
     // trailing newline, no negative zeros, strings untouched

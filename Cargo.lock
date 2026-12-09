@@ -4793,6 +4793,8 @@ dependencies = [
  "petunia_core",
  "petunia_format",
  "petunia_import",
+ "petunia_paint",
+ "petunia_weights",
  "png 0.18.1",
  "serde",
  "serde_json",
@@ -4804,6 +4806,7 @@ name = "petunia_format"
 version = "0.0.1"
 dependencies = [
  "petunia_core",
+ "png 0.18.1",
  "ron",
  "serde",
 ]

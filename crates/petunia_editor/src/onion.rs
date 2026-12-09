@@ -4,7 +4,6 @@
 use petunia_core::time::Ticks;
 use serde::Serialize;
 
-use crate::anim::EditorMode;
 use crate::animate::Evaluator;
 use crate::editor::Editor;
 use crate::sprites::{SpriteView, build_sprites};
@@ -19,7 +18,7 @@ pub struct OnionFrame {
 /// Ghost frames for the current settings. Frames outside the clip are skipped (no wrapping).
 pub fn onion_frames(ed: &Editor) -> Vec<OnionFrame> {
     let o = ed.dope.onion;
-    if !o.on || ed.mode != EditorMode::Animate || ed.anim.playing {
+    if !o.on || !ed.mode.has_playhead() || ed.anim.playing {
         return Vec::new();
     }
     let (Some(sk), Some((_, clip))) = (ed.skeleton(), ed.active_clip()) else {
@@ -54,6 +53,7 @@ pub fn onion_frames(ed: &Editor) -> Vec<OnionFrame> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::EditorMode;
 
     fn animating() -> Editor {
         let mut e = Editor::new_project();

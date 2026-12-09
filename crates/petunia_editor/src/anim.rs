@@ -25,6 +25,8 @@ pub enum EditorMode {
     Setup,
     /// Edits the pose at the playhead of the active clip.
     Animate,
+    /// Draws on the selected layer's cel at the playhead (see `paint_mode`).
+    Paint,
 }
 
 impl EditorMode {
@@ -32,8 +34,14 @@ impl EditorMode {
         match s {
             "setup" => Some(Self::Setup),
             "animate" => Some(Self::Animate),
+            "paint" => Some(Self::Paint),
             _ => None,
         }
+    }
+
+    /// Modes with a timeline: the playhead moves and the evaluated clip is shown.
+    pub fn has_playhead(self) -> bool {
+        matches!(self, Self::Animate | Self::Paint)
     }
 }
 
@@ -176,6 +184,9 @@ pub struct AnimState {
     pub temp: TempPose,
     /// `temp` as it was when a modal operator started (restored on cancel).
     pub temp_backup: Option<TempPose>,
+    /// Scalar-key edits made inside an open transaction whose derived handles are refreshed when
+    /// it commits.
+    pub pending_refresh: std::collections::BTreeSet<(ClipId, TrackTarget, Ticks)>,
 }
 
 impl Default for AnimState {
@@ -187,6 +198,7 @@ impl Default for AnimState {
             auto_key: true,
             temp: TempPose::new(),
             temp_backup: None,
+            pending_refresh: Default::default(),
         }
     }
 }

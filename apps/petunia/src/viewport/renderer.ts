@@ -1,7 +1,10 @@
 import * as THREE from "three";
+import { PaintOverlay, type PaintPreview } from "./paint-overlay";
+import { rasterStore } from "./raster-store";
 import type { ViewModel } from "../api";
 import { SPRITE_Z, SpriteLayer } from "./sprites";
 import { imageCache } from "./imagecache";
+import { MeshLayer, addMeshOverlay } from "./mesh";
 import { pixelTarget } from "./pixel";
 import { boneOutline, circlePoints, gridLines, orthoBounds, worldToScreen, type Vec2 } from "./geometry";
 
@@ -37,6 +40,9 @@ export class ViewportRenderer {
   /** Sprites (the pose and the onion ghosts). In pixel-perfect mode they render into `pixelRt`. */
   private readonly spriteRoot = new THREE.Group();
   private readonly sprites = new SpriteLayer();
+  private readonly meshes = new MeshLayer();
+  private readonly paintOverlay = new PaintOverlay();
+  private paintPreview: PaintPreview | null = null;
   private readonly ghosts = new Map<number, SpriteLayer>();
   private readonly pixelScene = new THREE.Scene();
   private readonly pixelCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10, 10);
@@ -50,7 +56,7 @@ export class ViewportRenderer {
   private raf = 0;
 
   constructor(private readonly host: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.setClearColor(COL.bg);
     this.canvas = this.renderer.domElement;
@@ -58,8 +64,8 @@ export class ViewportRenderer {
     this.labels = document.createElement("div");
     this.labels.className = "vp-labels";
     host.append(this.canvas, this.labels);
-    this.spriteRoot.add(this.sprites.group);
-    this.scene.add(this.content, this.spriteRoot);
+    this.spriteRoot.add(this.sprites.group, this.meshes.group, this.paintOverlay.sprites.group);
+    this.scene.add(this.content, this.spriteRoot, this.paintOverlay.group);
     this.camera.position.z = 5;
     this.pixelCam.position.z = 5;
     // The 1x target holds premultiplied colour (blended over transparent black), so it composes with
@@ -71,7 +77,18 @@ export class ViewportRenderer {
     this.pixelQuad.position.z = SPRITE_Z;
     this.pixelQuad.visible = false;
     this.scene.add(this.pixelQuad);
-    this.unsubscribe = imageCache.onLoad(() => this.requestRender());
+    const offLoad = imageCache.onLoad(() => this.requestRender());
+    const offPixels = rasterStore.onPixels(() => this.requestRender());
+    this.unsubscribe = () => {
+      offLoad();
+      offPixels();
+    };
+  }
+
+  /** Paint mode: a cel that is being created is previewed from the raster store until the document has it. */
+  setPaintPreview(p: PaintPreview | null): void {
+    this.paintPreview = p;
+    this.requestRender();
   }
 
   get size(): [number, number] {
@@ -113,6 +130,7 @@ export class ViewportRenderer {
     this.camera.updateProjectionMatrix();
     imageCache.setEpoch(v.imageEpoch);
     this.updateSprites(v);
+    this.paintOverlay.update(v, this.paintPreview, cam.scale);
     this.rebuild(v);
     const target = v.pixelMode ? pixelTarget(v.camera, this.width, this.height) : null;
     // In pixel-perfect mode the sprites render 1:1 into a target; otherwise straight into the scene.
@@ -126,6 +144,7 @@ export class ViewportRenderer {
   private updateSprites(v: ViewModel): void {
     const snap = v.pixelMode;
     this.sprites.update(v.sprites, { snap, renderBase: 0 });
+    this.meshes.update(v.mesh.meshes, snap);
     // Ghosts: the list is farthest first, and they draw behind the pose.
     const live = new Set<number>();
     v.onionFrames.forEach((f, i) => {
@@ -160,7 +179,9 @@ export class ViewportRenderer {
       this.pixelRt = new THREE.WebGLRenderTarget(t.width, t.height, {
         minFilter: THREE.NearestFilter,
         magFilter: THREE.NearestFilter,
-        depthBuffer: false,
+        // Clipped layers test a stencil mask of their base layer (a stencil needs a depth buffer).
+        depthBuffer: true,
+        stencilBuffer: true,
         colorSpace: THREE.SRGBColorSpace,
       });
       this.pixelQuad.material.map = this.pixelRt.texture;
@@ -203,13 +224,14 @@ export class ViewportRenderer {
     // Unselected first so selection stays on top; z orders the passes.
     let z = 0.1;
     for (const pass of [false, true]) {
-      for (const bone of v.bones) {
+      for (const bone of v.mode === "paint" ? [] : v.bones) {
         if (bone.selected !== pass) continue;
         this.addBone(bone.head, bone.tail, bone.selected, bone.active, s, z);
         z += 0.01;
         if (bone.selected) this.addLabel(bone.name, bone.head);
       }
     }
+    addMeshOverlay(this.content, v);
     if (v.modal) this.addGuide(v.modal.pivot, v.modal.cursor, s);
   }
 
@@ -297,6 +319,8 @@ export class ViewportRenderer {
     this.clearContent();
     this.unsubscribe();
     this.sprites.dispose();
+    this.meshes.dispose();
+    this.paintOverlay.dispose();
     for (const g of this.ghosts.values()) g.dispose();
     this.ghosts.clear();
     this.pixelRt?.dispose();

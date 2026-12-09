@@ -1,5 +1,6 @@
 // Pure DOM -> WireEvent translation plus a coalescing queue. No DOM access at import time.
 import type { Key, Mods, MouseButton, WireEvent } from "../api";
+import { pressureOf } from "./mesh-logic";
 
 export interface KeyLike {
   code: string;
@@ -157,6 +158,14 @@ export function attachInput(host: InputHost): () => void {
     const r = host.viewport.getBoundingClientRect();
     return [e.clientX - r.left, e.clientY - r.top];
   };
+  // Pen pressure travels as its own event, sent only when it changes (a mouse stays at 1).
+  let pressure = 1;
+  const pushPressure = (e: PointerEvent) => {
+    const p = pressureOf(e);
+    if (p === pressure) return;
+    pressure = p;
+    q.push({ type: "pressure", value: p });
+  };
   const push = (ev: WireEvent, immediate = false) => {
     q.push(ev);
     if (immediate) pump();
@@ -177,12 +186,14 @@ export function attachInput(host: InputHost): () => void {
     for (const ev of keyEvents(e)) push(ev, true);
   });
   on<PointerEvent>(window, "pointermove", (e) => {
+    pushPressure(e);
     const [x, y] = rel(e);
     push({ type: "pointer_moved", x, y });
   });
   on<PointerEvent>(window, "pointerdown", (e) => {
     const button = buttonOf(e.button);
     if (!button) return;
+    pushPressure(e);
     const [x, y] = rel(e);
     push({ type: "button", button, pressed: true, x, y, mods: modsOf(e) }, true);
   });

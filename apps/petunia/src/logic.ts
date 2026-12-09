@@ -17,6 +17,11 @@ export const MODE_ACCENT: Record<Mode, string> = {
 };
 
 /** Tab order, wrapping. `reverse` steps backwards (Shift+Tab). */
+/** M in the viewport opens the bone collections menu, except in Paint mode where M belongs to the marquee tool. */
+export function collectionMenuKeyApplies(m: Mode): boolean {
+  return m !== "paint";
+}
+
 export function nextMode(m: Mode, reverse = false): Mode {
   const i = MODES.indexOf(m);
   return MODES[(i + (reverse ? MODES.length - 1 : 1)) % MODES.length]!;
@@ -75,8 +80,8 @@ export function viewportLabel(mode: Mode, pixelMode: boolean): string {
 export const STATUS_HINT: Record<Mode, string> = {
   setup: "G move · R rotate · S scale · A select all · Home frame",
   animate: "G R S pose · I key · Alt+I delete key · Space play · \u2190 \u2192 step · Shift+I add IK",
-  weights: "Weight painting arrives in P2",
-  paint: "Pixel tools arrive in P2",
+  weights: "Drag to paint the active bone \u00b7 pressure sensitive \u00b7 Esc cancels a stroke",
+  paint: "B pencil · P brush · E eraser · G fill · L line · U rect · O ellipse · M marquee · Q lasso · V move · I pick (Alt) · X swap · [ ] size · Ctrl+D deselect · paint keys win over G R S",
 };
 
 /** The 3D view toggle is only available for projects that include 3D, and is not built yet either way. */

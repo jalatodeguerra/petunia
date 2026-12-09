@@ -30,8 +30,8 @@ fn duplicate_ids_across_files_are_reported_keep_first() {
     // duplicate clip and image too
     let clip = td.path().join("clips/idle_walk-7f3a9c12.ron");
     std::fs::copy(&clip, td.path().join("clips/zzz-7f3a9c12.ron")).unwrap();
-    let img = td.path().join("assets/images/1111222233334444.ron");
-    std::fs::copy(&img, td.path().join("assets/images/2222.ron")).unwrap();
+    let img = td.path().join("assets/images/arm/1111222233334444.png");
+    std::fs::copy(&img, td.path().join("assets/images/arm/2222.png")).unwrap();
 
     let l = load_project_raw(td.path()).unwrap();
     let dups: Vec<_> = l
@@ -157,7 +157,12 @@ fn garbage_input_never_panics_for_every_file_kind() {
         ),
         (
             "assets/images/1111222233334444.ron",
-            std::fs::read(td.path().join("assets/images/1111222233334444.ron")).unwrap(),
+            // Drawn images are PNGs now; the legacy RON image format still parses.
+            std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/hero_project_v1/assets/images/1111222233334444.ron"
+            ))
+            .unwrap(),
             parse_image_file,
         ),
     ];

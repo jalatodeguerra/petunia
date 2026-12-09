@@ -32,6 +32,25 @@ pub struct SpriteView {
     /// Slot tint (sRGB).
     pub color: [f32; 3],
     pub blend: &'static str,
+    /// Slot ID of the layer this one is clipped to (drawn only where that layer has alpha).
+    pub clip_base: Option<String>,
+    /// Set for drawn cels: `image` is `raster:<id>` and the pixels come from the paint tile
+    /// payloads (`paint_wire`), not from the `petunia` URI scheme. `rect` and `uv` cover the
+    /// image's tile-aligned extent.
+    pub raster: Option<RasterSprite>,
+}
+
+/// A drawn cel's texture key.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RasterSprite {
+    /// Image id (hex).
+    pub id: String,
+    /// The texture cache is stale when this changes (undo, redo, open).
+    pub epoch: u32,
+    /// Where the cel's top-left is in attachment space (`[offset.x, -offset.y]`), so the
+    /// viewport can place the texture from its own tile extent.
+    pub origin: [f32; 2],
 }
 
 fn blend_name(b: BlendMode) -> &'static str {
@@ -64,7 +83,9 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
     let mut out = Vec::new();
     // Layers hidden in the layers list (per-user view state) are not drawn in the viewport.
     let hidden = crate::layers::layer_flags(sk, &ed.view_state).hidden;
-    for (slot_id, group_alpha) in sk.flatten_layers() {
+    let skin = ed.view_skin(sk);
+    let clip_bases = sk.clip_bases();
+    for (slot_id, group_alpha) in crate::events::layer_order(sk, frame) {
         if hidden.contains(&slot_id) {
             continue;
         }
@@ -74,7 +95,7 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
         let Some(Some(att_id)) = frame.attachment.get(&slot_id).copied() else {
             continue;
         };
-        let Some(att) = sk.attachment(sk.default_skin, slot_id, att_id) else {
+        let Some(att) = sk.attachment(skin, slot_id, att_id) else {
             continue;
         };
         let Some(bone) = frame.world.get(&slot.bone) else {
@@ -110,8 +131,28 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
                     CelSource::Asset { asset, region, .. } => {
                         (*asset, *region, *local_transform, Some(cel.offset), None)
                     }
-                    // Drawn cels (P2) have no image file yet.
-                    CelSource::Raster(_) => continue,
+                    // Drawn cels: pixels live in `Document::images` (see `paint_mode`).
+                    CelSource::Raster(img) => {
+                        let world =
+                            crate::paint_mode::layer_matrix_override(ed, slot_id, bone.affine)
+                                .unwrap_or(bone.affine * local_transform.to_affine());
+                        if let Some(sv) = crate::paint_mode::raster_sprite_view(
+                            ed,
+                            *img,
+                            cel.offset,
+                            slot_id.to_string(),
+                            affine_row(&world),
+                            opacity,
+                            [color[0], color[1], color[2]],
+                            blend_name(slot.blend_mode),
+                        ) {
+                            out.push(SpriteView {
+                                clip_base: clip_bases.get(&slot_id).map(|b| b.to_string()),
+                                ..sv
+                            });
+                        }
+                        continue;
+                    }
                 }
             }
             // TODO(P2 editor PR): draw skinned meshes in the viewport; hitboxes get a gizmo.
@@ -130,7 +171,8 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
             (None, Some(o)) => [o.x, -(o.y + h), o.x + w, -o.y],
             (None, None) => [0.0, -h, w, 0.0],
         };
-        let world = bone.affine * local.to_affine();
+        let world = crate::paint_mode::layer_matrix_override(ed, slot_id, bone.affine)
+            .unwrap_or(bone.affine * local.to_affine());
         out.push(SpriteView {
             slot: slot_id.to_string(),
             image: asset.to_string(),
@@ -145,6 +187,8 @@ pub fn build_sprites(ed: &Editor, frame: &PoseFrame) -> Vec<SpriteView> {
             opacity,
             color: [color[0], color[1], color[2]],
             blend: blend_name(slot.blend_mode),
+            clip_base: clip_bases.get(&slot_id).map(|b| b.to_string()),
+            raster: None,
         });
     }
     out

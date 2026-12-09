@@ -13,12 +13,14 @@ petunia_core = { workspace = true, features = ["authoring"] }
 petunia_format = { path = "../petunia_format" }
 petunia_import = { path = "../petunia_import" }
 petunia_bake = { path = "../petunia_bake" }
+petunia_paint = { path = "../petunia_paint" }
+petunia_weights = { path = "../petunia_weights" }
 notify = "8"
 glam.workspace = true
 png = "0.18"
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-serde_json.workspace = true

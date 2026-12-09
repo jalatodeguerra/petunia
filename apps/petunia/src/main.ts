@@ -1,10 +1,12 @@
 import "./styles.css";
+import "./panels.css";
 import { api, inTauri, type ExportKind, type ImportKind, type ImportTarget, type ProjectKind, type ViewModel } from "./api";
 import { buildCommands, type Actions } from "./commands";
 import { button, el } from "./dom";
 import { buildLayout } from "./layout";
 import {
   MODE_ACCENT,
+  collectionMenuKeyApplies,
   formatZoom,
   nextMode,
   shouldCycleModeOnTab,
@@ -21,11 +23,21 @@ import type { IkActions } from "./panels/constraints";
 import { StatusBar } from "./panels/statusbar";
 import { BottomPanel } from "./panels/bottom";
 import { ToolShelf } from "./panels/toolshelf";
+import { MeshPanel } from "./panels/mesh";
+import { meshApi } from "./mesh-api";
 import { confirmOverwrite, confirmUnsaved } from "./panels/dialogs";
 import { SourcesDialog, exportDialog, importReportDialog, messageDialog, recoveryDialog } from "./panels/io-dialogs";
 import { EXPORT_TITLE, reportNeedsDialog } from "./io-logic";
+import { setPanelDispatcher } from "./panels/bus";
+import { openCollectionMenu } from "./panels/collections";
 import { ViewportRenderer } from "./viewport/renderer";
 import { attachInput, isTextFocus } from "./viewport/input";
+import { paintApi } from "./paint-api";
+import { PaintController } from "./viewport/paint-input";
+import { PaintOptionsBar } from "./panels/paint-options";
+import { PaintPanel } from "./panels/paint-panel";
+import { confirmConvert, toast } from "./panels/paint-dialogs";
+import { rasterStore } from "./viewport/raster-store";
 
 const root = document.getElementById("app")!;
 
@@ -56,15 +68,9 @@ function start(): void {
   const flipBox = el("span", "vp-flip");
   flipBox.append(...flipBtns);
   areas.vpHeader.insertBefore(flipBox, areas.vpHeader.children[3] ?? null);
-  const placeholder = el("div", "vp-placeholder");
-  placeholder.hidden = true;
-  placeholder.append(
-    el("div", "t", "Pixel editor"),
-    el("div", "dim", "Pixel painting, layers and cels arrive in P2. The rig is hidden in Paint mode."),
-  );
-  const banner = el("div", "vp-banner", "Weight painting arrives in P2 · showing the rig");
+  const banner = el("div", "vp-banner", "Weight painting: pick a bone, then paint on the mesh");
   banner.hidden = true;
-  areas.vpFrame.append(placeholder, banner);
+  areas.vpFrame.append(banner);
 
   let askingRecovery = false;
   const apply = (v: ViewModel) => {
@@ -91,24 +97,34 @@ function start(): void {
     bottom.update(v, mode);
     status.update(v, mode);
     shelf.update(v, mode);
+    meshPanel.update(v, mode);
+    paintOptions.update(v);
+    paintPanel.update(v);
     palette.setContext({ view: v, mode });
     vpLabel.textContent = viewportLabel(mode, v.pixelMode);
-    zoomValue.textContent = mode === "paint" ? "\u2014" : formatZoom(v.camera.scale);
+    zoomValue.textContent = formatZoom(v.camera.scale);
     flipBtns.forEach((b, i) => b.classList.toggle("on", v.flip[i] === true));
     renderer.setView(v);
   };
   const run = (p: Promise<ViewModel>) => p.then(apply).catch(report);
+  // The P2 panels send one tagged action each; sliders share the Properties undo gestures.
+  setPanelDispatcher((a) => api.panelAction(a).then(apply).catch(report), {
+    begin: (f) => void run(api.editBegin(f)),
+    end: (f) => void run(api.editEnd(f)),
+  });
 
   const setMode = (m: Mode) => {
     if (m === mode) return;
+    const prev = mode;
     mode = m;
     // Animate edits the pose at the playhead; every other mode works on the rest pose.
-    void run(api.setMode(m === "animate" ? "animate" : "setup"));
+    const base = api.setMode(m === "animate" || m === "paint" ? m : "setup");
+    if (m === "weights") void run(base.then(() => meshApi.setMode("weights")));
+    else if (prev === "weights") void run(base.then(() => meshApi.setMode("off")));
+    else void run(base);
     areas.root.style.setProperty("--mode", MODE_ACCENT[m]);
     areas.root.dataset.mode = m;
-    placeholder.hidden = m !== "paint";
     banner.hidden = m !== "weights";
-    renderer.canvas.style.visibility = m === "paint" ? "hidden" : "visible";
     props.setMode(m);
     refresh();
   };
@@ -273,7 +289,49 @@ function start(): void {
     ikActions,
   );
   const status = new StatusBar(areas.statusbar);
-  const shelf = new ToolShelf(areas.vpFrame, (op) => void run(api.startModal(op)));
+  const shelf = new ToolShelf(
+    areas.vpFrame,
+    (op) => void run(api.startModal(op)),
+    (tool) => void run(paintApi.setTool(tool)),
+  );
+  const meshPanel = new MeshPanel(areas.vpFrame, {
+    setMode: (m) => void run(meshApi.setMode(m)),
+    setEditorMode: (m) => setMode(m),
+    convert: () => void run(meshApi.convert()),
+    setGenerate: (d, n) => void run(meshApi.setGenerate(d, n)),
+    retriangulate: () => void run(meshApi.retriangulate()),
+    deleteVertices: () => void run(meshApi.deleteVertices()),
+    select: (w) => void run(meshApi.select(w)),
+    bind: () => void run(meshApi.bind()),
+    autoWeights: (a, b) => void run(meshApi.autoWeights(a, b)),
+    setAutoOptions: (a, b) => void run(meshApi.setAutoOptions(a, b)),
+    resetWeights: () => void run(meshApi.resetWeights()),
+    setBrush: (b) => void run(meshApi.setBrush(b)),
+    toggleLock: (b) => void run(meshApi.toggleLock(b)),
+    hitboxStart: () => void run(meshApi.hitboxStart()),
+    hitboxFinish: () => void run(meshApi.hitboxFinish()),
+    hitboxCancel: () => void run(meshApi.hitboxCancel()),
+    hitboxSelect: (id) => void run(meshApi.hitboxSelect(id)),
+    hitboxDelete: (id) => void run(meshApi.hitboxDelete(id)),
+    showHitboxes: (on) => void run(meshApi.showHitboxes(on)),
+  });
+  // Paint mode: tool options in the mode bar, colour and palettes in the properties panel, strokes in the viewport.
+  const paintOptions = new PaintOptionsBar(modebar.paintHost, run);
+  const paintPanel = new PaintPanel(run);
+  props.paintContent = paintPanel.root;
+  const paintInput = new PaintController({
+    viewport: areas.viewport,
+    view: () => view,
+    size: () => renderer.size,
+    active: () => mode === "paint" && !palette.isOpen,
+    refresh: () => api.getView().then(apply),
+    setPreview: (p) => renderer.setPaintPreview(p),
+    confirmConvert,
+    convert: () => paintApi.convert().then(apply),
+    toast: (m) => toast(areas.vpFrame, m),
+  });
+  void paintInput;
+  rasterStore.onNotice((m) => toast(areas.vpFrame, m));
   const palette = new Palette(areas.root);
   palette.setCommands(buildCommands(actions));
 
@@ -287,6 +345,15 @@ function start(): void {
   });
   areas.viewport.addEventListener("pointerenter", () => (pointerInViewport = true));
   areas.viewport.addEventListener("pointerleave", () => (pointerInViewport = false));
+  // M in the viewport: the bone collections menu (move the selected bones to a collection).
+  let lastPointer: [number, number] = [200, 200];
+  areas.viewport.addEventListener("pointermove", (e) => (lastPointer = [e.clientX, e.clientY]));
+  window.addEventListener("keydown", (e) => {
+    if (e.code !== "KeyM" || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (!collectionMenuKeyApplies(mode) || !pointerInViewport || isTextFocus() || !view || document.querySelector(".modal-back")) return;
+    e.preventDefault();
+    openCollectionMenu(lastPointer[0], lastPointer[1], view);
+  });
 
   // UI-only keys: F3 opens the command palette, Tab cycles the mode (never while typing or in a dialog).
   window.addEventListener("keydown", (e) => {

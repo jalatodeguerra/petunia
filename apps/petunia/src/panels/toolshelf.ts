@@ -2,6 +2,7 @@ import type { ModalOpName, ViewModel } from "../api";
 import { button, el } from "../dom";
 import { icon, type IconName } from "../icons";
 import type { Mode } from "../logic";
+import type { PaintToolName } from "../paint-api";
 
 interface Tool {
   id: string;
@@ -35,13 +36,19 @@ const WEIGHTS: Item[] = [
   { id: "wsample", icon: "picker", title: "Sample weight (Ctrl)", phase: "P2" },
 ];
 const PAINT: Item[] = [
-  { id: "marquee", icon: "marquee", title: "Marquee (M)", phase: "P2" },
+  { id: "marquee", icon: "marquee", title: "Rectangular marquee (M)" },
+  { id: "lasso", icon: "lasso", title: "Lasso (Q)" },
+  { id: "move_sel", icon: "moveSel", title: "Move selection (V, Alt-drag copies)" },
   "sep",
-  { id: "pencil", icon: "pencil", title: "Pencil (B)", phase: "P2" },
-  { id: "eraser", icon: "eraser", title: "Eraser (E)", phase: "P2" },
-  { id: "fill", icon: "fill", title: "Fill (G)", phase: "P2" },
-  { id: "line", icon: "line", title: "Line (L)", phase: "P2" },
-  { id: "picker", icon: "picker", title: "Eyedropper (I)", phase: "P2" },
+  { id: "pencil", icon: "pencil", title: "Pencil (B, Shift-click draws a line)" },
+  { id: "brush", icon: "brush", title: "Soft brush (P)" },
+  { id: "eraser", icon: "eraser", title: "Eraser (E)" },
+  { id: "fill", icon: "fill", title: "Fill (G)" },
+  "sep",
+  { id: "line", icon: "line", title: "Line (L)" },
+  { id: "rect", icon: "rect", title: "Rectangle (U)" },
+  { id: "ellipse", icon: "ellipse", title: "Ellipse (O)" },
+  { id: "picker", icon: "picker", title: "Eyedropper (I, or hold Alt)" },
 ];
 
 const SETS: Record<Mode, Item[]> = { setup: SETUP, animate: ANIMATE, weights: WEIGHTS, paint: PAINT };
@@ -55,6 +62,7 @@ export class ToolShelf {
   constructor(
     parent: HTMLElement,
     private readonly startModal: (op: ModalOpName) => void,
+    private readonly setPaintTool: (tool: PaintToolName) => void = () => undefined,
   ) {
     parent.append(this.root);
     // Keep clicks on the shelf away from the window-level input forwarding side effects.
@@ -73,6 +81,13 @@ export class ToolShelf {
       b.setAttribute("aria-label", it.title);
       b.append(icon(it.icon, 16));
       if (it.phase) b.disabled = true;
+      if (mode === "paint") {
+        const tool = it.id as PaintToolName;
+        b.addEventListener("click", () => {
+          this.setPaintTool(tool);
+          b.blur();
+        });
+      }
       if (it.op) {
         const op = it.op;
         b.addEventListener("click", () => this.startModal(op));
@@ -87,7 +102,7 @@ export class ToolShelf {
     if (this.mode !== mode) this.build(mode);
     const busy = v.modal !== null;
     // Truthful highlight: a running G/R/S lights its tool, otherwise Select is the active tool.
-    const id = mode === "setup" || mode === "animate" ? (v.modal?.op ?? "select") : "";
+    const id = mode === "setup" || mode === "animate" ? (v.modal?.op ?? "select") : mode === "paint" ? v.paint.tool : "";
     for (const [k, b] of this.btns) {
       const tool = SETS[mode].find((t) => t !== "sep" && t.id === k) as Tool | undefined;
       b.classList.toggle("on", k === id);

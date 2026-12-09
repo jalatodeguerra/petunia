@@ -151,3 +151,12 @@ describe("command palette", () => {
     expect(Object.keys(buildMenus(actions))).toEqual(["File", "Edit", "View", "Select", "Rig", "Animate", "Paint", "Export", "Help"]);
   });
 });
+
+describe("collection menu key", () => {
+  it("is not available in Paint mode", async () => {
+    const { collectionMenuKeyApplies } = await import("./logic");
+    expect(collectionMenuKeyApplies("paint")).toBe(false);
+    expect(collectionMenuKeyApplies("setup")).toBe(true);
+    expect(collectionMenuKeyApplies("weights")).toBe(true);
+  });
+});

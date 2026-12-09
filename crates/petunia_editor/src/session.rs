@@ -85,6 +85,10 @@ pub enum WireEvent {
     },
     PointerGone,
     FocusLost,
+    /// Pen pressure (`0..=1`) of the pointer events that follow; a mouse is `1`.
+    Pressure {
+        value: f32,
+    },
 }
 
 impl WireEvent {
@@ -141,6 +145,7 @@ impl WireEvent {
             }],
             WireEvent::PointerGone => vec![InputEvent::PointerGone],
             WireEvent::FocusLost => vec![InputEvent::FocusLost],
+            WireEvent::Pressure { .. } => Vec::new(),
         }
     }
 }
@@ -346,6 +351,25 @@ impl EditorSession {
         }
     }
 
+    /// Before an action that edits the document outside the running operator: end the gesture,
+    /// confirm a running vertex operator, and report whether it is now safe to edit. `false`
+    /// while a weight stroke, drag or other transaction is still open (the action must be
+    /// refused so it cannot join that transaction).
+    pub(crate) fn settle(&mut self) -> bool {
+        self.end_gesture();
+        if self.editor.mesh.modal.is_some() {
+            self.editor.confirm_vertex_modal();
+        }
+        if self.editor.mesh_busy()
+            || self.editor.paint.stroking()
+            || self.editor.history.in_transaction()
+        {
+            self.editor.message = "Finish the current operation first".into();
+            return false;
+        }
+        true
+    }
+
     /// Commit an open Properties transaction (so a later command does not join it).
     pub fn end_gesture(&mut self) {
         if self.gesture.force_end() {
@@ -363,9 +387,36 @@ impl EditorSession {
         self.pointer_in_viewport = pointer_in_viewport;
         let mut request = None;
         for ev in &events {
+            if let WireEvent::Pressure { value } = ev
+                && value.is_finite()
+            {
+                self.editor.mesh.pressure = value.clamp(0.0, 1.0);
+            }
             for ie in ev.to_input() {
                 if let InputEvent::PointerMoved(p) | InputEvent::Button { pos: p, .. } = ie {
                     self.last_cursor = p;
+                }
+                // Paint mode owns its hotkeys and left clicks (strokes use the paint commands).
+                if crate::paint_mode::route_event(
+                    &mut self.editor,
+                    &ie,
+                    text_focus,
+                    pointer_in_viewport,
+                ) {
+                    continue;
+                }
+                // Mesh edit and weight paint (Setup sub-modes) see the event next.
+                if self.editor.mode != crate::anim::EditorMode::Paint
+                    && self.editor.mesh_input(
+                        &ie,
+                        crate::mesh_input::MeshCtx {
+                            text_focus,
+                            pointer_in_viewport,
+                        },
+                    )
+                {
+                    self.end_gesture();
+                    continue;
                 }
                 let ctx = RouterCtx {
                     text_focus,
@@ -411,11 +462,19 @@ impl EditorSession {
 
     pub fn select_all(&mut self) {
         self.end_gesture();
+        if self.editor.mesh.mode == crate::mesh_edit::MeshMode::Edit {
+            self.editor.select_all_vertices();
+            return;
+        }
         self.editor.select_all();
     }
 
     pub fn deselect_all(&mut self) {
         self.end_gesture();
+        if self.editor.mesh.mode == crate::mesh_edit::MeshMode::Edit {
+            self.editor.select_no_vertices();
+            return;
+        }
         if self.editor.modal.is_none() {
             self.editor.selection.clear();
         }
@@ -428,14 +487,16 @@ impl EditorSession {
 
     pub fn undo(&mut self) {
         self.end_gesture();
-        if self.editor.modal.is_none() {
+        if self.editor.modal.is_none() && !self.editor.mesh_busy() && !self.editor.paint.stroking()
+        {
             self.editor.undo();
         }
     }
 
     pub fn redo(&mut self) {
         self.end_gesture();
-        if self.editor.modal.is_none() {
+        if self.editor.modal.is_none() && !self.editor.mesh_busy() && !self.editor.paint.stroking()
+        {
             self.editor.redo();
         }
     }
@@ -450,6 +511,11 @@ impl EditorSession {
     /// Start G / R / S from a shell button, at the last known pointer position.
     pub fn start_modal(&mut self, op: Op) {
         self.end_gesture();
+        if self.editor.mesh.mode == crate::mesh_edit::MeshMode::Edit {
+            let w = self.editor.cursor_world(self.last_cursor);
+            self.editor.start_vertex_modal(op, w, false);
+            return;
+        }
         self.editor.start_modal(op, self.last_cursor);
     }
 
@@ -681,6 +747,12 @@ impl EditorSession {
 
     pub fn insert_key(&mut self) {
         self.end_gesture();
+        if self.editor.mesh.mode == crate::mesh_edit::MeshMode::Edit
+            && self.editor.mode == EditorMode::Animate
+            && self.editor.insert_deform_key()
+        {
+            return;
+        }
         self.editor.insert_keys();
     }
 

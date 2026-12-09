@@ -68,6 +68,7 @@ pub fn fixture_doc() -> Document {
         project_type: ProjectType::Mixed,
         pixel_mode: true,
         default_fps: 12.0,
+        palettes: Vec::new(),
     });
     let asset = AssetId::from_u64(0xa0a0_0000_0000_0001);
     doc.assets.insert(
@@ -370,6 +371,7 @@ pub fn p2_doc() -> Document {
         project_type: ProjectType::TwoD,
         pixel_mode: false,
         default_fps: 24.0,
+        palettes: Vec::new(),
     });
     let asset = AssetId::from_u64(0xa0a0_0000_0000_0002);
     doc.assets.insert(

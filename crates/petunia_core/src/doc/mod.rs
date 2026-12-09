@@ -11,11 +11,13 @@ use crate::skeleton::Skeleton;
 
 pub mod command;
 pub mod history;
+pub mod palette;
 pub mod raster;
 pub mod validate;
 
 pub use command::{AppliedCommand, Command, CommandError, DirtySet};
 pub use history::{CommandHistory, CommandHost, HistoryEvent};
+pub use palette::{Palette, PaletteEntry};
 pub use raster::{RasterImage, TILE_SIZE, TileCoord, TileData};
 pub use validate::{
     Problem, Severity, check_document, check_document_with_ids, check_skeleton, repair_all, repairs,
@@ -58,6 +60,10 @@ pub struct ProjectSettings {
     pub project_type: ProjectType,
     pub pixel_mode: bool,
     pub default_fps: f32,
+    /// Project palettes (colour data for the paint tools and palette swaps). Edited through
+    /// `SetProjectSettings`, so every change is one undo step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palettes: Vec<Palette>,
 }
 
 impl Default for ProjectSettings {
@@ -67,6 +73,7 @@ impl Default for ProjectSettings {
             project_type: ProjectType::TwoD,
             pixel_mode: false,
             default_fps: 24.0,
+            palettes: Vec::new(),
         }
     }
 }

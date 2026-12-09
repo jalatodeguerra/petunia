@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::Vec2;
 use petunia_core::clip::{AnimationClip, KeyValue, Keyframe, Track, TrackTarget};
 use petunia_core::doc::Command;
-use petunia_core::eval::{ClipSample, InstanceState, PoseBuffer, seek};
+use petunia_core::eval::{ClipSample, InstanceState, PoseBuffer, SampleMode, seek};
 use petunia_core::id::{AttachmentId, BoneId, CelId, ClipId, ConstraintId, SlotId};
 use petunia_core::math::{Transform2D, WorldBonePose, wrap_angle};
 use petunia_core::runtime::{CompiledClip, CompiledRig, compile_clip, compile_rig};
@@ -33,6 +33,10 @@ pub struct PoseFrame {
     pub attachment: BTreeMap<SlotId, Option<AttachmentId>>,
     pub cel: BTreeMap<SlotId, Option<CelId>>,
     pub color: BTreeMap<SlotId, [f32; 4]>,
+    /// Evaluated deform offsets of the slots whose mesh has a deform track (Animate mode).
+    pub deform: BTreeMap<SlotId, Vec<Vec2>>,
+    /// Slots back to front: the setup order with the draw order keys of the clip applied.
+    pub draw_order: Vec<SlotId>,
 }
 
 /// A compiled rig and clip that can be sampled at many times (playback, baking).
@@ -40,6 +44,8 @@ pub struct Evaluator {
     rig: CompiledRig,
     clip: Option<CompiledClip>,
     scale: Vec2,
+    /// Preview mix tracks sampled after the active clip (see `crate::rigging`).
+    mix: Vec<(CompiledClip, f32, SampleMode, Option<u16>)>,
 }
 
 impl Evaluator {
@@ -55,25 +61,48 @@ impl Evaluator {
             }
             None => None,
         };
-        Some(Self { rig, clip, scale })
+        Some(Self {
+            rig,
+            clip,
+            scale,
+            mix: Vec::new(),
+        })
+    }
+
+    /// Add a preview mix track: another clip played at the same time with a weight, a blend
+    /// mode and an optional bone mask (by name). Clips that do not compile are skipped.
+    pub fn with_mix(
+        mut self,
+        clip: &AnimationClip,
+        weight: f32,
+        mode: SampleMode,
+        mask: Option<&str>,
+    ) -> Self {
+        if let Ok(cc) = compile_clip(&self.rig, clip) {
+            let mask = mask.and_then(|m| self.rig.mask_index(m));
+            self.mix.push((cc, weight.clamp(0.0, 1.0), mode, mask));
+        }
+        self
     }
 
     /// Evaluate at `ticks` (core eval: tracks, then IK).
     pub fn eval(&self, sk: &Skeleton, ticks: f64) -> PoseFrame {
         let mut pose = PoseBuffer::new(&self.rig);
-        let mut state = InstanceState::new(1);
+        let mut state = InstanceState::new(1 + self.mix.len());
         state.skeleton_scale = self.scale;
         let secs = ticks / TICKS_PER_SECOND as f64;
-        match &self.clip {
-            Some(c) => seek(
-                &self.rig,
-                &[ClipSample::new(c, secs)],
-                &mut pose,
-                &mut state,
-                secs,
-            ),
-            None => seek(&self.rig, &[], &mut pose, &mut state, secs),
+        let mut samples: Vec<ClipSample> = Vec::new();
+        if let Some(c) = &self.clip {
+            samples.push(ClipSample::new(c, secs));
+            for (cc, weight, mode, mask) in &self.mix {
+                let mut s = ClipSample::new(cc, secs);
+                s.weight = *weight;
+                s.mode = *mode;
+                s.mask = *mask;
+                samples.push(s);
+            }
         }
+        seek(&self.rig, &samples, &mut pose, &mut state, secs);
         let mut f = PoseFrame::default();
         let Some(ids) = &self.rig.ids else { return f };
         for (i, id) in ids.bones.iter().enumerate() {
@@ -93,7 +122,18 @@ impl Evaluator {
             };
             f.cel.insert(*slot, cel);
             f.color.insert(*slot, pose.colors[i]);
+            if pose.deform_attachment[i].is_some()
+                && pose.deform_attachment[i] == pose.attachments[i]
+                && !pose.deform[i].is_empty()
+            {
+                f.deform.insert(*slot, pose.deform[i].clone());
+            }
         }
+        f.draw_order = pose
+            .draw_order
+            .iter()
+            .filter_map(|i| ids.slots.get(*i as usize).copied())
+            .collect();
         let _ = sk;
         f
     }
@@ -274,16 +314,29 @@ impl Editor {
         self.anim.playing = false;
         self.anim.temp.clear();
         self.mode = mode;
-        if mode == EditorMode::Animate && self.clip_list().is_empty() {
+        // Mesh edit and weight paint are Setup/Animate sub-modes; Paint mode owns the viewport.
+        if mode == EditorMode::Paint && self.mesh.mode != crate::mesh_edit::MeshMode::Off {
+            self.set_mesh_mode(crate::mesh_edit::MeshMode::Off);
+        }
+        if mode.has_playhead() && self.clip_list().is_empty() {
             self.new_clip();
         }
-        if mode == EditorMode::Animate {
+        if mode.has_playhead() {
             self.anim.clip = self.active_clip_id();
             self.anim.time = self.playhead();
         }
     }
 
     // ----- time -----
+
+    /// Transport (play, step, jump) works in every mode that has a timeline.
+    fn require_timeline(&mut self) -> bool {
+        if !self.mode.has_playhead() {
+            self.message = "Switch to Animate mode first".into();
+            return false;
+        }
+        true
+    }
 
     fn require_animate(&mut self) -> bool {
         if self.mode != EditorMode::Animate {
@@ -295,7 +348,7 @@ impl Editor {
 
     /// Move the playhead to `frame` (clamped to the clip). Drops un-keyed pose edits.
     pub fn set_frame(&mut self, frame: f64) {
-        if self.mode != EditorMode::Animate || self.modal.is_some() {
+        if !self.mode.has_playhead() || self.modal.is_some() {
             return;
         }
         self.anim.playing = false;
@@ -305,7 +358,7 @@ impl Editor {
     }
 
     pub fn step_frames(&mut self, delta: i64) {
-        if !self.require_animate() {
+        if !self.require_timeline() {
             return;
         }
         let f = self.frame() + delta;
@@ -313,13 +366,13 @@ impl Editor {
     }
 
     pub fn jump_start(&mut self) {
-        if self.require_animate() {
+        if self.require_timeline() {
             self.set_frame(0.0);
         }
     }
 
     pub fn jump_end(&mut self) {
-        if self.require_animate() {
+        if self.require_timeline() {
             self.set_frame(self.end_frame() as f64);
         }
     }
@@ -349,7 +402,7 @@ impl Editor {
 
     /// Jump to the previous (`dir < 0`) or next key of the selected bones (all bones when none selected).
     pub fn jump_key(&mut self, dir: i32) {
-        if !self.require_animate() {
+        if !self.require_timeline() {
             return;
         }
         let sel = self.selection.bones.clone();
@@ -367,7 +420,7 @@ impl Editor {
     }
 
     pub fn play(&mut self) {
-        if !self.require_animate() || self.modal.is_some() || self.clip_duration() <= 0 {
+        if !self.require_timeline() || self.modal.is_some() || self.clip_duration() <= 0 {
             return;
         }
         self.anim.temp.clear();
@@ -398,7 +451,7 @@ impl Editor {
 
     /// Advance playback by `dt` seconds of wall-clock time (called once per animation frame).
     pub fn tick(&mut self, dt: f64) {
-        if !self.anim.playing || self.mode != EditorMode::Animate {
+        if !self.anim.playing || !self.mode.has_playhead() {
             return;
         }
         let looping = self.active_clip().is_some_and(|(_, c)| c.looping);
@@ -415,7 +468,7 @@ impl Editor {
 
     /// The pose the viewport shows: rest pose in Setup mode, the evaluated clip in Animate mode.
     pub fn pose_frame(&self) -> PoseFrame {
-        if self.mode == EditorMode::Animate
+        if self.mode.has_playhead()
             && let Some(f) = self.eval_current()
         {
             return f;
@@ -427,6 +480,7 @@ impl Editor {
         let mut f = PoseFrame::default();
         let Some(sk) = self.skeleton() else { return f };
         f.world = rest_world_poses_scaled(sk, self.flip_scale());
+        f.draw_order = sk.flatten_layers().into_iter().map(|(s, _)| s).collect();
         for &b in sk.bones.keys() {
             if let Some(t) = rest_2d(sk, b) {
                 f.local.insert(b, t);
@@ -454,7 +508,10 @@ impl Editor {
     fn eval_current(&self) -> Option<PoseFrame> {
         let sk = self.skeleton()?;
         let clip = self.clip_with_temp();
-        let ev = Evaluator::new(sk, clip.as_ref(), self.flip_scale())?;
+        let mut ev = Evaluator::new(sk, clip.as_ref(), self.flip_scale())?;
+        for (c, weight, mode, mask) in self.mix_preview_clips() {
+            ev = ev.with_mix(&c, weight, mode, mask.as_deref());
+        }
         Some(ev.eval(sk, self.playhead()))
     }
 
@@ -592,20 +649,117 @@ impl Editor {
         self.run_transaction("Delete keyframe", cmds);
     }
 
-    /// Run several commands as one undo step.
-    pub(crate) fn run_transaction(&mut self, label: &str, cmds: Vec<Command>) {
+    /// Run commands as one undo step. `false` (with a message) when one failed (everything is
+    /// rolled back); nothing to do counts as success. Auto, auto-clamped and vector handles of
+    /// scalar keys next to a changed key are recomputed in the same step.
+    ///
+    /// Inside an outer transaction (a Properties drag) the commands join it, only their own ops
+    /// are rolled back on failure, and the handle refresh waits for the outermost commit
+    /// ([`Self::end_edit`]) so a long drag does not pile up refresh ops.
+    pub(crate) fn run_transaction(&mut self, label: &str, cmds: Vec<Command>) -> bool {
         if cmds.is_empty() {
-            return;
+            return true;
         }
+        let touched = touched_scalar_keys(&cmds);
+        let nested = self.history.in_transaction();
+        // A single command either applies or changes nothing, so only a batch needs a mark that
+        // later ops cannot merge into (which would also keep drags coalescing).
+        let mark = if cmds.len() > 1 {
+            self.history.transaction_mark()
+        } else {
+            self.history.transaction_len()
+        };
         self.history.begin_transaction(label);
         for c in cmds {
             if let Err(e) = self.history.push_to_transaction(&mut self.doc, c) {
                 self.message = format!("{label} failed: {e}");
-                let _ = self.history.cancel_transaction(&mut self.doc);
-                return;
+                self.abort_transaction(nested, mark);
+                return false;
             }
         }
+        if nested {
+            self.anim.pending_refresh.extend(touched);
+        } else if let Err(e) = self.refresh_auto_handles(&touched) {
+            self.message = format!("{label} failed: {e}");
+            self.abort_transaction(nested, mark);
+            return false;
+        }
         self.history.commit_transaction();
+        true
+    }
+
+    /// Undo what a failed [`Self::run_transaction`] did: the whole transaction when it opened
+    /// it, otherwise only the ops after `mark` (the outer transaction stays open).
+    fn abort_transaction(&mut self, nested: bool, mark: usize) {
+        if nested {
+            let _ = self.history.rollback_transaction_to(&mut self.doc, mark);
+            self.history.commit_transaction();
+        } else {
+            let _ = self.history.cancel_transaction(&mut self.doc);
+        }
+    }
+
+    /// Recompute the handles of the scalar keys adjacent to edits made while an outer
+    /// transaction was open. Called by [`Self::end_edit`] just before the commit.
+    pub(crate) fn flush_pending_refresh(&mut self) {
+        if self.anim.pending_refresh.is_empty() {
+            return;
+        }
+        let touched: Vec<_> = std::mem::take(&mut self.anim.pending_refresh)
+            .into_iter()
+            .collect();
+        let mark = self.history.transaction_mark();
+        if let Err(e) = self.refresh_auto_handles(&touched) {
+            self.message = format!("Edit failed: {e}");
+            let _ = self.history.rollback_transaction_to(&mut self.doc, mark);
+        }
+    }
+
+    /// Recompute the derived handles around the given `(clip, track, key time)` edits, as extra
+    /// commands of the open transaction. Work is proportional to the number of edits: only the
+    /// keys next to an edit are looked at. A key that now sits at an edited time and both its
+    /// neighbours are refreshed; after a removal only the two keys that became adjacent are.
+    fn refresh_auto_handles(
+        &mut self,
+        touched: &[(ClipId, TrackTarget, Ticks)],
+    ) -> Result<(), petunia_core::doc::CommandError> {
+        let mut by_track: BTreeMap<(ClipId, &TrackTarget), BTreeSet<Ticks>> = BTreeMap::new();
+        for (clip, target, time) in touched {
+            by_track.entry((*clip, target)).or_default().insert(*time);
+        }
+        for ((clip, target), times) in by_track {
+            let Some(Track::Scalar(keys)) =
+                self.doc.clips.get(&clip).and_then(|c| c.tracks.get(target))
+            else {
+                continue;
+            };
+            let mut idx: BTreeSet<usize> = BTreeSet::new();
+            for time in times {
+                let at = keys.partition_point(|k| k.time < time);
+                let present = keys.get(at).is_some_and(|k| k.time == time);
+                let end = if present { at + 1 } else { at };
+                for i in at.saturating_sub(1)..=end {
+                    if i < keys.len() {
+                        idx.insert(i);
+                    }
+                }
+            }
+            let cmds: Vec<Command> = idx
+                .into_iter()
+                .filter_map(|i| {
+                    let new = crate::graph::auto_handle_at(keys, i);
+                    (new != keys[i]).then(|| Command::SetKeyframe {
+                        clip,
+                        target: target.clone(),
+                        key: KeyValue::Scalar(new),
+                    })
+                })
+                .collect();
+            for c in cmds {
+                self.history.push_to_transaction(&mut self.doc, c)?;
+            }
+        }
+        Ok(())
     }
 
     // ----- IK -----
@@ -820,6 +974,10 @@ impl Editor {
     }
 
     pub(crate) fn run_cmd(&mut self, cmd: Command) {
+        if !touched_scalar_keys(std::slice::from_ref(&cmd)).is_empty() {
+            self.run_transaction("Edit", vec![cmd]);
+            return;
+        }
         if let Err(e) = self.history.execute(&mut self.doc, cmd) {
             self.message = format!("Edit failed: {e}");
         }
@@ -829,6 +987,25 @@ impl Editor {
     pub fn world_of(&self, b: BoneId) -> Option<WorldBonePose> {
         self.pose_frame().world.get(&b).copied()
     }
+}
+
+/// `(clip, track, time)` of every scalar key the commands set or remove.
+fn touched_scalar_keys(cmds: &[Command]) -> Vec<(ClipId, TrackTarget, Ticks)> {
+    cmds.iter()
+        .filter_map(|c| match c {
+            Command::SetKeyframe {
+                clip,
+                target,
+                key: KeyValue::Scalar(k),
+            } => Some((*clip, target.clone(), k.time)),
+            Command::RemoveKeyframe { clip, target, time }
+                if target.value_kind() == petunia_core::clip::ValueKind::Scalar =>
+            {
+                Some((*clip, target.clone(), *time))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The first cel of a sequence attachment (the rest state of a layer).
@@ -857,6 +1034,47 @@ mod tests {
             scale: 1.0,
         };
         e
+    }
+
+    #[test]
+    fn auto_handles_follow_keys_set_next_to_a_bezier_segment() {
+        use petunia_core::clip::{Interp, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        for (t, v) in [(0, 0.0), (1000, 1.0), (2000, 0.0)] {
+            let mut k = Keyframe::linear(Ticks(t), v);
+            k.interp = Interp::Bezier;
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(k),
+            });
+        }
+        let Some(Track::Scalar(ks)) = e.doc.clips[&clip].tracks.get(&target) else {
+            panic!("track")
+        };
+        assert!(ks[0].out_handle.dt > 0.0, "handles were computed: {ks:?}");
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        crate::graph::clamp_handles(&mut again);
+        assert_eq!(&again, ks, "every handle is consistent with its neighbours");
+        // Each edit was one undo step.
+        let depth = e.history.undo_len();
+        e.run_cmd(Command::RemoveKeyframe {
+            clip,
+            target: target.clone(),
+            time: Ticks(1000),
+        });
+        assert_eq!(e.history.undo_len(), depth + 1);
+        let Some(Track::Scalar(ks)) = e.doc.clips[&clip].tracks.get(&target) else {
+            panic!("track")
+        };
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        crate::graph::clamp_handles(&mut again);
+        assert_eq!(&again, ks);
     }
 
     /// An Animate-mode editor on a fresh empty clip (24 frames at 24 fps).
@@ -1565,5 +1783,184 @@ mod tests {
             .png(&opened.doc, opened.path.as_deref(), first_asset)
             .unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    fn bez(t: i64, v: f32, kind: petunia_core::clip::HandleKind) -> Keyframe<f32> {
+        let mut k = Keyframe::linear(Ticks(t), v);
+        k.interp = petunia_core::clip::Interp::Bezier;
+        k.in_handle.kind = kind;
+        k.out_handle.kind = kind;
+        k
+    }
+
+    fn scalar_keys(e: &Editor, clip: ClipId, target: &TrackTarget) -> Vec<Keyframe<f32>> {
+        let Some(Track::Scalar(ks)) = e.doc.clips[&clip].tracks.get(target) else {
+            panic!("track")
+        };
+        ks.clone()
+    }
+
+    #[test]
+    fn deleting_half_of_a_long_auto_track_is_fast_and_consistent() {
+        use petunia_core::clip::{HandleKind, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        let sets: Vec<Command> = (0..2000)
+            .map(|i| Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(bez(i * 10, ((i * 7) % 13) as f32, HandleKind::Auto)),
+            })
+            .collect();
+        assert!(e.run_transaction("keys", sets));
+        let removes: Vec<Command> = (0..1000)
+            .map(|i| Command::RemoveKeyframe {
+                clip,
+                target: target.clone(),
+                time: Ticks(i * 20 + 10),
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        assert!(e.run_transaction("delete", removes));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        let ks = scalar_keys(&e, clip, &target);
+        assert_eq!(ks.len(), 1000);
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        assert_eq!(again, ks, "every auto handle matches its neighbours");
+    }
+
+    #[test]
+    fn inserting_between_free_handle_keys_leaves_their_handles_alone() {
+        use petunia_core::clip::{Handle, HandleKind, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        let free = |t: i64, v: f32| {
+            let mut k = bez(t, v, HandleKind::Free);
+            // Deliberately longer than the segment: the evaluator clamps at runtime.
+            k.out_handle = Handle {
+                dt: 5000.0,
+                dv: 3.0,
+                kind: HandleKind::Free,
+            };
+            k.in_handle = Handle {
+                dt: -4000.0,
+                dv: -2.0,
+                kind: HandleKind::Free,
+            };
+            k
+        };
+        for k in [free(0, 0.0), free(1000, 1.0)] {
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(k),
+            });
+        }
+        let before = scalar_keys(&e, clip, &target);
+        e.run_cmd(Command::SetKeyframe {
+            clip,
+            target: target.clone(),
+            key: KeyValue::Scalar(bez(500, 5.0, HandleKind::Auto)),
+        });
+        let after = scalar_keys(&e, clip, &target);
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[2], before[1]);
+        // An Auto key on both sides of the insertion is refreshed.
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        for (t, v) in [(0, 0.0), (1000, 1.0)] {
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(bez(t, v, HandleKind::Auto)),
+            });
+        }
+        e.run_cmd(Command::SetKeyframe {
+            clip,
+            target: target.clone(),
+            key: KeyValue::Scalar(bez(500, 5.0, HandleKind::Auto)),
+        });
+        let ks = scalar_keys(&e, clip, &target);
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        assert_eq!(again, ks);
+        assert!((ks[0].out_handle.dt - 500.0 / 3.0).abs() < 1e-3);
+        assert!((ks[2].in_handle.dt + 500.0 / 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn auto_key_slider_drag_is_one_step_with_bounded_transaction() {
+        use petunia_core::clip::{HandleKind, KeyValue};
+        let mut e = animating();
+        let b = bone(&e, "head");
+        let clip = e.active_clip_id().unwrap();
+        let target = TrackTarget::BoneRotation(b);
+        for (t, v) in [(0, 0.0), (1000, 1.0), (2000, 0.0)] {
+            e.run_cmd(Command::SetKeyframe {
+                clip,
+                target: target.clone(),
+                key: KeyValue::Scalar(bez(t, v, HandleKind::Auto)),
+            });
+        }
+        let before = e.doc.clone();
+        let steps = e.history.undo_len();
+        e.begin_edit("Drag");
+        let mut max_len = 0;
+        for i in 0..50 {
+            let ok = e.run_transaction(
+                "Edit",
+                vec![Command::SetKeyframe {
+                    clip,
+                    target: target.clone(),
+                    key: KeyValue::Scalar(bez(1000, 1.0 + i as f32 * 0.1, HandleKind::Auto)),
+                }],
+            );
+            assert!(ok);
+            assert!(e.history.in_transaction(), "outer transaction still open");
+            max_len = max_len.max(e.history.transaction_len());
+        }
+        assert!(max_len <= 2, "{max_len}");
+        // A failing command inside the drag rolls back only itself.
+        let len = e.history.transaction_len();
+        let ok = e.run_transaction(
+            "Edit",
+            vec![
+                Command::SetKeyframe {
+                    clip,
+                    target: target.clone(),
+                    key: KeyValue::Scalar(bez(1500, 9.0, HandleKind::Auto)),
+                },
+                Command::RemoveKeyframe {
+                    clip,
+                    target: target.clone(),
+                    time: Ticks(777),
+                },
+            ],
+        );
+        assert!(!ok);
+        assert!(e.history.in_transaction());
+        assert_eq!(e.history.transaction_len(), len);
+        assert_eq!(scalar_keys(&e, clip, &target).len(), 3);
+        e.end_edit();
+        assert!(!e.history.in_transaction());
+        assert_eq!(e.history.undo_len(), steps + 1);
+        let ks = scalar_keys(&e, clip, &target);
+        let mut again = ks.clone();
+        crate::graph::auto_handles(&mut again);
+        assert_eq!(again, ks, "handles refreshed once at the end");
+        assert!(e.undo());
+        assert_eq!(e.doc, before);
     }
 }

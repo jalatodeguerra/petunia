@@ -1,6 +1,7 @@
 // The Bone constraints tab: two-bone IK constraints with mix and bend direction.
 import type { ConstraintView, ViewModel } from "../api";
 import { button, el } from "../dom";
+import { AdvConstraints } from "./advconstraints";
 
 export interface IkActions {
   /** Open / close one undo step around a slider drag. */
@@ -28,6 +29,7 @@ export class ConstraintsPanel {
     title: "Key the IK result into the rotation tracks of the chain over the whole clip (Animate mode)",
   });
   private readonly rows = new Map<string, Row>();
+  private readonly adv = new AdvConstraints();
   private sig = "";
   private dragging = false;
 
@@ -37,12 +39,13 @@ export class ConstraintsPanel {
     this.bake.addEventListener("click", () => this.a.bakeIk());
     const bar = el("div", "ik-bar");
     bar.append(add, this.bake);
-    this.root.append(bar, this.empty, this.list);
+    this.root.append(bar, this.empty, this.list, this.adv.root);
   }
 
   update(v: ViewModel): void {
+    this.adv.update(v);
     this.bake.disabled = v.mode !== "animate" || v.constraints.length === 0;
-    this.empty.hidden = v.constraints.length > 0;
+    this.empty.hidden = v.constraints.length > 0 || v.panels.rigging.constraints.length > 0;
     const sig = JSON.stringify(v.constraints.map((c) => [c.id, c.name, c.parent, c.child, c.target]));
     if (sig !== this.sig && !this.dragging) {
       this.sig = sig;

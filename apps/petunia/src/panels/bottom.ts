@@ -1,10 +1,8 @@
-import type { LayerNodeView, ViewModel } from "../api";
+import type { ViewModel } from "../api";
 import { Memo, button, el } from "../dom";
-import { icon } from "../icons";
 import { boneNamesInTreeOrder, type Mode } from "../logic";
+import { GraphPanel } from "./graph";
 import { Timeline, type TimelineActions } from "./timeline";
-
-const FRAMES = 6;
 
 export interface ConstraintActions {
   removeIk(id: string): void;
@@ -13,23 +11,15 @@ export interface ConstraintActions {
   bakeIk(): void;
 }
 
-function mono(text: string, cls = ""): HTMLElement {
-  return el("span", `field-box mono ${cls}`.trim(), text);
-}
-function ib(name: Parameters<typeof icon>[0], title: string): HTMLButtonElement {
-  const b = button("ibtn", "", { title, disabled: true });
-  b.append(icon(name, 13));
-  return b;
-}
-
 /** Mode-dependent bottom panel. Everything that needs data the document does not have yet is drawn disabled. */
 export class BottomPanel {
   private readonly memo = new Memo();
   private readonly timeline: Timeline;
-  private readonly collapsed = new Set<string>();
   private mode: Mode = "setup";
   private view: ViewModel | null = null;
   private dopeTab: "dope" | "graph" = "dope";
+  private readonly graph = new GraphPanel();
+  private graphMounted = false;
 
   constructor(
     private readonly head: HTMLElement,
@@ -46,7 +36,11 @@ export class BottomPanel {
     this.mode = mode;
     this.render();
     // The timeline updates in place (the playhead moves every frame while playing).
-    if (this.mode === "animate" && this.dopeTab === "dope") this.timeline.update(v);
+    if ((this.mode === "animate" && this.dopeTab === "dope") || this.mode === "paint") this.timeline.update(v);
+    else if (this.mode === "animate" && this.graphMounted) {
+      this.timeline.updateHead(v);
+      this.graph.update(v);
+    }
   }
 
   private signature(v: ViewModel): string {
@@ -56,7 +50,7 @@ export class BottomPanel {
       case "animate":
         return JSON.stringify(["animate", this.dopeTab]);
       case "paint":
-        return JSON.stringify(["paint", v.outliner.layers, [...this.collapsed]]);
+        return JSON.stringify(["paint"]);
       case "weights":
         return JSON.stringify(["weights", boneNamesInTreeOrder(v.outliner.bones), v.skeletonName]);
     }
@@ -65,6 +59,10 @@ export class BottomPanel {
   private render(): void {
     const v = this.view;
     if (!v || !this.memo.changed(this.signature(v))) return;
+    if (this.graphMounted) {
+      this.graph.dispose();
+      this.graphMounted = false;
+    }
     this.head.replaceChildren();
     this.body.replaceChildren();
     this.body.className = "bottom-body scroll";
@@ -128,91 +126,28 @@ export class BottomPanel {
     h.append(tabs);
     this.body.className = "bottom-body";
     if (this.dopeTab === "graph") {
-      this.body.append(el("div", "empty pad", "The graph editor arrives in P2. The full dope sheet with layer rows and cels arrives in a later P1 step."));
+      this.timeline.mountHead(h);
+      this.graph.mount(this.body);
+      this.graphMounted = true;
+      this.timeline.updateHead(v);
+      this.graph.update(v);
       return;
     }
     this.timeline.mount(h, this.body);
     this.timeline.update(v);
   }
 
+  /** Paint mode shares the timeline: cels and the playhead decide which drawing a stroke lands on. */
   private paint(v: ViewModel): void {
-    const h = this.head;
-    const play = button("play green", "", { title: "Cels and playback arrive in P1/P2", disabled: true });
-    play.append(icon("play", 13));
-    const onion = button("tgl", "", { disabled: true, title: "Onion skin arrives in P2" });
-    onion.append(icon("onion", 13), el("span", "", "Onion skin"));
-    const nf = button("tgl", "New frame ", { disabled: true, title: "New frame arrives in P2" });
-    nf.append(el("span", "dim", "Alt N"));
-    h.append(
-      el("span", "strong", "Layers and frames"),
-      el("span", "vdiv"),
-      ib("prev", "Frames arrive in P1/P2"),
-      play,
-      ib("next", "Frames arrive in P1/P2"),
-      mono("01 / 06", "off"),
-      onion,
-      nf,
-      el("span", "dim grow right", "Cels arrive in P1/P2 · ○ empty · drawing and linked cels are not available yet"),
-    );
-    const grid = el("div", "lf");
-    const hd = el("div", "lf-head");
-    const hl = el("div", "lf-left dim");
-    hl.append(el("span", "sp"), el("span", "sp"), el("span", "", "Layer"));
-    hd.append(hl);
-    for (let i = 1; i <= FRAMES; i++) {
-      const c = el("div", `lf-fh${i === 1 ? " cur" : ""}`);
-      c.append(el("span", "", String(i)));
-      hd.append(c);
-    }
-    grid.append(hd);
-    if (v.outliner.layers.length === 0) grid.append(el("div", "empty pad", "No layers in this skeleton."));
-    const lay = (nodes: LayerNodeView[], depth: number, path: string) => {
-      nodes.forEach((n, i) => {
-        const key = `${path}/${i}`;
-        const row = el("div", `lf-row${n.kind === "group" ? " group" : ""}${n.kind === "layer" && n.selected ? " sel" : ""}`);
-        const left = el("div", "lf-left");
-        const eye = el("span", "vis off");
-        eye.title = "Layer visibility arrives in P1";
-        eye.append(icon("eye", 13));
-        const lock = el("span", "vis off");
-        lock.title = "Layer lock arrives in P1";
-        lock.append(icon("lock", 13));
-        left.append(eye, lock);
-        const ind = el("span", "indent");
-        ind.style.width = `${depth * 14}px`;
-        left.append(ind);
-        if (n.kind === "group") {
-          const open = !this.collapsed.has(key);
-          const ar = el("span", `arrow${open ? " open" : ""}`);
-          ar.append(icon("chevronRight", 11));
-          left.append(ar, icon("folderGroup", 14, "folder"), el("span", "lbl strong", n.name));
-          row.addEventListener("click", () => {
-            if (!this.collapsed.delete(key)) this.collapsed.add(key);
-            this.render();
-          });
-        } else {
-          left.append(el("span", "arrow none"), el("span", "lbl", n.name), el("span", "dim small blend", n.blendMode));
-        }
-        row.append(left);
-        for (let f = 1; f <= FRAMES; f++) {
-          const c = el("div", `lf-cel${f === 1 ? " cur" : ""}`);
-          c.append(el("span", "cel-empty"));
-          c.title = "Cels arrive in P1/P2";
-          row.append(c);
-        }
-        grid.append(row);
-        if (n.kind === "group" && !this.collapsed.has(key)) lay(n.children, depth + 1, key);
-      });
-    };
-    lay(v.outliner.layers, 0, "L");
-    this.body.className = "bottom-body scroll lf-wrap";
-    this.body.append(grid);
+    this.body.className = "bottom-body";
+    this.timeline.mount(this.head, this.body);
+    this.timeline.update(v);
   }
 
   private weights(v: ViewModel): void {
     this.head.append(
       el("span", "strong", "Weight report"),
-      el("span", "dim", `${v.skeletonName} · per-bone influence after normalizing · arrives in P2`),
+      el("span", "dim", `${v.skeletonName} · per-bone influence after normalizing`),
     );
     const t = el("div", "wtable");
     for (const h of ["Vertex group", "Vertices", "Average influence", "Max"]) t.append(el("span", "th", h));

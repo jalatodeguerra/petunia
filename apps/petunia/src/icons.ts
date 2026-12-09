@@ -15,6 +15,11 @@ const PATHS = {
   wsmear: '<path d="M2.5 11c3-5 6 1 11-5"/><path d="M10 4.5l3.5 1.5L12 9.5"/>',
   wgrad: '<rect x="2.5" y="4" width="11" height="8" rx="1"/><path d="M5 4v8M8 4v8M11 4v8" opacity=".5"/>',
   picker: '<path d="M10 2.5l3.5 3.5-2 2-3.5-3.5zM8.5 5.5L3 11v2h2l5.5-5.5"/>',
+  lasso: '<path d="M3 7c0-2.5 2.5-4.5 5.5-4.5s5 1.6 5 3.6-2.2 3.4-5 3.4c-.8 0-1.5-.1-2.2-.3"/><path d="M6.3 9.2c-1.2.6-1.8 1.5-1.4 2.6.4 1 1.4 1.7 2.4 1.7"/>',
+  moveSel: '<rect x="2.5" y="2.5" width="6" height="6" stroke-dasharray="2 1.5"/><path d="M8 8l5.5 2-2.3 1.2L10 13.5z"/>',
+  brush: '<circle cx="8" cy="8" r="5" opacity=".45"/><circle cx="8" cy="8" r="2.6"/>',
+  rect: '<rect x="2.5" y="4" width="11" height="8"/>',
+  ellipse: '<ellipse cx="8" cy="8" rx="5.5" ry="4"/>',
   marquee: '<rect x="2.5" y="2.5" width="11" height="11" stroke-dasharray="2 2"/>',
   pencil: '<path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z"/>',
   eraser: '<path d="M6 13l-3.5-3.5 6-6L13 8l-5 5z"/><path d="M6 13h7.5"/>',
@@ -50,6 +55,10 @@ const PATHS = {
   pause: '<path d="M5.5 3v10M10.5 3v10" stroke-width="2.2"/>',
   key: '<path d="M8 2l5 6-5 6-5-6z"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
+  flag: '<path d="M4 14V2.5M4 3h8l-2 3 2 3H4"/>',
+  clip: '<path d="M3 3v6a3 3 0 0 0 3 3h7M3 3h7M9 9l4 3-4 3"/>',
+  up: '<path d="M4 10l4-4 4 4"/>',
+  down: '<path d="M4 6l4 4 4-4"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/>',
 } as const;
 

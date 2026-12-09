@@ -66,12 +66,19 @@ pub enum RowId {
     Layer(SlotId),
     Bone(BoneId),
     Channel(BoneId, Channel),
+    /// The Events track.
+    Events,
+    /// The DrawOrder track.
+    DrawOrder,
 }
 
 impl RowId {
     pub fn parse(s: &str) -> Result<Self, String> {
-        if s == "sum" {
-            return Ok(RowId::Summary);
+        match s {
+            "sum" => return Ok(RowId::Summary),
+            "ev" => return Ok(RowId::Events),
+            "do" => return Ok(RowId::DrawOrder),
+            _ => {}
         }
         let id = |t: &str| parse_hex_id(t).map_err(|e| format!("bad row id {s:?}: {e}"));
         let (kind, rest) = s
@@ -102,6 +109,8 @@ impl RowId {
             RowId::Layer(s) => format!("l:{s}"),
             RowId::Bone(b) => format!("b:{b}"),
             RowId::Channel(b, c) => format!("c:{b}:{}", c.name()),
+            RowId::Events => "ev".into(),
+            RowId::DrawOrder => "do".into(),
         }
     }
 }
@@ -293,7 +302,9 @@ impl Editor {
             RowId::Summary => None,
             RowId::Layer(s) => Some(BTreeSet::from([s])),
             RowId::Group(g) => Some(group_slots(sk, g).into_iter().collect()),
-            RowId::Bone(_) | RowId::Channel(..) => Some(BTreeSet::new()),
+            RowId::Bone(_) | RowId::Channel(..) | RowId::Events | RowId::DrawOrder => {
+                Some(BTreeSet::new())
+            }
         };
         clip.tracks
             .keys()
@@ -304,6 +315,8 @@ impl Editor {
                     .is_some_and(|s| slots.as_ref().is_some_and(|x| x.contains(&s))),
                 RowId::Bone(b) => t.bone() == Some(b),
                 RowId::Channel(b, ch) => Channel::of_target(t) == Some((b, ch)),
+                RowId::Events => **t == TrackTarget::Events,
+                RowId::DrawOrder => **t == TrackTarget::DrawOrder,
             })
             .cloned()
             .collect()
@@ -501,8 +514,7 @@ impl Editor {
             return false;
         }
         self.message.clear();
-        self.run_transaction(label, cmds);
-        !self.message.contains("failed")
+        self.run_transaction(label, cmds)
     }
 
     fn tick_of_frame(&self, frame: i64) -> Ticks {
