@@ -1,6 +1,7 @@
 //! The `PetuniaRig` asset: a compiled rig, its clips and the atlas, loaded from runtime JSON.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -87,6 +88,12 @@ impl fmt::Display for PetuniaLoadError {
 
 impl std::error::Error for PetuniaLoadError {}
 
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A loaded runtime export: compiled rig, clips, atlas and the atlas page images.
 #[derive(Asset, TypePath, Clone, Debug)]
 pub struct PetuniaRig {
@@ -102,9 +109,23 @@ pub struct PetuniaRig {
     /// The hot-reload ID table of the file (v2.2+; for older files only the bone ids, if any).
     /// Used to carry live state across a reload.
     pub ids: Option<IdTable>,
+    /// Identifies these contents: unique per load or parse (a clone keeps it: call [`PetuniaRig::touch`] after editing one). A skeleton compares it
+    /// to know that the asset's contents were swapped, whatever the sizes and names.
+    generation: u64,
 }
 
 impl PetuniaRig {
+    /// The content generation (see [`PetuniaRig::touch`]).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Mark the contents as changed after editing the public fields in place (for example through
+    /// `Assets::get_mut`), so skeletons rebuild what they derived from it.
+    pub fn touch(&mut self) {
+        self.generation = next_generation();
+    }
+
     /// Parse runtime JSON (format v1 or v2). The page handles are left empty: the asset loader
     /// fills them in, tests and tools that never draw can leave them out.
     pub fn from_json(text: &str) -> Result<PetuniaRig, PetuniaLoadError> {
@@ -168,6 +189,7 @@ impl PetuniaRig {
             atlas,
             pages: Vec::new(),
             ids,
+            generation: next_generation(),
         })
     }
 
@@ -192,7 +214,7 @@ impl PetuniaRig {
 
 /// Loads runtime JSON or binary files into a [`PetuniaRig`] and requests its atlas pages (nearest sampling).
 ///
-/// Registered for `.petunia.json`, `.petunia`, `.petunia.bin` and `.bin`; the content decides the
+/// Registered for `.petunia.json`, `.petunia` and `.petunia.bin` (a bare `.bin` is left to other loaders; load such a file with a typed handle if the extension does not match); the content decides the
 /// format (binary files start with the magic `PTNB`). `petunia_bake` writes `<name>.json`; load those
 /// with a typed handle (`asset_server.load::<PetuniaRig>("hero.json")`), which selects this
 /// loader by asset type.
@@ -233,6 +255,6 @@ impl AssetLoader for PetuniaRigLoader {
     }
 
     fn extensions(&self) -> &[&str] {
-        &["petunia.json", "petunia", "petunia.bin", "bin"]
+        &["petunia.json", "petunia", "petunia.bin"]
     }
 }

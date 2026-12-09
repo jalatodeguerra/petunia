@@ -114,6 +114,8 @@ impl Track {
 
 struct Runtime {
     rig: AssetId<PetuniaRig>,
+    /// [`PetuniaRig::generation`] the pose was sized for.
+    generation: u64,
     pose: PoseBuffer,
     state: InstanceState,
     state_cap: usize,
@@ -144,7 +146,7 @@ pub struct PetuniaSkeleton {
     skins_dirty: bool,
     /// Names and IDs of the rig this skeleton was last stepped against: what a hot reload
     /// remaps from (the asset itself already holds the new contents when the event arrives).
-    seen: Option<RigInfo>,
+    seen: Option<Seen>,
     /// Set by a hot reload: the tracks were already remapped, do not reset them on the rebuild.
     keep_tracks: bool,
     tracks: Vec<Option<Track>>,
@@ -186,10 +188,13 @@ impl PetuniaSkeleton {
         }
     }
 
-    /// Whether the clips, masks, skins or IDs of `new` differ from the rig this skeleton last
-    /// stepped against: the contents were replaced and names may have moved.
-    fn rig_changed(&self, new: &PetuniaRig) -> bool {
-        self.seen.as_ref().is_some_and(|s| *s != RigInfo::of(new))
+    /// Whether the contents of asset `id` were replaced since this skeleton last stepped against
+    /// it (a new generation under the same id). A different id is not a reload: the next step
+    /// rebuilds with fresh tracks.
+    fn rig_changed(&self, id: AssetId<PetuniaRig>, new: &PetuniaRig) -> bool {
+        self.seen
+            .as_ref()
+            .is_some_and(|s| s.id == id && s.generation != new.generation())
     }
 
     /// A hot reload of the rig asset: carry the tracks (clip, playhead, weight, mask, mode), the
@@ -200,9 +205,19 @@ impl PetuniaSkeleton {
     /// track continues from its playhead.
     pub fn reload(&mut self, new: &PetuniaRig) -> ReloadReport {
         let mut report = ReloadReport::default();
+        let id = self.rig.id();
         let new_info = RigInfo::of(new);
 
-        if let Some(old) = self.seen.take() {
+        // Only the same asset can be remapped; another handle's file starts fresh.
+        let old = match self.seen.take() {
+            Some(s) if s.id == id => Some(s.info),
+            Some(_) => {
+                self.invalidate_rig();
+                None
+            }
+            None => None,
+        };
+        if let Some(old) = old {
             let by_id = |o: Option<&Vec<String>>, n: Option<&Vec<String>>| matches!((o, n), (Some(a), Some(b)) if !a.is_empty() && !b.is_empty());
             let (oi, ni) = (old.ids.as_ref(), new_info.ids.as_ref());
             report.by_id = by_id(oi.map(|i| &i.clips), ni.map(|i| &i.clips));
@@ -229,7 +244,12 @@ impl PetuniaSkeleton {
                         &m,
                     );
                     if t.mask.is_none() {
-                        report.dropped_masks.push(m);
+                        if old.masks.contains(&m) {
+                            report.dropped_masks.push(m);
+                        } else {
+                            // Never existed: keep the name (it keeps covering nothing).
+                            t.mask = Some(m);
+                        }
                     }
                 }
             }
@@ -267,7 +287,11 @@ impl PetuniaSkeleton {
         self.skin_layers.clear();
         self.skins_dirty = true;
         self.keep_tracks = true;
-        self.seen = Some(new_info);
+        self.seen = Some(Seen {
+            id,
+            generation: new.generation(),
+            info: new_info,
+        });
         report
     }
 
@@ -367,7 +391,15 @@ impl PetuniaSkeleton {
     /// (not `rig.rig`) for attachment payloads and geometry.
     pub fn effective_rig<'a>(&'a self, rig: &'a PetuniaRig) -> &'a CompiledRig {
         match &self.skinned {
-            Some(s) if !self.skins_dirty && s.attachments.len() == rig.rig.attachments.len() => s,
+            // Only while it was built from these contents (a swapped-in rig has not been stepped yet).
+            Some(s)
+                if self
+                    .seen
+                    .as_ref()
+                    .is_some_and(|x| x.generation == rig.generation()) =>
+            {
+                s
+            }
             _ => &rig.rig,
         }
     }
@@ -403,17 +435,20 @@ impl PetuniaSkeleton {
         )))
     }
 
-    /// Names of every hitbox attachment of the rig.
-    pub fn hitbox_names(rig: &PetuniaRig) -> impl Iterator<Item = &str> {
-        rig.rig.attachments.iter().filter_map(|a| match &a.kind {
-            CompiledAttachmentKind::Hitbox { name, .. } => Some(name.as_str()),
-            _ => None,
-        })
+    /// Names of every hitbox attachment of the rig as this skeleton shows it (selected skins).
+    pub fn hitbox_names<'a>(&'a self, rig: &'a PetuniaRig) -> impl Iterator<Item = &'a str> {
+        self.effective_rig(rig)
+            .attachments
+            .iter()
+            .filter_map(|a| match &a.kind {
+                CompiledAttachmentKind::Hitbox { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
     }
 
     /// Whether the named hitbox is the active attachment of its slot (animations can switch it).
     pub fn hitbox_active(&self, rig: &PetuniaRig, name: &str) -> bool {
-        let (Some(pose), Some(i)) = (self.pose(), hitbox_index(self.effective_rig(rig), name))
+        let (Some(pose), Some(i)) = (self.pose(), hitbox_index(self.effective_rig(rig), "", name))
         else {
             return false;
         };
@@ -424,9 +459,20 @@ impl PetuniaSkeleton {
     /// World polygon of the named hitbox in skeleton space (its points carried by the slot
     /// bone's world matrix). Independent of whether the hitbox is currently active.
     pub fn hitbox_polygon(&self, rig: &PetuniaRig, name: &str) -> Option<Vec<BVec2>> {
+        self.hitbox_polygon_in(rig, "", name)
+    }
+
+    /// Like [`PetuniaSkeleton::hitbox_polygon`], but only among the hitboxes of the slot called
+    /// `slot` (empty = any slot). Two slots can each have a hitbox with the same name.
+    pub fn hitbox_polygon_in(
+        &self,
+        rig: &PetuniaRig,
+        slot: &str,
+        name: &str,
+    ) -> Option<Vec<BVec2>> {
         let pose = self.pose()?;
         let eff = self.effective_rig(rig);
-        let i = hitbox_index(eff, name)?;
+        let i = hitbox_index(eff, slot, name)?;
         let mut out = Vec::new();
         hitbox_world(eff, pose, i, &mut out)
             .then(|| out.iter().map(|p| BVec2::new(p.x, p.y)).collect())
@@ -456,13 +502,12 @@ impl PetuniaSkeleton {
         dt: f64,
     ) -> StepOutput {
         let mut out = StepOutput::default();
-        // Rebuild when the asset id changed, or (backstop for a hot reload whose event has not
-        // been seen yet) when the pose no longer matches the rig's sizes.
-        let rebuild = self.runtime.as_ref().is_none_or(|r| {
-            r.rig != rig_id
-                || r.pose.local.len() != rig.rig.bones.len()
-                || r.pose.attachments.len() != rig.rig.slots.len()
-        });
+        // Rebuild when the asset id changed or its contents were swapped (new generation, even
+        // when names and sizes are unchanged).
+        let rebuild = self
+            .runtime
+            .as_ref()
+            .is_none_or(|r| r.rig != rig_id || r.generation != rig.generation());
         let skins_changed = std::mem::take(&mut self.skins_dirty);
         if rebuild || skins_changed {
             self.resolve_skins(rig);
@@ -471,12 +516,17 @@ impl PetuniaSkeleton {
         if rebuild {
             self.runtime = Some(Runtime {
                 rig: rig_id,
+                generation: rig.generation(),
                 pose: PoseBuffer::new(eff),
                 state: InstanceState::new(self.tracks.len().max(1)),
                 state_cap: self.tracks.len().max(1),
                 at_rest: false,
             });
-            self.seen = Some(RigInfo::of(rig));
+            self.seen = Some(Seen {
+                id: rig_id,
+                generation: rig.generation(),
+                info: RigInfo::of(rig),
+            });
             // After a hot reload the tracks were remapped already and keep their playheads.
             if !std::mem::take(&mut self.keep_tracks) {
                 for t in self.tracks.iter_mut().flatten() {
@@ -627,7 +677,14 @@ pub struct ReloadReport {
 }
 
 /// Names (and IDs) of what live state refers to by name, kept to remap on a hot reload.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
+struct Seen {
+    id: AssetId<PetuniaRig>,
+    generation: u64,
+    info: RigInfo,
+}
+
+#[derive(Clone, Debug)]
 struct RigInfo {
     ids: Option<IdTable>,
     clips: Vec<String>,
@@ -664,8 +721,9 @@ fn carry(
         && a.len() == old_names.len()
         && let Some(i) = old_names.iter().position(|n| n == name)
         && let Some(to) = IdTable::remap(a, b).get(i).copied().flatten()
+        && let Some(n) = new_names.get(to as usize)
     {
-        return new_names.get(to as usize).cloned();
+        return Some(n.clone());
     }
     new_names.iter().find(|n| *n == name).cloned()
 }
@@ -677,12 +735,17 @@ fn recycle<'a, 'b>(mut v: Vec<ClipSample<'a>>) -> Vec<ClipSample<'b>> {
     v.into_iter().map(|_| unreachable!()).collect()
 }
 
-fn hitbox_index(rig: &CompiledRig, name: &str) -> Option<u16> {
+fn hitbox_index(rig: &CompiledRig, slot: &str, name: &str) -> Option<u16> {
     rig.attachments
         .iter()
-        .position(
-            |a| matches!(&a.kind, CompiledAttachmentKind::Hitbox { name: n, .. } if n == name),
-        )
+        .position(|a| {
+            matches!(&a.kind, CompiledAttachmentKind::Hitbox { name: n, .. } if n == name)
+                && (slot.is_empty()
+                    || rig
+                        .slots
+                        .get(a.slot as usize)
+                        .is_some_and(|s| s.name == slot))
+        })
         .map(|i| i as u16)
 }
 
@@ -698,6 +761,21 @@ pub struct PetuniaAnimationEvent {
 pub struct PetuniaAnimationFinished {
     pub entity: Entity,
     pub finished: TrackFinished,
+}
+
+fn log_report(rig: &str, r: &ReloadReport) {
+    for t in &r.dropped_tracks {
+        warn!("petunia: reload of {rig:?} dropped track {t}: its clip is gone");
+    }
+    for m in &r.dropped_masks {
+        warn!("petunia: reload of {rig:?}: bone mask {m:?} is gone, its track runs unmasked");
+    }
+    for k in &r.dropped_skins {
+        warn!("petunia: reload of {rig:?} dropped skin {k:?}: it is gone");
+    }
+    if *r != ReloadReport::default() && r.by_id {
+        debug!("petunia: reloaded {rig:?}: {r:?}");
+    }
 }
 
 /// Plays every skeleton's tracks. Runs in [`PetuniaSystems::Animate`](crate::PetuniaSystems).
@@ -723,13 +801,7 @@ pub fn animate_skeletons(
                 match rigs.get(&sk.rig) {
                     Some(new) => {
                         let r = sk.reload(new);
-                        if r != ReloadReport::default() && (r.by_id || !r.dropped_tracks.is_empty())
-                        {
-                            debug!("petunia: reloaded {:?}: {r:?}", new.rig.name);
-                        }
-                        for t in &r.dropped_tracks {
-                            warn!("petunia: reload dropped track {t}: its clip is gone");
-                        }
+                        log_report(&new.rig.name, &r);
                     }
                     None => sk.invalidate_rig(),
                 }
@@ -737,15 +809,14 @@ pub fn animate_skeletons(
         }
     }
     // The new contents are visible to this frame's step, but the `Modified` event only arrives
-    // with the next frame. Remap right away when what live state refers to has changed, so the
-    // step does not see tracks that name clips of the old file.
-    if rigs.is_changed() {
-        for (_, mut sk) in &mut skeletons {
-            if let Some(new) = rigs.get(&sk.rig)
-                && sk.rig_changed(new)
-            {
-                sk.reload(new);
-            }
+    // with the next frame. Remap right away when the contents were swapped, so the step does not
+    // see tracks that name clips of the old file or a pose sized for it.
+    for (_, mut sk) in &mut skeletons {
+        if let Some(new) = rigs.get(&sk.rig)
+            && sk.rig_changed(sk.rig.id(), new)
+        {
+            let r = sk.reload(new);
+            log_report(&new.rig.name, &r);
         }
     }
     let dt = time.delta_secs_f64();

@@ -87,7 +87,7 @@ fn asset_server_loads_binary_exports_by_extension() {
     let dir = std::env::temp_dir().join(format!("petunia_bevy_bin_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("rig.petunia.bin"), &bytes).unwrap();
-    std::fs::write(dir.join("other.bin"), &bytes).unwrap();
+    std::fs::write(dir.join("other.petunia"), &bytes).unwrap();
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -102,7 +102,7 @@ fn asset_server_loads_binary_exports_by_extension() {
         .world()
         .resource::<AssetServer>()
         .load("rig.petunia.bin");
-    let b: Handle<PetuniaRig> = app.world().resource::<AssetServer>().load("other.bin");
+    let b: Handle<PetuniaRig> = app.world().resource::<AssetServer>().load("other.petunia");
     for _ in 0..2000 {
         app.update();
         let server = app.world().resource::<AssetServer>();

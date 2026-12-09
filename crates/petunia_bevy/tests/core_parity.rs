@@ -276,10 +276,7 @@ fn hitbox_queries() {
     let rigs = app.world().resource::<Assets<PetuniaRig>>();
     let rig = rigs.get(&rig_handle).unwrap();
     let sk = skeleton(&app, e);
-    assert_eq!(
-        PetuniaSkeleton::hitbox_names(rig).collect::<Vec<_>>(),
-        ["hurtbox"]
-    );
+    assert_eq!(sk.hitbox_names(rig).collect::<Vec<_>>(), ["hurtbox"]);
     assert!(sk.hitbox_active(rig, "hurtbox"));
     let poly = sk.hitbox_polygon(rig, "hurtbox").unwrap();
     assert_eq!(poly.len(), 4);
